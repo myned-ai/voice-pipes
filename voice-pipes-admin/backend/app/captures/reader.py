@@ -663,6 +663,31 @@ def is_empty_turn(u: dict) -> bool:
     return not (u.get("stt") or u.get("user_text") or u.get("llm_output") or u.get("retained_text"))
 
 
+def _utterance_sort_key(utt: dict) -> tuple[int, float, int]:
+    """Sort utterances chronologically across disjoint utterance ID namespaces.
+
+    Voice turns allocate ids starting at 1 while text / AgentSay turns start
+    at TEXT_UTTERANCE_ID_BASE (10_000). Sorting purely by utterance_id places
+    an opening agent greeting (#10001) after all voice turns. Order by the
+    earliest available turn timestamp first, falling back to utterance_id when
+    no timestamp is recorded (legacy/synthetic captures).
+    """
+    uid = utt.get("utterance_id")
+    uid_int = uid if isinstance(uid, int) else 0
+    wc = utt.get("wallclock") or {}
+    summary = utt.get("summary") or {}
+    for ts in (
+        wc.get("utterance_received_ms"),
+        wc.get("first_audio_out_ms"),
+        summary.get("timestamp"),
+        (utt.get("stt") or {}).get("timestamp"),
+        (utt.get("llm_output") or {}).get("timestamp"),
+    ):
+        if isinstance(ts, (int, float)) and ts > 0:
+            return (0, float(ts), uid_int)
+    return (1, 0.0, uid_int)
+
+
 def _compute_session_metrics(utterances: list[dict], all_events: list[dict]) -> dict:
     """Backend mirror of frontend `computeSessionMetrics` (metrics.ts).
 
@@ -1424,6 +1449,10 @@ def _read_capture_artifacts(
             continue
         offset_ms: float | None = summary.get("last_played_offset_ms")
         if offset_ms is None:
+            ph = utt.get("playback_health") or {}
+            if ph.get("interrupted") and isinstance(ph.get("heard_ms"), (int, float)):
+                offset_ms = float(ph["heard_ms"])
+        if offset_ms is None:
             continue
         # Collect TTS fragment keys in ascending order
         frag_keys = sorted(
@@ -1600,7 +1629,7 @@ def _read_capture_artifacts(
     # Final pass: refresh result["utterances"] so any utterances created by the
     # matcher (e.g. legacy captures missing per-utterance JSON files) are included.
     if utterances:
-        result["utterances"] = [utterances[k] for k in sorted(utterances)]
+        result["utterances"] = sorted(utterances.values(), key=_utterance_sort_key)
 
     # ── Client-side tools ──
     # Pair `client_tool_call` / `client_tool_result` trace events by

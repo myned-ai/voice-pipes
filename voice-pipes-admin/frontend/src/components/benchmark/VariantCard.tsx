@@ -76,6 +76,9 @@ export default function VariantCard({ variantName, summary, configSummary, isBes
         <MetricRow icon={<Clock size={14} />} label="Avg E2E" value={fmtMs(summary.avg_e2e_latency_ms)} isDark={isDark} />
         <MetricRow icon={<Clock size={14} />} label="P90 E2E" value={fmtMs(summary.p90_e2e_latency_ms)} isDark={isDark} />
         <MetricRow icon={<Mic size={14} />} label="Avg TTFT" value={fmtMs(summary.avg_ttft_ms)} isDark={isDark} />
+        {summary.p95_e2e_latency_ms != null && (
+          <MetricRow icon={<Clock size={14} />} label="P95 E2E" value={fmtMs(summary.p95_e2e_latency_ms)} isDark={isDark} />
+        )}
         <MetricRow icon={<Clock size={14} />} label="P99 E2E" value={fmtMs(summary.p99_e2e_latency_ms)} isDark={isDark} />
         <MetricRow icon={<MessageSquare size={14} />} label="Avg TTFB" value={fmtMs(summary.avg_ttfb_ms)} isDark={isDark} />
       </div>
@@ -159,8 +162,11 @@ function ConversationPanel({ summary, isDark }: { summary: VariantSummary; isDar
     || summary.avg_turn_latency_ms != null;
   const hasBargeIn = summary.barge_in_scenarios != null
     || summary.barge_in_success_rate != null
+    || summary.barge_in_false_trigger_rate != null
     || summary.p50_barge_in_rtt_ms != null
     || summary.p95_barge_in_rtt_ms != null
+    || summary.p50_tts_overrun_ms != null
+    || summary.p95_tts_overrun_ms != null
     || summary.p50_recovery_ms != null
     || summary.p95_recovery_ms != null;
   if (!hasConversation && !hasBargeIn) return null;
@@ -186,11 +192,20 @@ function ConversationPanel({ summary, isDark }: { summary: VariantSummary; isDar
         {summary.barge_in_success_rate != null && (
           <MetricRow icon={<AlertTriangle size={14} />} label="Barge-in success" value={`${(summary.barge_in_success_rate * 100).toFixed(0)}%`} isDark={isDark} />
         )}
+        {summary.barge_in_false_trigger_rate != null && (
+          <MetricRow icon={<AlertTriangle size={14} />} label="False triggers" value={`${(summary.barge_in_false_trigger_rate * 100).toFixed(0)}%`} isDark={isDark} />
+        )}
         {summary.p50_barge_in_rtt_ms != null && (
           <MetricRow icon={<Clock size={14} />} label="P50 barge-in RTT" value={fmtMs(summary.p50_barge_in_rtt_ms)} isDark={isDark} />
         )}
         {summary.p95_barge_in_rtt_ms != null && (
           <MetricRow icon={<Clock size={14} />} label="P95 barge-in RTT" value={fmtMs(summary.p95_barge_in_rtt_ms)} isDark={isDark} />
+        )}
+        {summary.p50_tts_overrun_ms != null && (
+          <MetricRow icon={<Clock size={14} />} label="P50 overrun" value={fmtMs(summary.p50_tts_overrun_ms)} isDark={isDark} />
+        )}
+        {summary.p95_tts_overrun_ms != null && (
+          <MetricRow icon={<Clock size={14} />} label="P95 overrun" value={fmtMs(summary.p95_tts_overrun_ms)} isDark={isDark} />
         )}
         {summary.p50_recovery_ms != null && (
           <MetricRow icon={<Clock size={14} />} label="P50 recovery" value={fmtMs(summary.p50_recovery_ms)} isDark={isDark} />

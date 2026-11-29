@@ -24,10 +24,21 @@ use crate::voices::VoiceCache;
 #[derive(Debug)]
 pub(crate) struct PocketCandleTtsFactory;
 
+/// Select the Candle execution device for Pocket-TTS.
+///
+/// Defaults to CPU: Pocket-TTS is a small (~100M) batch-size-1 autoregressive
+/// model whose per-frame eager CUDA kernel launches and host/device syncs are
+/// significantly slower than CPU (RTF ~2.5x on CUDA vs ~0.4x on CPU).
+/// Set `VP_POCKET_CANDLE_DEVICE=cuda` to opt into CUDA explicitly when built
+/// with the `cuda` feature.
 fn select_device() -> Device {
     #[cfg(feature = "cuda")]
     {
-        if let Ok(dev) = Device::new_cuda(0) {
+        if std::env::var("VP_POCKET_CANDLE_DEVICE")
+            .ok()
+            .is_some_and(|v| v.eq_ignore_ascii_case("cuda"))
+            && let Ok(dev) = Device::new_cuda(0)
+        {
             return dev;
         }
     }
@@ -73,6 +84,11 @@ impl TtsFactory for PocketCandleTtsFactory {
         config.voice = voice_pipes_sdk::tts::adopt_voice(ctx.params, config.voice);
 
         let device = select_device();
+        let device_label = match device {
+            Device::Cpu => "cpu",
+            Device::Cuda(_) => "cuda",
+            Device::Metal(_) => "metal",
+        };
         let engine = Arc::new(PocketEngine::load_from_dir(&config.model_dir, device)?);
         let voices = Arc::new(VoiceCache::new(config.max_cached_voices));
         let max_concurrent = config.max_concurrent;
@@ -81,6 +97,7 @@ impl TtsFactory for PocketCandleTtsFactory {
             model_dir = %config.model_dir.display(),
             voices_dir = %config.voices_dir.display(),
             voice = %*config.current_voice(),
+            device = device_label,
             max_concurrent,
             lsd_steps = config.lsd_steps,
             pipeline_mimi = config.pipeline_mimi,

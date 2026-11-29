@@ -481,6 +481,18 @@ class TestAgentSayAttribution(unittest.TestCase):
         self.assertEqual(m["avgAudibleTtfbMs"], round((240 + 280 + 320 + 900) / 4))
         self.assertEqual(m["p95AudibleTtfbMs"], 900)
 
+    def test_utterance_sort_key_orders_agent_greeting_chronologically(self):
+        utts = [
+            {"utterance_id": 1, "summary": {"timestamp": 1_795_906_654_000}},
+            {"utterance_id": 2, "summary": {"timestamp": 1_795_906_665_000}},
+            # Greeting happened first (earlier timestamp) despite id 10001.
+            {"utterance_id": 10001, "summary": {"timestamp": 1_795_906_645_000}},
+            # Typed turn happened between voice turn 1 and 2.
+            {"utterance_id": 10002, "wallclock": {"utterance_received_ms": 1_795_906_660_000}},
+        ]
+        ordered = [u["utterance_id"] for u in sorted(utts, key=_reader._utterance_sort_key)]
+        self.assertEqual(ordered, [10001, 1, 10002, 2])
+
 
 if __name__ == "__main__":
     unittest.main()

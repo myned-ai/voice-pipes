@@ -293,6 +293,42 @@ async fn playback_report_does_not_finalize_turn() {
     );
 }
 
+#[test]
+fn agent_greeting_finalization_does_not_poison_subsequent_voice_turns() {
+    use tokio_util::sync::CancellationToken;
+
+    let mut tracker = super::super::turn::TurnTracker::new();
+
+    // Agent greeting runs in the text/agent namespace (>= 10_000) and finalizes.
+    let greeting_id = crate::transport::TEXT_UTTERANCE_ID_BASE + 1;
+    tracker.start_turn(greeting_id, CancellationToken::new());
+    assert!(tracker.stale_playback_reason(greeting_id).is_none());
+    tracker.mark_playback_finalized(greeting_id);
+    assert_eq!(
+        tracker.stale_playback_reason(greeting_id),
+        Some("already finalized"),
+    );
+
+    // Subsequent voice turn (utterance_id = 1) is in the audio namespace (< 10_000)
+    // and must NOT be rejected as stale just because 10_001 > 1.
+    tracker.start_turn(1, CancellationToken::new());
+    assert!(
+        tracker.stale_playback_reason(1).is_none(),
+        "voice turn 1 after finalized greeting 10001 must not be treated as stale"
+    );
+    tracker.mark_playback_finalized(1);
+    assert_eq!(
+        tracker.stale_playback_reason(1),
+        Some("already finalized"),
+        "duplicate finalization of voice turn 1 must still be rejected"
+    );
+
+    // Next text/agent turn (10_002) must also work cleanly.
+    let next_text_id = greeting_id + 1;
+    tracker.start_turn(next_text_id, CancellationToken::new());
+    assert!(tracker.stale_playback_reason(next_text_id).is_none());
+}
+
 #[tokio::test]
 async fn early_barge_short_circuits_draining_to_listening() {
     // Early barge-in regression: when the server-VAD cancel fires while

@@ -528,14 +528,15 @@ export const PipelineTimeline = ({
               {/* Leading silence sliver inside TTS stream before first audible
                   frame (>= -42 dBFS), so silence-padded TTS models are visible. */}
               {ttsLeadingSilenceMs != null && ttsLeadingSilenceMs >= 20 && ttfbMs != null && (() => {
-                const silEnd = Math.min(ttfbMs + ttsLeadingSilenceMs, ttsEnd);
-                const w = pct(silEnd) - pct(ttfbMs);
+                const silStart = ttsTtfbMs != null ? ttsStart + ttsTtfbMs : Math.max(ttsStart, ttfbMs);
+                const silEnd = Math.min(silStart + ttsLeadingSilenceMs, ttsEnd);
+                const w = pct(silEnd) - pct(silStart);
                 if (w <= 0.3) return null;
                 return (
                   <div
-                    className="absolute top-0 h-full pointer-events-none"
+                    className="absolute top-0 h-full z-10 cursor-help"
                     style={{
-                      left: `${pct(ttfbMs)}%`,
+                      left: `${pct(silStart)}%`,
                       width: `${w}%`,
                       backgroundImage: isDark
                         ? 'repeating-linear-gradient(45deg, rgba(15,23,42,0.55) 0, rgba(15,23,42,0.55) 3px, rgba(251,191,36,0.35) 3px, rgba(251,191,36,0.35) 6px)'

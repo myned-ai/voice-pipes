@@ -161,10 +161,13 @@ export interface ScenarioExpected {
   max_latency_drift_pct?: number;
   // Barge-in
   must_interrupt?: boolean;
+  must_not_interrupt?: boolean;
   interruption_trigger?: ExpectedTrigger;
   max_barge_in_rtt_ms?: number;
   max_recovery_ms?: number;
+  max_tts_overrun_ms?: number;
   follow_up_must_complete?: boolean;
+  follow_up_must_not_mention?: string[];
   // Synthetic-caller
   min_completed_turns?: number;
   pipeline_must_say?: string[];
@@ -198,6 +201,8 @@ export interface ScenarioMetrics {
   llm_generation_ms?: number | null;
   llm_tokens?: number | null;
   tts_ttfb_ms?: number | null;
+  tts_leading_silence_ms?: number | null;
+  tts_audible_ttfb_ms?: number | null;
 }
 
 export interface ScenarioScoring {

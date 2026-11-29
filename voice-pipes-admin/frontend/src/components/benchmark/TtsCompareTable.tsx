@@ -156,6 +156,14 @@ export default function TtsCompareTable({
                         <>
                           <div className="font-mono text-[11px]">
                             synth {fmtMs(e.synthesis_ms)} · TTFB {fmtMs(e.ttfb_ms)}
+                            {e.leading_silence_ms != null && e.leading_silence_ms >= 50 && (
+                              <span
+                                className="ml-1 text-amber-400/80"
+                                title={`Leading silence: ${Math.round(e.leading_silence_ms)} ms (audible TTFB: ${fmtMs(e.audible_ttfb_ms)})`}
+                              >
+                                (+{Math.round(e.leading_silence_ms)}ms sil)
+                              </span>
+                            )}
                             {e.cold_start && (
                               <span title="Cold start" className="ml-1">
                                 <Snowflake size={10} className="inline text-sky-400" />

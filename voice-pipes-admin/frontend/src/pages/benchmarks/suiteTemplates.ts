@@ -203,8 +203,29 @@ const BARGE_IN: SuiteTemplate = {
           must_interrupt: true,
           interruption_trigger: 'client_cancel',
           max_barge_in_rtt_ms: 400,
+          max_tts_overrun_ms: 250,
           max_recovery_ms: 1500,
           follow_up_must_complete: true,
+          follow_up_must_not_mention: ['clockmaker'],
+        },
+      },
+      {
+        id: 'backchannel-must-not-interrupt',
+        name: 'backchannel audio must not trigger barge-in',
+        input: {
+          type: 'barge_in',
+          initial: {
+            id: 'long-answer',
+            input: { type: 'text', text: 'Explain how a quartz watch keeps accurate time.' },
+          },
+          interrupt: {
+            mode: { kind: 'inject_audio', path: 'captures/uh-huh.wav' },
+            fire_on: { kind: 'playback_offset', offset_ms: 400 },
+          },
+          follow_up: null,
+        },
+        expected: {
+          must_not_interrupt: true,
         },
       },
     ],

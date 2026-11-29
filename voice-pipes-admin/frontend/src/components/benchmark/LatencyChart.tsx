@@ -40,9 +40,11 @@ export function LatencyPercentilesChart({ variantResults }: { variantResults: Va
   const { isDark } = useTheme();
 
   // One row per percentile, one series per variant
+  const hasP95 = variantResults.some(vr => vr.summary.p95_e2e_latency_ms != null);
   const data = [
     { pct: 'P50', ...Object.fromEntries(variantResults.map(vr => [vr.variant_name, vr.summary.p50_e2e_latency_ms])) },
     { pct: 'P90', ...Object.fromEntries(variantResults.map(vr => [vr.variant_name, vr.summary.p90_e2e_latency_ms])) },
+    ...(hasP95 ? [{ pct: 'P95', ...Object.fromEntries(variantResults.map(vr => [vr.variant_name, vr.summary.p95_e2e_latency_ms])) }] : []),
     { pct: 'P99', ...Object.fromEntries(variantResults.map(vr => [vr.variant_name, vr.summary.p99_e2e_latency_ms])) },
   ];
 
