@@ -1064,14 +1064,29 @@ pub(super) fn setup_audio_pipeline(
 
     let stt_handle = if session_mode.accepts_audio() {
         // VAD filter (utterance segmentation). Respect `[vad] min_silence_ms`
-        // when explicitly configured (e.g. 350 ms for semantic turn detectors
-        // like Smart Turn), falling back to `[turn_detection] silence_timeout_ms`.
+        // when explicitly configured. For plugin turn detectors (anything other
+        // than the built-in `silence` / `provider` modes), default to 350 ms
+        // (capped at `silence_timeout_ms`) so the VAD flushes speech segments
+        // to batch STT early enough for the semantic detector to commit before
+        // the hard `silence_timeout_ms` fallback fires.
+        let is_plugin_turn_detector = state
+            .config
+            .turn_detection
+            .as_ref()
+            .is_some_and(|td| !matches!(td.mode.as_str(), "silence" | "provider"));
         let silence_ms = state
             .config
             .vad
             .as_ref()
             .and_then(|v| v.min_silence_ms.map(u64::from))
-            .unwrap_or_else(|| state.config.silence_timeout_ms());
+            .unwrap_or_else(|| {
+                let fallback = state.config.silence_timeout_ms();
+                if is_plugin_turn_detector {
+                    350_u64.min(fallback)
+                } else {
+                    fallback
+                }
+            });
         let pre_roll_ms = state
             .config
             .vad

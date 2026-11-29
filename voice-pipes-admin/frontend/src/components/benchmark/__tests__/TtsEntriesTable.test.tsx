@@ -126,6 +126,34 @@ describe('TtsEntriesTable', () => {
       '/api/v1/benchmark/experiments/exp1/variants/v1/scenarios/s1/entries/e1/audio',
     );
   });
+
+  it('conditionally renders Lead sil and Audible columns only when populated', () => {
+    const { rerender } = render(
+      <TtsEntriesTable
+        experimentId="exp1"
+        variantId="v1"
+        scenarioId="s1"
+        entries={[entry()]}
+        isDark={false}
+      />,
+    );
+    expect(screen.queryByText('Lead sil')).not.toBeInTheDocument();
+    expect(screen.queryByText('Audible')).not.toBeInTheDocument();
+
+    rerender(
+      <TtsEntriesTable
+        experimentId="exp1"
+        variantId="v1"
+        scenarioId="s1"
+        entries={[entry({ leading_silence_ms: 140, audible_ttfb_ms: 220 })]}
+        isDark={false}
+      />,
+    );
+    expect(screen.getByText('Lead sil')).toBeInTheDocument();
+    expect(screen.getByText('Audible')).toBeInTheDocument();
+    expect(screen.getByText('140 ms')).toBeInTheDocument();
+    expect(screen.getByText('220 ms')).toBeInTheDocument();
+  });
 });
 
 describe('TtsCompareTable', () => {

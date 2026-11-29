@@ -491,6 +491,10 @@ def _flatten_turn(
         llm_block["perceived_ttft_ms"] = proj["llm_perceived_ttft_ms"]
     if proj.get("llm_wait_ms") is not None:
         llm_block["llm_wait_ms"] = proj["llm_wait_ms"]
+    if proj.get("text_aggregation_ms") is not None:
+        llm_block["text_aggregation_ms"] = proj["text_aggregation_ms"]
+    if proj.get("cached_tokens") is not None:
+        llm_block["cached_tokens"] = proj["cached_tokens"]
     if proj.get("llm_stage_skipped_reason") is not None:
         llm_block["stage_skipped_reason"] = proj["llm_stage_skipped_reason"]
     if not llm_skipped and llm_norm.get("prompt_ingest_ms") is not None:
@@ -535,6 +539,10 @@ def _flatten_turn(
     }
     if proj.get("tts_wait_ms") is not None:
         tts_block["tts_wait_ms"] = proj["tts_wait_ms"]
+    if proj.get("tts_leading_silence_ms") is not None:
+        tts_block["leading_silence_ms"] = proj["tts_leading_silence_ms"]
+    if proj.get("tts_audible_ttfb_ms") is not None:
+        tts_block["audible_ttfb_ms"] = proj["tts_audible_ttfb_ms"]
     if proj.get("output_wait_ms") is not None:
         tts_block["output_wait_ms"] = proj["output_wait_ms"]
     if proj.get("commit_to_first_audio_ms") is not None:

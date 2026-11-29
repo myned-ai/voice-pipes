@@ -160,6 +160,18 @@ export default function ScenarioTable({
       values: scenarios.map(s => fmtMs(s.result?.metrics.tts_ttfb_ms)),
     });
   }
+  if (scenarios.some(s => s.result?.metrics.tts_leading_silence_ms != null)) {
+    rows.push({
+      label: 'TTS Lead Silence',
+      values: scenarios.map(s => fmtMs(s.result?.metrics.tts_leading_silence_ms)),
+    });
+  }
+  if (scenarios.some(s => s.result?.metrics.tts_audible_ttfb_ms != null)) {
+    rows.push({
+      label: 'TTS Audible TTFB',
+      values: scenarios.map(s => fmtMs(s.result?.metrics.tts_audible_ttfb_ms)),
+    });
+  }
 
   // Only add WER row if any variant has it
   if (scenarios.some(s => s.result?.scoring?.wer != null)) {
@@ -262,6 +274,11 @@ export default function ScenarioTable({
         values: scenarios.map(s => {
           const b = s.result?.barge_in;
           if (!b) return <span className={isDark ? 'text-slate-500' : 'text-gray-400'}>—</span>;
+          if (b.expected_no_interrupt) {
+            return b.interrupted
+              ? <span className="text-red-400">yes (false trigger)</span>
+              : <span className="text-emerald-400">no (expected)</span>;
+          }
           return b.interrupted
             ? <span className="text-emerald-400">yes ({b.trigger ?? '?'})</span>
             : <span className="text-red-400">no</span>;
@@ -271,6 +288,12 @@ export default function ScenarioTable({
         label: 'Barge-in RTT',
         values: scenarios.map(s => fmtMs(s.result?.barge_in?.barge_in_rtt_ms)),
       },
+      ...(scenarios.some(s => s.result?.barge_in?.tts_overrun_ms != null)
+        ? [{
+          label: 'TTS Overrun',
+          values: scenarios.map(s => fmtMs(s.result?.barge_in?.tts_overrun_ms)),
+        }]
+        : []),
       {
         label: 'Recovery',
         values: scenarios.map(s => fmtMs(s.result?.barge_in?.recovery_ms)),

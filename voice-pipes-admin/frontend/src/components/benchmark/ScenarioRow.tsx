@@ -176,17 +176,26 @@ export default function ScenarioRow({ scenario, defaultExpanded = false }: Props
                 {scenario.expected.must_interrupt && (
                   <ExpectedField label="must_interrupt" value="true" isDark={isDark} />
                 )}
+                {scenario.expected.must_not_interrupt && (
+                  <ExpectedField label="must_not_interrupt" value="true" isDark={isDark} />
+                )}
                 {scenario.expected.interruption_trigger && (
                   <ExpectedField label="interruption_trigger" value={scenario.expected.interruption_trigger} isDark={isDark} />
                 )}
                 {scenario.expected.max_barge_in_rtt_ms != null && (
                   <ExpectedField label="max_barge_in_rtt_ms" value={`${scenario.expected.max_barge_in_rtt_ms} ms`} isDark={isDark} />
                 )}
+                {scenario.expected.max_tts_overrun_ms != null && (
+                  <ExpectedField label="max_tts_overrun_ms" value={`${scenario.expected.max_tts_overrun_ms} ms`} isDark={isDark} />
+                )}
                 {scenario.expected.max_recovery_ms != null && (
                   <ExpectedField label="max_recovery_ms" value={`${scenario.expected.max_recovery_ms} ms`} isDark={isDark} />
                 )}
                 {scenario.expected.follow_up_must_complete && (
                   <ExpectedField label="follow_up_must_complete" value="true" isDark={isDark} />
+                )}
+                {scenario.expected.follow_up_must_not_mention && scenario.expected.follow_up_must_not_mention.length > 0 && (
+                  <ExpectedField label="follow_up_must_not_mention" value={JSON.stringify(scenario.expected.follow_up_must_not_mention)} isDark={isDark} />
                 )}
                 {scenario.expected.min_completed_turns != null && (
                   <ExpectedField label="min_completed_turns" value={String(scenario.expected.min_completed_turns)} isDark={isDark} />

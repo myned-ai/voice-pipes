@@ -5,6 +5,7 @@ import { useTheme } from '../../contexts/ThemeContext';
 const METRIC_DESCRIPTIONS: Record<string, string> = {
   'P50 E2E':      '50th percentile end-to-end latency — half of all requests complete within this time.',
   'P90 E2E':      '90th percentile end-to-end latency — 90% of requests complete within this time.',
+  'P95 E2E':      '95th percentile end-to-end latency — 95% of requests complete within this time.',
   'P99 E2E':      '99th percentile end-to-end latency — only 1% of requests are slower.',
   'Avg E2E':      'Average end-to-end latency across all repetitions of a scenario.',
   'Avg TTFT':     'Average Time to First Token — how long until the LLM starts generating.',
@@ -25,6 +26,16 @@ const METRIC_DESCRIPTIONS: Record<string, string> = {
   'Avg STT':      'Average STT recognition latency across all scenarios.',
   'Avg LLM Gen':  'Average LLM generation duration across all scenarios.',
   'Avg TTS TTFB': 'Average TTS time-to-first-byte across all scenarios.',
+  'TTS Lead Silence': 'Leading near-silence before the first audible speech onset in synthesized TTS audio.',
+  'TTS Audible TTFB': 'TTS TTFB plus leading silence — time until the user actually hears speech.',
+  'P95 TTFB':     '95th percentile TTS time-to-first-byte across raw corpus entries.',
+  'P50 Audible':  '50th percentile audible TTS TTFB (TTFB + leading silence) across raw entries.',
+  'P95 Audible':  '95th percentile audible TTS TTFB (TTFB + leading silence) across raw entries.',
+  'Lead silence': 'Average leading near-silence before audible speech onset in TTS output.',
+  'False triggers': 'Share of must-not-interrupt scenarios (e.g. backchannels) that falsely triggered a barge-in.',
+  'P50 overrun':  '50th percentile TTS audio duration emitted after an interruption was issued.',
+  'P95 overrun':  '95th percentile TTS audio duration emitted after an interruption was issued.',
+  'TTS Overrun':  'Duration of TTS audio still emitted after the interruption was sent.',
   'Tokens/s':     'Average LLM token throughput — tokens generated per second of generation time.',
 };
 

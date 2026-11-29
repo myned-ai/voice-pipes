@@ -63,6 +63,8 @@ export default function TtsEntriesTable({
   const hasWer = entries.some((e) => e.wer != null);
   // Workers that predate the speech stats report neither field.
   const hasSpeech = entries.some((e) => e.speech_ratio != null || e.silent);
+  const hasLeadingSilence = entries.some((e) => e.leading_silence_ms != null);
+  const hasAudibleTtfb = entries.some((e) => e.audible_ttfb_ms != null);
 
   return (
     <div data-testid="tts-entries-table" className="overflow-x-auto">
@@ -80,6 +82,8 @@ export default function TtsEntriesTable({
             <Th>Entry</Th>
             <Th>Text</Th>
             <Th align="right">TTFB</Th>
+            {hasLeadingSilence && <Th align="right">Lead sil</Th>}
+            {hasAudibleTtfb && <Th align="right">Audible</Th>}
             <Th align="right">Synth</Th>
             <Th align="right">RTF</Th>
             <Th align="center">Cold</Th>
@@ -131,6 +135,27 @@ export default function TtsEntriesTable({
                 <Td align="right" mono>
                   {fmtMs(e.ttfb_ms)}
                 </Td>
+                {hasLeadingSilence && (
+                  <Td align="right" mono>
+                    <span
+                      className={
+                        e.leading_silence_ms != null && e.leading_silence_ms >= 50
+                          ? 'text-amber-400'
+                          : undefined
+                      }
+                      title="Leading near-silence before audible speech onset"
+                    >
+                      {fmtMs(e.leading_silence_ms)}
+                    </span>
+                  </Td>
+                )}
+                {hasAudibleTtfb && (
+                  <Td align="right" mono>
+                    <span title="TTFB + leading silence">
+                      {fmtMs(e.audible_ttfb_ms)}
+                    </span>
+                  </Td>
+                )}
                 <Td align="right" mono>
                   {fmtMs(e.synthesis_ms)}
                 </Td>

@@ -64,12 +64,15 @@ pub(super) struct TurnTracker {
     pub ttfb_recorded: Option<Duration>,
     pub text_utterance_counter: u32,
     pub audio_chunk_count: u64,
-    /// Highest utterance id for which a terminal client playback event
-    /// (`PlaybackComplete` or `PlaybackReport`) has already been processed.
-    /// Utterance ids are monotonically increasing, so any subsequent
-    /// playback event with `utterance_id <= last_finalized_utterance_id`
-    /// is a stale duplicate and must be ignored.
+    /// Most recently finalized utterance id (for diagnostic logging).
     pub last_finalized_utterance_id: Option<u32>,
+    /// Highest finalized audio-namespace utterance id (`< TEXT_UTTERANCE_ID_BASE`).
+    last_finalized_audio_utterance_id: Option<u32>,
+    /// Highest finalized text/agent-namespace utterance id (`>= TEXT_UTTERANCE_ID_BASE`).
+    /// Kept separate from the audio namespace so finalizing an agent greeting
+    /// (`10_001`) or typed turn never marks subsequent voice turns (`1, 2, …`)
+    /// as already finalized.
+    last_finalized_text_utterance_id: Option<u32>,
     /// Client-reported timing events captured during the current turn,
     /// in arrival order.  Drained into `SessionDetail.client_timings`
     /// when the `TurnRecord` is built; cleared on every `start_turn`.
@@ -193,6 +196,8 @@ impl TurnTracker {
             text_utterance_counter: crate::transport::TEXT_UTTERANCE_ID_BASE,
             audio_chunk_count: 0,
             last_finalized_utterance_id: None,
+            last_finalized_audio_utterance_id: None,
+            last_finalized_text_utterance_id: None,
             client_timings: Vec::new(),
             playback_health: None,
             session_aggregator: SessionAggregator::default(),
@@ -219,7 +224,12 @@ impl TurnTracker {
         if utterance_id != self.current_utterance_id {
             return Some("utterance id mismatch");
         }
-        if let Some(last) = self.last_finalized_utterance_id
+        let namespace_high = if utterance_id >= crate::transport::TEXT_UTTERANCE_ID_BASE {
+            self.last_finalized_text_utterance_id
+        } else {
+            self.last_finalized_audio_utterance_id
+        };
+        if let Some(last) = namespace_high
             && last >= utterance_id
         {
             return Some("already finalized");
@@ -230,11 +240,17 @@ impl TurnTracker {
     /// Record that a terminal playback event has been processed for the
     /// given utterance id, so duplicates can be detected and dropped.
     pub fn mark_playback_finalized(&mut self, utterance_id: u32) {
-        let new_high = match self.last_finalized_utterance_id {
+        let slot = if utterance_id >= crate::transport::TEXT_UTTERANCE_ID_BASE {
+            &mut self.last_finalized_text_utterance_id
+        } else {
+            &mut self.last_finalized_audio_utterance_id
+        };
+        let new_high = match *slot {
             Some(prev) => prev.max(utterance_id),
             None => utterance_id,
         };
-        self.last_finalized_utterance_id = Some(new_high);
+        *slot = Some(new_high);
+        self.last_finalized_utterance_id = Some(utterance_id);
     }
 
     /// Begin a new turn with the given utterance ID and cancellation token.

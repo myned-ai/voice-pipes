@@ -114,6 +114,14 @@ export default function BenchmarkDetail() {
           {badge.label}
           {experiment.status === 'running' && <Loader2 size={10} className="inline ml-1 animate-spin" />}
         </span>
+        {results?.injection_speed != null && Math.abs(results.injection_speed - 1.0) > 1e-3 && (
+          <span
+            className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-400"
+            title="Audio was injected faster/slower than 1.0x real-time; latency numbers may not reflect live speech pacing."
+          >
+            Injection: {results.injection_speed.toFixed(1)}x (non-RT)
+          </span>
+        )}
       </div>
 
       {experiment.description && (
