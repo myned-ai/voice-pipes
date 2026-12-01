@@ -1,7 +1,7 @@
 # Moonshine (STT, local)
 
 **Status:** active
-**Last verified:** 2026-09-25
+**Last verified:** 2026-12-01
 **Owner:** Docs
 
 ## What it is
@@ -26,11 +26,12 @@ provider = "moonshine"
 model_dir = "models/moonshine"
 
 [stt.options]
-# pool_size = 2               # ONNX session sets loaded; one per concurrent session
+# pool_size = 2               # ONNX session sets loaded; checked out per inference step
 # threads = 4                 # intra-op threads per session; 0 lets ONNX Runtime choose
-# initial_buffer_ms = 200     # audio buffered before the first inference pass
-# inference_step_ms = 80      # pacing between passes
-# max_new_tokens = 128        # decoder cap per pass
+# initial_buffer_ms = 800     # audio buffered before the first interim pass
+# inference_step_ms = 1000    # pacing between interim passes
+# max_new_tokens = 256        # hard decoder ceiling (scaled at 10 tok/s, min 16)
+# interim_results = true      # set false on CPU-only hosts to run a single pass on final
 ```
 
 `model_dir` holds `encoder_model.onnx`, `decoder_model_merged.onnx` and
@@ -64,7 +65,7 @@ the CPU and the device report says so.
 | | |
 |---|---|
 | Input sample rate | 16 kHz |
-| Streaming | Pseudo-streaming over a growing buffer, interim results |
+| Streaming | Pseudo-streaming over a growing buffer, optional interim results (`interim_results = true`) |
 | Word timestamps | No |
 | End-of-turn signal | No; use a real VAD with `silence` or `smart` turn detection |
 | Language | English |
@@ -72,9 +73,13 @@ the CPU and the device report says so.
 ## Limitations
 
 - English only.
-- A batch model: in pipelines it transcribes each utterance once turn
-  detection ends it. Its pseudo-streaming mode re-encodes the growing buffer
-  on every pass, so long utterances cost more per pass there.
+- A batch model: its pseudo-streaming mode re-encodes the growing buffer on
+  every interim pass, so long utterances cost more per pass on CPU. On
+  CPU-only hosts that do not use speculative LLM execution or live interim
+  captions, set `interim_results = false` to transcribe once on utterance end.
+- Each decode pass caps output length proportionally to audio duration
+  (`10 tokens/s`, floor `16`, ceiling `max_new_tokens`) to prevent runaway
+  repetition loops on noisy or cut-off speech.
 - Very short utterances ("hello" said quickly) are the most often misheard.
 - The GPU build needs an ONNX Runtime CUDA build with CUDA 12 and cuDNN at
   runtime; see [GPU and CUDA](../../gpu-and-cuda.md).

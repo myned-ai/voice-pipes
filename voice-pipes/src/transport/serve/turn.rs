@@ -261,13 +261,18 @@ impl TurnTracker {
 
     /// Begin a new turn anchored at `committed_at` (when available from
     /// [`crate::pipeline::Utterance::committed_at`]) or `Instant::now()`.
+    ///
+    /// Cancels any previous turn's token still held by the tracker so two
+    /// pipeline tasks can never stay alive concurrently for the same session.
     pub fn start_turn_at(
         &mut self,
         utterance_id: u32,
         cancel: CancellationToken,
         committed_at: Option<Instant>,
     ) {
-        self.current_cancel = Some(cancel);
+        if let Some(prev) = self.current_cancel.replace(cancel) {
+            prev.cancel();
+        }
         self.utterance_start = Some(committed_at.unwrap_or_else(Instant::now));
         self.current_utterance_id = utterance_id;
         self.ttfb_recorded = None;
@@ -386,19 +391,54 @@ pub(super) async fn transition(
     }
 }
 
-/// Collect pipeline metrics, optionally waiting with a grace period.
+/// Collect pipeline metrics for `expected_utterance_id`, optionally waiting
+/// with a grace period.
+///
+/// Snapshots belonging to a different (superseded) utterance are discarded so
+/// a late-unwinding cancelled task can never have its metrics attributed to
+/// the active turn. `expected_utterance_id == 0` or `snapshot.utterance_id == 0`
+/// acts as a wildcard for legacy synthetic callers.
 pub(super) async fn collect_metrics(
     metrics_rx: &mut mpsc::Receiver<TurnMetricsSnapshot>,
     wait: bool,
+    expected_utterance_id: u32,
 ) -> TurnMetricsSnapshot {
+    let matches = |snap: &TurnMetricsSnapshot| {
+        expected_utterance_id == 0
+            || snap.utterance_id == 0
+            || snap.utterance_id == expected_utterance_id
+    };
     if wait {
-        tokio::time::timeout(METRICS_GRACE, metrics_rx.recv())
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        let deadline = tokio::time::Instant::now() + METRICS_GRACE;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return TurnMetricsSnapshot::default();
+            }
+            match tokio::time::timeout(remaining, metrics_rx.recv()).await {
+                Ok(Some(snap)) if matches(&snap) => return snap,
+                Ok(Some(stale)) => {
+                    tracing::debug!(
+                        expected_utterance_id,
+                        stale_utterance_id = stale.utterance_id,
+                        "discarding stale turn metrics snapshot from superseded utterance"
+                    );
+                }
+                Ok(None) | Err(_) => return TurnMetricsSnapshot::default(),
+            }
+        }
     } else {
-        metrics_rx.try_recv().ok().unwrap_or_default()
+        while let Ok(snap) = metrics_rx.try_recv() {
+            if matches(&snap) {
+                return snap;
+            }
+            tracing::debug!(
+                expected_utterance_id,
+                stale_utterance_id = snap.utterance_id,
+                "discarding stale turn metrics snapshot from superseded utterance"
+            );
+        }
+        TurnMetricsSnapshot::default()
     }
 }
 

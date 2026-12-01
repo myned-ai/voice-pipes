@@ -309,3 +309,126 @@ async fn playback_report_with_zero_ms_truncates_unheard_llm_history() {
     assert_eq!(*truncated_with.lock(), vec![String::new()]);
     assert_eq!(bed.control_trace(), vec!["text_truncated:''"]);
 }
+
+/// When a second utterance commits while the previous turn is still in
+/// `Processing` (no audio played yet, so barge-in never fired), `handle_utterance`
+/// must cancel the in-flight turn, emit its interrupted metrics, and truncate
+/// any unheard LLM history before starting the new turn.
+#[tokio::test]
+async fn back_to_back_utterance_cancels_in_flight_turn() {
+    let truncated_with = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let proc = TruncationRecordingProcessor {
+        truncated_with: Arc::clone(&truncated_with),
+    };
+    let mut bed = AgentTestBed::new(vec![Box::new(proc)]);
+    bed.fake_turn(2, TurnState::Processing);
+    let prev_cancel = bed
+        .tracker
+        .current_cancel
+        .clone()
+        .expect("turn 2 has active cancel token");
+    // Simulate turn 2 unwinding and reporting its snapshot once cancelled.
+    let _ = bed
+        .metrics_tx
+        .send(crate::pipeline::TurnMetricsSnapshot {
+            utterance_id: 2,
+            ..Default::default()
+        })
+        .await;
+
+    let utt3 = crate::pipeline::Utterance {
+        text: "follow up question".into(),
+        utterance_id: 3,
+        confidence: None,
+        stt_latency: None,
+        source: crate::pipeline::UtteranceSource::Audio,
+        endpointing_latency: None,
+        inference_metrics: None,
+        committed_at: Some(std::time::Instant::now()),
+    };
+    {
+        let mut ctx = classic_ctx!(bed);
+        ctx.handle_utterance(
+            utt3,
+            &bed.cancel_watch_tx,
+            &bed.proc_audio_tx,
+            &bed.post_processors,
+            &None,
+            &bed.metrics_tx,
+            &bed.tts_cold_start,
+            &bed.state,
+        )
+        .await;
+    };
+
+    assert!(
+        prev_cancel.is_cancelled(),
+        "in-flight turn 2 must be cancelled when turn 3 commits"
+    );
+    assert_eq!(bed.tracker.current_utterance_id, 3);
+    assert_eq!(*truncated_with.lock(), vec![String::new()]);
+    assert_eq!(bed.control_trace(), vec!["turn_metrics:interrupted=true"]);
+    let _ = tokio::time::timeout(AGENT_TEST_TIMEOUT, bed.metrics_rx.recv()).await;
+}
+
+/// Stale audio chunks (including EOU) from a superseded utterance must be
+/// dropped by `handle_audio_output` so they cannot interleave playback,
+/// corrupt TTFB, or finalize the active turn early.
+#[tokio::test]
+async fn stale_audio_chunk_from_superseded_utterance_is_dropped() {
+    let mut bed = AgentTestBed::new(vec![]);
+    bed.fake_turn(3, TurnState::Processing);
+
+    let stale = crate::pipeline::AudioChunk {
+        samples: vec![100i16; 320],
+        sample_rate: 16_000,
+        channels: 1,
+        is_end_of_utterance: true,
+        caption: None,
+        full_text: None,
+        synth_duration: None,
+        utterance_id: 2,
+        last_speech_at: None,
+        extras: None,
+    };
+    {
+        let mut ctx = classic_ctx!(bed);
+        ctx.handle_audio_output(stale, &None, &bed.state).await;
+    };
+
+    assert!(
+        bed.tracker.ttfb_recorded.is_none(),
+        "stale chunk must not record TTFB for turn 3"
+    );
+    assert!(!bed.tracker.eou_sent, "stale EOU must not finalize turn 3");
+    assert!(
+        bed.out_rx.try_recv().is_err(),
+        "stale chunk must not be forwarded to the client"
+    );
+}
+
+/// `collect_metrics` must skip snapshots belonging to a superseded utterance
+/// and return the snapshot matching `expected_utterance_id`.
+#[tokio::test]
+async fn collect_metrics_skips_stale_superseded_snapshot() {
+    use super::super::turn::collect_metrics;
+    let (tx, mut rx) = mpsc::channel(4);
+    tx.send(crate::pipeline::TurnMetricsSnapshot {
+        utterance_id: 2,
+        total_ms: 5297,
+        ..Default::default()
+    })
+    .await
+    .expect("send stale");
+    tx.send(crate::pipeline::TurnMetricsSnapshot {
+        utterance_id: 3,
+        total_ms: 190,
+        ..Default::default()
+    })
+    .await
+    .expect("send current");
+
+    let got = collect_metrics(&mut rx, true, 3).await;
+    assert_eq!(got.utterance_id, 3);
+    assert_eq!(got.total_ms, 190);
+}

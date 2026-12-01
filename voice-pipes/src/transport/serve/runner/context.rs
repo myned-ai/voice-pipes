@@ -248,7 +248,7 @@ impl ClassicSessionContext<'_> {
             .await;
         *self.barge_in_sent_at = Some(std::time::Instant::now());
         if !already_complete {
-            let mut metrics = turn::collect_metrics(self.metrics_rx, true).await;
+            let mut metrics = turn::collect_metrics(self.metrics_rx, true, utterance_id).await;
             metrics
                 .components
                 .extend(self.annotators.turn_components(utterance_id));
@@ -755,7 +755,9 @@ impl ClassicSessionContext<'_> {
         }
 
         if !already_complete {
-            let mut metrics = turn::collect_metrics(self.metrics_rx, true).await;
+            let mut metrics =
+                turn::collect_metrics(self.metrics_rx, true, self.tracker.current_utterance_id)
+                    .await;
             metrics.components.extend(
                 self.annotators
                     .turn_components(self.tracker.current_utterance_id),
@@ -820,6 +822,94 @@ impl ClassicSessionContext<'_> {
         );
     }
 
+    /// Tear down any still-active turn before starting `next_utterance_id`.
+    ///
+    /// Normally barge-in cancels the active turn before the next utterance
+    /// commits, but back-to-back STT finals arriving while the previous turn
+    /// is still in `Processing` (no audio played yet) bypass barge-in. Without
+    /// cancelling the in-flight task here, two turns run LLM/TTS concurrently,
+    /// interleave audio on the client, and cross-contaminate turn metrics.
+    async fn supersede_active_turn(&mut self, next_utterance_id: u32) {
+        if self.tracker.current_cancel.is_none() || self.tracker.metrics_emitted {
+            return;
+        }
+        let prev_id = self.tracker.current_utterance_id;
+        let prev_state = get_turn_state(self.turn_state);
+        let sent_audio = prev_state == TurnState::Speaking || self.tracker.ttfb_recorded.is_some();
+
+        info!(
+            session_id = %self.session_id,
+            prev_utterance_id = prev_id,
+            new_utterance_id = next_utterance_id,
+            prev_state = ?prev_state,
+            "superseding in-flight turn before starting new utterance"
+        );
+
+        self.suppress_audio.store(true, Ordering::Release);
+        let _ = self.cancel_turn().await;
+        if let Some(ref manager) = self.spec_manager {
+            manager.cancel().await;
+        }
+        self.annotators.cancel(prev_id);
+
+        {
+            let mut s_lock = self.tts_session.lock().await;
+            if let Some(s) = s_lock.as_mut()
+                && let Err(e) = s.cancel().await
+            {
+                warn!(
+                    session_id = %self.session_id,
+                    error = %e,
+                    "failed to cancel stateful TTS session while superseding turn"
+                );
+            }
+        }
+
+        if sent_audio {
+            let _ = self
+                .out_tx
+                .send(ServerMessage::Control(ServerControl::ClearAudio {
+                    utterance_id: prev_id,
+                    reason: "superseded".to_string(),
+                }))
+                .await;
+        }
+
+        let mut metrics = turn::collect_metrics(self.metrics_rx, true, prev_id).await;
+        metrics
+            .components
+            .extend(self.annotators.turn_components(prev_id));
+        turn::emit_turn_metrics(
+            self.tracker,
+            true,
+            &metrics,
+            self.streaming_audit,
+            self.out_tx,
+            self.pe_tx,
+            self.stt_name,
+            self.tts_name,
+        )
+        .await;
+
+        if !sent_audio && self.synthesized_duration_ms(prev_id).is_none() {
+            self.truncate_unheard_turn(prev_id);
+        }
+
+        if prev_state == TurnState::Speaking {
+            turn::transition_to_draining(
+                self.session_id,
+                self.tracker,
+                self.turn_state,
+                self.out_tx,
+                self.proc_audio_rx,
+            )
+            .await;
+        } else {
+            while self.proc_audio_rx.try_recv().is_ok() {}
+        }
+        self.suppress_audio.store(false, Ordering::Release);
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "per-turn plumbing handed from the session loop; a param struct would just relocate the list"
@@ -835,6 +925,10 @@ impl ClassicSessionContext<'_> {
         tts_cold_start: &Arc<std::sync::atomic::AtomicBool>,
         state: &TransportState,
     ) {
+        // Ensure strict single-active-turn exclusivity before touching stateful
+        // TTS or spawning a new pipeline task.
+        self.supersede_active_turn(utterance.utterance_id).await;
+
         // Turn boundary: commit user turn on VAD end-of-speech.
         // Agent-initiated turns have no user turn to commit.
         if !utterance.source.is_agent() {
@@ -1289,6 +1383,16 @@ impl ClassicSessionContext<'_> {
         if was_cancelled {
             return;
         }
+        if c.utterance_id != 0 && c.utterance_id != self.tracker.current_utterance_id {
+            debug!(
+                session_id = %self.session_id,
+                chunk_utterance_id = c.utterance_id,
+                current_utterance_id = self.tracker.current_utterance_id,
+                is_end = c.is_end_of_utterance,
+                "dropping stale audio chunk from superseded utterance"
+            );
+            return;
+        }
 
         if !c.samples.is_empty() && get_turn_state(self.turn_state) != TurnState::Speaking {
             turn::transition(
@@ -1333,58 +1437,70 @@ impl ClassicSessionContext<'_> {
         }
 
         if is_end {
-            self.tracker.eou_sent = true;
-            let was_cancelled = self.tracker.current_cancel.is_none();
-            if !was_cancelled {
-                let mut pipe_metrics = turn::collect_metrics(self.metrics_rx, true).await;
-                pipe_metrics.components.extend(
-                    self.annotators
-                        .turn_components(self.tracker.current_utterance_id),
-                );
-                let total_ms = self.tracker.total_latency().as_millis() as u64;
-                let _ = self.pe_tx.send(PipelineEvent::TurnCompleted {
-                    utterance_id: self.tracker.current_utterance_id,
-                    total_ms,
-                });
-                let snapshot = turn::emit_turn_metrics(
-                    self.tracker,
-                    false,
-                    &pipe_metrics,
-                    self.streaming_audit,
-                    self.out_tx,
-                    self.pe_tx,
-                    self.stt_name,
-                    self.tts_name,
-                )
-                .await;
-                if let Some(ref tx) = state.turn_complete_tx {
-                    let tags = client_config
-                        .as_ref()
-                        .map(|c| c.tags.clone())
-                        .unwrap_or_default();
-                    let record = turn::build_turn_record(
-                        self.session_id,
-                        &snapshot,
-                        self.tracker,
-                        self.stt_name,
-                        self.tts_name,
-                        self.client_sample_rate,
-                        self.negotiated_output,
-                        &state.config.pipeline.name,
-                        tags,
-                    );
-                    turn::emit_record(tx, record, "turn");
-                }
-            }
+            self.finalize_audio_output(client_config, state).await;
+        }
+    }
 
-            turn::transition_to_draining(
-                self.session_id,
+    /// Emit turn-completion metrics and enter `Draining` once the active
+    /// turn's final audio chunk has been forwarded to the client.
+    async fn finalize_audio_output(
+        &mut self,
+        client_config: &Option<SessionConfig>,
+        state: &TransportState,
+    ) {
+        self.tracker.eou_sent = true;
+        let was_cancelled = self.tracker.current_cancel.is_none();
+        if !was_cancelled {
+            let mut pipe_metrics =
+                turn::collect_metrics(self.metrics_rx, true, self.tracker.current_utterance_id)
+                    .await;
+            pipe_metrics.components.extend(
+                self.annotators
+                    .turn_components(self.tracker.current_utterance_id),
+            );
+            let total_ms = self.tracker.total_latency().as_millis() as u64;
+            let _ = self.pe_tx.send(PipelineEvent::TurnCompleted {
+                utterance_id: self.tracker.current_utterance_id,
+                total_ms,
+            });
+            let snapshot = turn::emit_turn_metrics(
                 self.tracker,
-                self.turn_state,
+                false,
+                &pipe_metrics,
+                self.streaming_audit,
                 self.out_tx,
-                self.proc_audio_rx,
+                self.pe_tx,
+                self.stt_name,
+                self.tts_name,
             )
             .await;
+            if let Some(ref tx) = state.turn_complete_tx {
+                let tags = client_config
+                    .as_ref()
+                    .map(|c| c.tags.clone())
+                    .unwrap_or_default();
+                let record = turn::build_turn_record(
+                    self.session_id,
+                    &snapshot,
+                    self.tracker,
+                    self.stt_name,
+                    self.tts_name,
+                    self.client_sample_rate,
+                    self.negotiated_output,
+                    &state.config.pipeline.name,
+                    tags,
+                );
+                turn::emit_record(tx, record, "turn");
+            }
         }
+
+        turn::transition_to_draining(
+            self.session_id,
+            self.tracker,
+            self.turn_state,
+            self.out_tx,
+            self.proc_audio_rx,
+        )
+        .await;
     }
 }

@@ -460,7 +460,7 @@ async fn collect_metrics_does_not_shift_across_turns() {
             let _ = tx.send(snap).await;
         });
 
-        let got = collect_metrics(&mut metrics_rx, true).await;
+        let got = collect_metrics(&mut metrics_rx, true, 0).await;
         assert_eq!(
             got.ttft_ms(),
             Some(expected),

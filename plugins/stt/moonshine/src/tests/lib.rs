@@ -202,6 +202,7 @@ async fn small_pool_serves_many_concurrent_streams_by_releasing_slots_between_st
         min_initial_buffer_ms: 800.0,
         min_inference_step_ms: 1000.0,
         max_new_tokens: DEFAULT_MAX_NEW_TOKENS,
+        interim_results: true,
         core: Arc::new(ComponentCore::new("stt:moonshine", ComponentKind::Stt)),
     });
 
@@ -250,4 +251,99 @@ async fn small_pool_serves_many_concurrent_streams_by_releasing_slots_between_st
     for h in handles {
         h.await.expect("session task completed");
     }
+}
+
+#[test]
+fn effective_max_tokens_scales_with_audio_and_clamps() {
+    // 0.2 s -> hits floor of 16 tokens
+    assert_eq!(effective_max_tokens(3_200, DEFAULT_MAX_NEW_TOKENS), 16);
+    // 2.0 s -> 20 tokens (10 tok/s)
+    assert_eq!(effective_max_tokens(32_000, DEFAULT_MAX_NEW_TOKENS), 20);
+    // 3.68 s -> 37 tokens
+    assert_eq!(effective_max_tokens(58_880, DEFAULT_MAX_NEW_TOKENS), 37);
+    // 30.0 s -> capped at DEFAULT_MAX_NEW_TOKENS (256)
+    assert_eq!(
+        effective_max_tokens(480_000, DEFAULT_MAX_NEW_TOKENS),
+        DEFAULT_MAX_NEW_TOKENS
+    );
+    // Explicit max_new_tokens below floor must not panic
+    assert_eq!(effective_max_tokens(3_200, 8), 8);
+}
+
+#[tokio::test]
+async fn interim_results_false_runs_single_final_pass() {
+    let sets = vec![SessionSet::Fake {
+        delay: std::time::Duration::ZERO,
+        reply_words: "final only transcript".into(),
+    }];
+    let pool = Arc::new(SessionPool::new(sets, "Moonshine session sets").expect("pool"));
+    let stt = Arc::new(MoonshineStt {
+        pool,
+        min_initial_buffer_ms: 800.0,
+        min_inference_step_ms: 1000.0,
+        max_new_tokens: DEFAULT_MAX_NEW_TOKENS,
+        interim_results: false,
+        core: Arc::new(ComponentCore::new("stt:moonshine", ComponentKind::Stt)),
+    });
+
+    assert!(
+        !stt.capabilities().contains(&SttCapability::InterimResults),
+        "capabilities must omit InterimResults when interim_results = false"
+    );
+
+    let (audio_tx, audio_rx) = tokio::sync::mpsc::channel(32);
+    let (res_tx, mut res_rx) = tokio::sync::mpsc::channel(16);
+    let cancel = CancellationToken::new();
+    let stt_task = Arc::clone(&stt);
+    let cancel_stream = cancel.clone();
+    let handle = tokio::spawn(async move {
+        stt_task
+            .transcribe_stream(
+                RecognitionRequest::default(),
+                audio_rx,
+                res_tx,
+                cancel_stream,
+            )
+            .await
+    });
+
+    // Stream 4.0 seconds of audio in 200 ms non-final chunks; with
+    // interim_results = true this would trigger 3+ interim passes.
+    for _ in 0..20 {
+        audio_tx
+            .send(AudioChunk {
+                samples: vec![500i16; 3_200],
+                is_last: false,
+            })
+            .await
+            .expect("send chunk");
+    }
+    audio_tx
+        .send(AudioChunk {
+            samples: Vec::new(),
+            is_last: true,
+        })
+        .await
+        .expect("send final");
+    drop(audio_tx);
+
+    let mut results = Vec::new();
+    while let Some(r) = res_rx.recv().await {
+        results.push(r);
+    }
+    handle.await.expect("join").expect("stream ok");
+
+    assert_eq!(results.len(), 1, "expected only the single final result");
+    let final_res = results.first().expect("one result");
+    assert!(final_res.is_final);
+    assert_eq!(final_res.text, "final only transcript");
+    let metrics = final_res
+        .inference_metrics
+        .as_ref()
+        .expect("inference metrics");
+    assert_eq!(
+        metrics.inference_count,
+        Some(1),
+        "must run exactly one inference pass when interim_results = false"
+    );
 }

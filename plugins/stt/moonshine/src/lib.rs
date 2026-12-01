@@ -139,8 +139,9 @@ impl SessionSet {
         match self {
             Self::Onnx { encoder, decoder } => {
                 let trimmed = trim_trailing_silence(samples);
+                let token_budget = effective_max_tokens(trimmed.len(), max_new_tokens);
                 let enc_out = encoder.encode(trimmed)?;
-                let tokens = decoder.decode(&enc_out, max_new_tokens)?;
+                let tokens = decoder.decode(&enc_out, token_budget)?;
                 decoder.detokenize(&tokens)
             }
             #[cfg(test)]
@@ -152,6 +153,24 @@ impl SessionSet {
             }
         }
     }
+}
+
+/// Ceiling on decoder tokens for a clip of `sample_count` 16 kHz samples.
+///
+/// Moonshine is a seq2seq model that can enter a repetition loop on noisy
+/// or cut-off speech and burn the full `max_new_tokens` budget (256 steps).
+/// Scaling the cap at 10 tokens/s (with a floor of 16 tokens for short
+/// utterances) leaves generous headroom for fast English speech and digits
+/// while bounding runaway decodes on CPU.
+const MAX_TOKENS_PER_SECOND: usize = 10;
+const MIN_DECODE_TOKENS: usize = 16;
+
+fn effective_max_tokens(sample_count: usize, max_new_tokens: usize) -> usize {
+    let scaled = sample_count
+        .saturating_mul(MAX_TOKENS_PER_SECOND)
+        .div_ceil(16_000);
+    let floor = MIN_DECODE_TOKENS.min(max_new_tokens);
+    scaled.clamp(floor, max_new_tokens)
 }
 
 /// Moonshine is an attention-based seq2seq model trained on tightly cropped speech
@@ -211,6 +230,7 @@ pub(crate) struct MoonshineStt {
     min_initial_buffer_ms: f32,
     min_inference_step_ms: f32,
     max_new_tokens: usize,
+    interim_results: bool,
     core: Arc<ComponentCore>,
 }
 
@@ -220,6 +240,7 @@ impl std::fmt::Debug for MoonshineStt {
             .field("min_initial_buffer_ms", &self.min_initial_buffer_ms)
             .field("min_inference_step_ms", &self.min_inference_step_ms)
             .field("max_new_tokens", &self.max_new_tokens)
+            .field("interim_results", &self.interim_results)
             .finish_non_exhaustive()
     }
 }
@@ -245,6 +266,7 @@ impl MoonshineStt {
             min_initial_buffer_ms: 800.0,
             min_inference_step_ms: 1000.0,
             max_new_tokens: DEFAULT_MAX_NEW_TOKENS,
+            interim_results: true,
             core,
         })
     }
@@ -403,6 +425,10 @@ impl SttProvider for MoonshineStt {
                 );
             }
 
+            if !is_final && !self.interim_results {
+                continue;
+            }
+
             if f32_buffer.len() < min_initial_buffer && !is_final {
                 continue;
             }
@@ -496,7 +522,11 @@ impl SttProvider for MoonshineStt {
     }
 
     fn capabilities(&self) -> HashSet<SttCapability> {
-        HashSet::from([SttCapability::InterimResults])
+        if self.interim_results {
+            HashSet::from([SttCapability::InterimResults])
+        } else {
+            HashSet::new()
+        }
     }
 
     fn as_component(&self) -> Option<Arc<dyn Component>> {
@@ -548,6 +578,7 @@ impl SttFactory for MoonshineFactory {
         if let Some(t) = options.max_new_tokens {
             provider.max_new_tokens = t;
         }
+        provider.interim_results = options.interim_results;
 
         Ok(Box::new(provider))
     }
@@ -560,6 +591,7 @@ struct MoonshineOptions {
     initial_buffer_ms: Option<f64>,
     inference_step_ms: Option<f64>,
     max_new_tokens: Option<usize>,
+    interim_results: bool,
 }
 
 impl MoonshineOptions {
@@ -575,6 +607,7 @@ impl MoonshineOptions {
             max_new_tokens: o
                 .optional_u64_in("max_new_tokens", 1..=4_096)
                 .and_then(|n| usize::try_from(n).ok()),
+            interim_results: o.bool("interim_results", true),
         };
         o.finish()?;
         Ok(options)

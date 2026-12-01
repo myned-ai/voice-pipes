@@ -60,7 +60,7 @@ $$\sum_{\text{stage}} (\text{pool\_size}_{\text{stage}} \times \text{threads}_{\
 
 | Provider | Type | `pool_size` ($S=100$) | `threads` | Notes for 100 CPU sessions |
 |---|---|---|---|---|
-| `moonshine` | Local ONNX | `12..=16` | `1..=2` | Lowest CPU footprint (~27M params); ideal for 32–64 vCPU hosts |
+| `moonshine` | Local ONNX | `12..=16` | `1..=2` | Lowest CPU footprint (~27M params); set `interim_results = false` on CPU-only hosts to avoid full-buffer interim re-encodes |
 | `parakeet-tdt` | Local ONNX | `16..=24` | `2` | High accuracy; checks out encoder/decoder slots per step |
 | `nemotron` | Local ONNX | `16..=24` | `2` | Cache-aware streaming; per-session `DecoderState` held outside pool |
 | `nemotron35` | Local ONNX | `16..=24` | `2` | Per-session `Engine` state decoupled from pooled `Sessions` |
