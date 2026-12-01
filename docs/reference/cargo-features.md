@@ -209,6 +209,12 @@ Each needs the engine's speech-to-speech client (`realtime`). Built by default.
 | Feature | Enables | Notes |
 |---|---|---|
 | `transport-twilio` | `dep:voice-pipes-transport-twilio` | Twilio Media Streams (TwiML webhook + JSON/base64 µ-law WebSocket). |
+
+### Plugin audio codecs
+
+| Feature | Enables | Notes |
+|---|---|---|
+| `codec-opus` | `dep:voice-pipes-codec-opus` | Pure-Rust Opus audio codec (mousiki) for compressed WebSocket / edge audio. |
 <!-- generated:end cli-features -->
 
 The CLI's own `ort-cuda` forwards to every linked ONNX plugin that has a

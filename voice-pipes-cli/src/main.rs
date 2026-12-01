@@ -452,6 +452,15 @@ fn register_each_plugin() -> Result<(), voice_pipes::plugins::RegistrationError>
             existing,
         },
     )?;
+    #[cfg(feature = "codec-opus")]
+    voice_pipes::transport::register_codec_factory(voice_pipes_codec_opus::factory()).map_err(
+        |existing| voice_pipes::plugins::RegistrationError::NameTaken {
+            stage: "codec",
+            provider: "opus".to_string(),
+            name: "opus".to_string(),
+            existing,
+        },
+    )?;
     // What a pipeline without `[stt]` or `[tts]` runs: the recogniser and
     // voice this binary ships as its defaults, on the machine, needing no
     // key.

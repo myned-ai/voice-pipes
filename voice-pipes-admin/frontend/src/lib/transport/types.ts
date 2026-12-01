@@ -3,6 +3,7 @@
 // ── Binary frame constants ──────────────────────────────────
 
 export const MSG_TYPE_AUDIO_PCM_I16 = 0x01;
+export const MSG_TYPE_AUDIO_OPUS = 0x02;
 export const FLAG_END_OF_UTTERANCE = 0x01;
 export const FLAG_END_OF_RESPONSE = 0x02;
 export const HEADER_SIZE = 6;
@@ -53,6 +54,17 @@ export function makeAudioHeader(
   if (endOfUtterance) flags |= FLAG_END_OF_UTTERANCE;
   if (endOfResponse) flags |= FLAG_END_OF_RESPONSE;
   return { msgType: MSG_TYPE_AUDIO_PCM_I16, flags, seqNum };
+}
+
+export function makeOpusAudioHeader(
+  seqNum: number,
+  endOfUtterance = false,
+  endOfResponse = false,
+): BinaryHeader {
+  let flags = 0;
+  if (endOfUtterance) flags |= FLAG_END_OF_UTTERANCE;
+  if (endOfResponse) flags |= FLAG_END_OF_RESPONSE;
+  return { msgType: MSG_TYPE_AUDIO_OPUS, flags, seqNum };
 }
 
 // ── PCM i16 codec ───────────────────────────────────────────

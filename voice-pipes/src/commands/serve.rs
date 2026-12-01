@@ -455,6 +455,9 @@ async fn bootstrap_transport(
             store_ref,
         )?))
     };
+    if let Some(ref tts_provider) = tts {
+        warm_up_tts(tts_provider.as_ref()).await;
+    }
     // What `/debug/providers` reports, read off the providers that serve
     // sessions rather than off a second copy built for the purpose.
     let _ = state.provider_facts.set(api::types::ProviderFacts {
@@ -888,6 +891,27 @@ fn record_turn_locally(
     store.push_back(record);
 }
 
+/// Warm up the configured TTS provider once at worker boot (before `/readyz`
+/// flips to 200) so the first caller does not pay a multi-second model/voice
+/// cold-start penalty on the opening greeting.
+async fn warm_up_tts(tts: &dyn tts::TtsProvider) {
+    let t0 = std::time::Instant::now();
+    match tts.warm_up().await {
+        Ok(()) => info!(
+            provider = tts.name(),
+            elapsed_ms = t0.elapsed().as_millis() as u64,
+            "synthesizer warmed up"
+        ),
+        Err(e) => {
+            warn!(
+                provider = tts.name(),
+                error = %e,
+                "synthesizer warm-up failed; the first turn will pay for it"
+            );
+        }
+    }
+}
+
 /// 4) Event forwarders -- record completed turns in the worker's local
 ///    history (served by `GET /debug/sessions`) and, when an orchestrator is
 ///    configured, relay turn and session lifecycle events to it.
@@ -1175,10 +1199,7 @@ pub async fn run_serve(
     let auth_cfg = state.config.auth.clone().unwrap_or_default();
     let internal_auth =
         api::auth::SurfaceAuth::resolve(&auth_cfg.internal_token_env, "worker debug API");
-    let client_auth = api::auth::SurfaceAuth::resolve(
-        &auth_cfg.client_token_env,
-        api::auth::WS_TRANSPORT_SURFACE,
-    );
+    let client_auth = api::auth::SurfaceAuth::resolve_client(&auth_cfg);
     internal_auth.enforce_required(auth_cfg.required)?;
     if state.config.transport.as_ref().is_some_and(|t| t.enabled) {
         client_auth.enforce_required(auth_cfg.required)?;

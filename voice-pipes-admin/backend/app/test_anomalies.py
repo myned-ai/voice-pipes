@@ -473,5 +473,62 @@ class VerdictUnstableAloneIsHealthyTests(unittest.TestCase):
         self.assertEqual(verdict["primary_culprit"], "llm")
 
 
+class ColdStartTtsGreetingGradingTests(unittest.TestCase):
+    """A cold-start TTS greeting (agent_say where LLM is skipped so
+    `llm.cold_start` is None while `tts.cold_start` is True) must not
+    emit a warn/severe `tts.ttfb_high` or poison TTS p99/p50 stability.
+    """
+
+    def test_cold_start_tts_greeting_demoted_to_info_and_excluded_from_stability(self):
+        # Turn 10001: agent_say greeting with cold TTS (3746ms TTFB, 2.40 RTF).
+        greeting = _turn(
+            10001,
+            ttft_ms=0.0,
+            ttfb_ms=3746.0,
+            completion_tokens=0,
+            tokens_per_sec=0.0,
+            generation_ms=0.0,
+            synthesis_ms=4424.0,
+            rtf=2.40,
+            tts_cold_start=True,
+        )
+        greeting["initiator"] = "agent"
+        greeting["llm"]["ttft_ms"] = None
+        greeting["llm"]["cold_start"] = None
+
+        # Warm steady-state user turns (107–314ms TTFB).
+        warm_turns = [
+            _turn(
+                i + 1,
+                ttft_ms=130.0,
+                ttfb_ms=ttfb,
+                completion_tokens=20,
+                tokens_per_sec=50.0,
+                generation_ms=400.0,
+                synthesis_ms=1200.0,
+                rtf=0.49,
+            )
+            for i, ttfb in enumerate([109.0, 314.0, 195.0, 110.0, 107.0])
+        ]
+        turns = [greeting, *warm_turns]
+
+        anoms = _detect_anomalies(turns, targets=TARGETS)
+        ttfb_anoms = [a for a in anoms if a["kind"] == "tts.ttfb_high"]
+        self.assertEqual(len(ttfb_anoms), 1)
+        self.assertEqual(ttfb_anoms[0]["utt"], 10001)
+        self.assertEqual(ttfb_anoms[0]["level"], "info")
+
+        agg = _component_aggregates(turns)
+        tts_agg = next(c for c in agg if c["kind"] == "tts")
+        self.assertEqual(tts_agg["cold_starts"], 1)
+        self.assertEqual(tts_agg["count"], 5)
+        self.assertEqual(tts_agg["max"], 314.0)
+        self.assertFalse(tts_agg["unstable"])
+
+        verdict = _compute_verdict(turns=turns, aggregates=agg, anomalies=anoms, providers={})
+        self.assertEqual(verdict["level"], "healthy")
+        self.assertNotIn("tts", verdict["unstable_components"])
+
+
 if __name__ == "__main__":
     unittest.main()

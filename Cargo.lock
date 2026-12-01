@@ -2115,6 +2115,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libopus_sys"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b81c32f233fb2507347a93f97b9919493be9db7ec2249ce2c3ed0c89ad8edf60"
+dependencies = [
+ "cmake",
+ "log",
+ "pkg-config",
+]
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.38.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2731,6 +2742,15 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+]
+
+[[package]]
+name = "opus2"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49521e33fbf825d2abc8d696506c278cb8469d0c6cc05d3785bef5c5f7ee957b"
+dependencies = [
+ "libopus_sys",
 ]
 
 [[package]]
@@ -4750,6 +4770,7 @@ dependencies = [
  "tracing",
  "voice-pipes",
  "voice-pipes-bench",
+ "voice-pipes-codec-opus",
  "voice-pipes-filter-deepfilter",
  "voice-pipes-llm-gguf",
  "voice-pipes-llm-openai-compat",
@@ -4776,6 +4797,14 @@ dependencies = [
  "voice-pipes-turn-smart",
  "voice-pipes-turn-vap",
  "voice-pipes-vad-silero",
+]
+
+[[package]]
+name = "voice-pipes-codec-opus"
+version = "0.3.0"
+dependencies = [
+ "opus2",
+ "voice-pipes-sdk",
 ]
 
 [[package]]

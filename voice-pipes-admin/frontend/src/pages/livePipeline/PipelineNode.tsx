@@ -76,9 +76,7 @@ export function CustomPipelineNode({ data }: NodeProps<PipelineNodeData>) {
       ? 'INPUT'
       : isOutputNode
         ? 'OUTPUT'
-        : isModelNode
-          ? 'AI'
-          : null;
+        : null;
 
     const surface = isDark ? '#131c31' : '#ffffff';
     const borderCol = isDark ? '#293548' : '#cbd5e1';

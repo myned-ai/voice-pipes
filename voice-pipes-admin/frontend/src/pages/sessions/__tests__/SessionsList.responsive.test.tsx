@@ -110,4 +110,49 @@ describe('SessionsList responsive views', () => {
       cleanup();
     }
   });
+
+  it('caps multi-tag sessions with a +N badge and keeps the session ID visible', async () => {
+    setMockViewport(1440);
+    mockedGet.mockImplementation((url: string) => {
+      if (url.includes('/api/v1/pipelines')) {
+        return Promise.resolve({ data: { data: { groups: [] } } });
+      }
+      return Promise.resolve({
+        data: {
+          data: {
+            items: [
+              {
+                id: 'bench-c1e4a62394-0',
+                status: 'completed',
+                pipeline_name: 'livekit-moonshine-mock-piper-thread',
+                stt_provider: 'moonshine',
+                tts_provider: 'piper',
+                turn_count: 2,
+                started_at: '2026-11-28T17:38:09Z',
+                ended_at: '2026-11-28T17:38:17Z',
+                tags: ['livekit', 'livekit-bench', 'exec-thread', 'first-smoke'],
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 25,
+          },
+        },
+      });
+    });
+
+    renderList();
+
+    await waitFor(() => {
+      expect(screen.getByText('bench-c1e4a62394-0')).toBeInTheDocument();
+    });
+
+    expect(screen.getByText('livekit')).toBeInTheDocument();
+    expect(screen.getByText('livekit-bench')).toBeInTheDocument();
+    expect(screen.queryByText('exec-thread')).toBeNull();
+    expect(screen.queryByText('first-smoke')).toBeNull();
+
+    const overflowBadge = screen.getByText('+2');
+    expect(overflowBadge).toHaveAttribute('title', 'exec-thread, first-smoke');
+  });
 });

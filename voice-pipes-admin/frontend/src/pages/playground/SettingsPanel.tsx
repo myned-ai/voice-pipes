@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { X, ChevronRight, Mic, ListChecks } from "lucide-react";
 import { useTheme } from "../../contexts/ThemeContext";
+import { isWebCodecsOpusSupported } from "../../lib/transport/opus-codec";
 
 interface Settings {
   sampleRate: number;
+  audioFormat: "pcm_i16_le" | "opus";
   fixedOutputChunking: boolean;
   fixedChunkFrameMs: number;
   limitScheduledAudio: boolean;
@@ -81,6 +83,25 @@ export default function SettingsPanel({ settings, onChange, onClose, onOpenMicCh
             <option value={16000}>16,000 Hz</option>
             <option value={24000}>24,000 Hz</option>
             <option value={48000}>48,000 Hz</option>
+          </select>
+        </label>
+
+        {/* Wire Audio Codec */}
+        <label
+          className="flex flex-col gap-1.5"
+          title="Audio encoding over the WebSocket link. Opus uses WebCodecs for ~6–10x lower bandwidth when the worker has codec-opus enabled (automatically downgrades to PCM otherwise)."
+        >
+          <span className={labelClass}>Wire Audio Codec</span>
+          <select
+            value={settings.audioFormat}
+            onChange={(e) => update({ audioFormat: e.target.value as "pcm_i16_le" | "opus" })}
+            disabled={disabled}
+            className={selectClass}
+          >
+            <option value="pcm_i16_le">PCM 16-bit (uncompressed)</option>
+            <option value="opus" disabled={!isWebCodecsOpusSupported()}>
+              {isWebCodecsOpusSupported() ? "Opus (WebCodecs)" : "Opus (WebCodecs unsupported)"}
+            </option>
           </select>
         </label>
 

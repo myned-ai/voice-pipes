@@ -1,0 +1,18 @@
+[package]
+name = "voice-pipes-codec-opus"
+version.workspace = true
+edition = "2024"
+description = "Isolated reference libopus audio codec plugin for voice-pipes (depends only on voice-pipes-sdk)."
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+voice-pipes-sdk.workspace = true
+opus2.workspace = true

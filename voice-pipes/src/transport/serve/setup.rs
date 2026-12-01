@@ -60,11 +60,13 @@ pub(super) async fn bootstrap_session(
 ) -> Option<BootstrappedSession> {
     let session_id = session.metadata().session_id.clone();
     let tenant_id = session.metadata().tenant_id.clone();
+    let session_max_duration_s = session.metadata().max_session_duration_s;
     // Taken before the session moves into its pump: the negotiated input
     // rate is published through this handle after the handshake so the
     // transport's inbound audio rate limiter is sized for the client's
     // actual stream.
     let negotiated_input_rate = session.negotiated_input_rate();
+    let wire_codec_slots = session.wire_codec_slots();
 
     // ── Split session into channels via a pump task ─────────
     let (in_tx, mut in_rx) = mpsc::channel::<ClientMessage>(SESSION_CHANNEL_BUF);
@@ -121,6 +123,7 @@ pub(super) async fn bootstrap_session(
         handshake.resumed,
         &handshake.replay_messages,
         &out_tx,
+        wire_codec_slots.as_ref(),
     )
     .await;
 
@@ -162,10 +165,7 @@ pub(super) async fn bootstrap_session(
     .await;
 
     spawn_duration_watchdog(
-        state.config.transport.as_ref().map_or(
-            0,
-            crate::config::TransportConfig::effective_max_session_duration_s,
-        ),
+        effective_session_duration_s(state, session_max_duration_s),
         out_tx.clone(),
         pump_cancel.clone(),
     );
@@ -183,6 +183,18 @@ pub(super) async fn bootstrap_session(
         observations,
         conditions,
     })
+}
+
+fn effective_session_duration_s(state: &TransportState, token_limit_s: Option<u64>) -> u64 {
+    let worker_limit_s = state.config.transport.as_ref().map_or(
+        0,
+        crate::config::TransportConfig::effective_max_session_duration_s,
+    );
+    match (worker_limit_s, token_limit_s.unwrap_or(0)) {
+        (0, tok) => tok,
+        (wrk, 0) => wrk,
+        (wrk, tok) => wrk.min(tok),
+    }
 }
 
 fn spawn_duration_watchdog(
@@ -573,6 +585,85 @@ fn llm_config_identity(cfg: &crate::config::TextProcessorConfig) -> Option<Model
 
 // ── Negotiation ─────────────────────────────────────────────
 
+/// Negotiate the wire audio format and install per-session codec state (e.g.
+/// Opus) when the corresponding codec plugin is registered and supports both
+/// the input and output sample rates.
+fn negotiate_audio_format(
+    session_id: &str,
+    requested: AudioFormat,
+    input_rate: u32,
+    output_rate: u32,
+    wire_codec_slots: Option<&crate::transport::session::WireCodecSlots>,
+) -> (
+    AudioFormat,
+    std::collections::HashMap<String, serde_json::Value>,
+) {
+    match requested {
+        AudioFormat::Opus => {
+            if let Some(slots) = wire_codec_slots
+                && let Some(factory) =
+                    voice_pipes_sdk::codec::get_codec_factory(voice_pipes_sdk::codec::CODEC_OPUS)
+            {
+                let in_cfg = voice_pipes_sdk::codec::AudioCodecConfig::new(input_rate);
+                // Disable DTX and use 32 kbps VBR on outbound TTS for
+                // transparent, artifact-free speech synthesis.
+                let out_cfg = voice_pipes_sdk::codec::AudioCodecConfig::new(output_rate)
+                    .with_bitrate_bps(32_000)
+                    .with_dtx(false);
+                match (
+                    factory.create_decoder(&in_cfg),
+                    factory.create_encoder(&out_cfg),
+                ) {
+                    (Ok(decoder), Ok(encoder)) => {
+                        slots.install_decoder(decoder);
+                        slots.install_encoder(encoder);
+                        info!(
+                            session_id = %session_id,
+                            input_rate,
+                            output_rate,
+                            "negotiated opus wire audio codec"
+                        );
+                        return (AudioFormat::Opus, std::collections::HashMap::new());
+                    }
+                    (Err(e), _) | (_, Err(e)) => {
+                        warn!(
+                            session_id = %session_id,
+                            error = %e,
+                            input_rate,
+                            output_rate,
+                            "opus codec plugin could not initialize for negotiated rates; downgrading to pcm_i16_le"
+                        );
+                    }
+                }
+            } else {
+                warn!(
+                    session_id = %session_id,
+                    "client requested opus audio_format but no opus codec plugin is registered; downgrading to pcm_i16_le"
+                );
+            }
+            let mut opts = std::collections::HashMap::new();
+            opts.insert(
+                "audio_format_fallback".to_string(),
+                serde_json::Value::String("opus_to_pcm_i16_le".to_string()),
+            );
+            (AudioFormat::PcmI16Le, opts)
+        }
+        AudioFormat::PcmF32Le => {
+            warn!(
+                session_id = %session_id,
+                "client requested pcm_f32_le audio_format but this worker transport path currently serves 16-bit PCM; downgrading to pcm_i16_le"
+            );
+            let mut opts = std::collections::HashMap::new();
+            opts.insert(
+                "audio_format_fallback".to_string(),
+                serde_json::Value::String("pcm_f32_le_to_pcm_i16_le".to_string()),
+            );
+            (AudioFormat::PcmI16Le, opts)
+        }
+        AudioFormat::PcmI16Le => (AudioFormat::PcmI16Le, std::collections::HashMap::new()),
+    }
+}
+
 /// Negotiate the session configuration from client preferences and
 /// server config, then send `SessionReady` to the client.
 pub(super) async fn negotiate_and_announce(
@@ -583,6 +674,7 @@ pub(super) async fn negotiate_and_announce(
     resumed: bool,
     replay_messages: &[ServerMessage],
     out_tx: &mpsc::Sender<ServerMessage>,
+    wire_codec_slots: Option<&crate::transport::session::WireCodecSlots>,
 ) -> NegotiatedConfig {
     // For classic sessions, the local TTS provider's native sample rate is
     // the ultimate fallback when neither server config nor client preference
@@ -642,33 +734,13 @@ pub(super) async fn negotiate_and_announce(
         .or(client_output_pref)
         .unwrap_or(tts_native_rate);
 
-    let (negotiated_audio_format, mut negotiated_options) = match client_cfg.audio_format {
-        AudioFormat::Opus => {
-            warn!(
-                session_id = %session_id,
-                "client requested opus audio_format but this worker transport path currently serves PCM; downgrading to pcm_i16_le"
-            );
-            let mut opts = std::collections::HashMap::new();
-            opts.insert(
-                "audio_format_fallback".to_string(),
-                serde_json::Value::String("opus_to_pcm_i16_le".to_string()),
-            );
-            (AudioFormat::PcmI16Le, opts)
-        }
-        AudioFormat::PcmF32Le => {
-            warn!(
-                session_id = %session_id,
-                "client requested pcm_f32_le audio_format but this worker transport path currently serves 16-bit PCM; downgrading to pcm_i16_le"
-            );
-            let mut opts = std::collections::HashMap::new();
-            opts.insert(
-                "audio_format_fallback".to_string(),
-                serde_json::Value::String("pcm_f32_le_to_pcm_i16_le".to_string()),
-            );
-            (AudioFormat::PcmI16Le, opts)
-        }
-        AudioFormat::PcmI16Le => (AudioFormat::PcmI16Le, std::collections::HashMap::new()),
-    };
+    let (negotiated_audio_format, mut negotiated_options) = negotiate_audio_format(
+        session_id,
+        client_cfg.audio_format,
+        client_input_rate,
+        negotiated_output_rate,
+        wire_codec_slots,
+    );
 
     // Tell the client which of its options the realtime runner
     // will not honour (same allowlist the runner applies), and exclude

@@ -4,10 +4,44 @@
 //! provides a concrete type implementing [`TransportSession`].  The
 //! session manager and pipeline bridge interact only through this trait.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
+use parking_lot::Mutex;
+use voice_pipes_sdk::codec::{AudioDecoder, AudioEncoder};
 
 use super::error::TransportError;
 use super::{ClientMessage, ConnectionQuality, ServerMessage, SessionMetadata};
+
+/// Shared slots through which the session handshake installs a negotiated
+/// wire audio codec (e.g. Opus) after the transport session has moved into
+/// its I/O pump.
+#[derive(Clone, Default)]
+pub struct WireCodecSlots {
+    pub(crate) decoder: Arc<Mutex<Option<Box<dyn AudioDecoder>>>>,
+    pub(crate) encoder: Arc<Mutex<Option<Box<dyn AudioEncoder>>>>,
+}
+
+impl std::fmt::Debug for WireCodecSlots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireCodecSlots")
+            .field("has_decoder", &self.decoder.lock().is_some())
+            .field("has_encoder", &self.encoder.lock().is_some())
+            .finish()
+    }
+}
+
+impl WireCodecSlots {
+    /// Install a negotiated inbound wire decoder (e.g. Opus → PCM).
+    pub fn install_decoder(&self, decoder: Box<dyn AudioDecoder>) {
+        *self.decoder.lock() = Some(decoder);
+    }
+
+    /// Install a negotiated outbound wire encoder (e.g. PCM → Opus).
+    pub fn install_encoder(&self, encoder: Box<dyn AudioEncoder>) {
+        *self.encoder.lock() = Some(encoder);
+    }
+}
 
 /// A single bidirectional transport connection.
 ///
@@ -50,6 +84,12 @@ pub trait TransportSession: Send + Sync {
     /// after the session has moved into its transport pump. `None` for
     /// transports without a heartbeat.
     fn health_monitor(&self) -> Option<std::sync::Arc<super::health::ConnectionHealthMonitor>> {
+        None
+    }
+
+    /// Shared slots for installing a negotiated wire audio codec (e.g. Opus)
+    /// once the handshake succeeds. `None` for transports that only carry raw PCM.
+    fn wire_codec_slots(&self) -> Option<WireCodecSlots> {
         None
     }
 }

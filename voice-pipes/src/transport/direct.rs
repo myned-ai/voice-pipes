@@ -47,6 +47,7 @@ pub fn channel_pair() -> (DirectTransport, DirectTransport) {
             rtt_ms: Some(0),
             auth_identity: None,
             external_id: None,
+            max_session_duration_s: None,
         },
         closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
@@ -64,6 +65,7 @@ pub fn channel_pair() -> (DirectTransport, DirectTransport) {
             rtt_ms: Some(0),
             auth_identity: None,
             external_id: None,
+            max_session_duration_s: None,
         },
         closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };

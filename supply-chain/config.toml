@@ -610,6 +610,10 @@ criteria = "safe-to-deploy"
 version = "0.1.49"
 criteria = "safe-to-deploy"
 
+[[exemptions.libopus_sys]]
+version = "0.3.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.libsqlite3-sys]]
 version = "0.38.2"
 criteria = "safe-to-deploy"
@@ -792,6 +796,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.opentelemetry_sdk]]
 version = "0.27.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.opus2]]
+version = "0.4.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ort]]

@@ -351,9 +351,14 @@ unless `required` is set. See [Deployment](../guides/deployment.md#authenticatio
 | Field | Type | Default | Surface |
 |---|---|---|---|
 | `client_token_env` | string | `"VP_CLIENT_TOKEN"` | End-user WebSocket transport (`/ws`) |
+| `client_jwt_secret_env` | string | `"VP_CLIENT_JWT_SECRET"` | Shared HS256 secret for ephemeral client JWTs on `/ws` and `POST /api/v1/tokens` (see [Ephemeral client JWT authentication](../guides/ephemeral-client-jwt.md)) |
+| `jwt_issuer` | string | — | Optional expected `iss` claim enforced on client JWTs |
+| `jwt_leeway_s` | integer | `30` | Clock-skew leeway (seconds) for `exp` / `nbf` validation |
+| `jwt_default_ttl_s` | integer | `300` | Default TTL (seconds) when minting tokens via `POST /api/v1/tokens` |
+| `jwt_max_ttl_s` | integer | `3600` | Maximum allowed `ttl_s` accepted by `POST /api/v1/tokens` |
 | `admin_token_env` | string | `"VP_ADMIN_TOKEN"` | Orchestrator admin API (`/api/v1/*`) |
 | `internal_token_env` | string | `"VP_INTERNAL_TOKEN"` | Worker ↔ orchestrator (`/internal/*`) |
-| `required` | bool | `false` (code); `true` in every shipped deploy config and in wizard output | Abort startup when a surface's variable is unset |
+| `required` | bool | `false` (code); `true` in every shipped deploy config and in wizard output | Abort startup when a surface's variable is unset (on `/ws`, satisfied by either `client_token_env` or `client_jwt_secret_env`) |
 
 ## Worker file (`serve --worker-config`)
 

@@ -137,6 +137,7 @@ pub fn wizard_choices() -> Vec<voice_pipes_sdk::WizardChoice> {
         .with_feature(Some("stt-assemblyai".into()))
         .with_fields(vec![
             WizardField::fixed("model_name", "u3-rt-pro"),
+            WizardField::fixed_literal("max_turn_silence", "800"),
             WizardField::secret("ASSEMBLYAI_API_KEY", "Enter ASSEMBLYAI_API_KEY"),
         ])
         .with_provider_turn_detection(true)

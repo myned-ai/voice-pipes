@@ -110,6 +110,7 @@ pub mod agent;
 pub mod audio;
 pub mod audit;
 pub mod build;
+pub mod codec;
 pub mod component;
 pub mod config;
 pub mod filter;

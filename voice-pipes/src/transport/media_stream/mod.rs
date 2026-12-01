@@ -481,6 +481,7 @@ impl MediaStreamSession {
                 rtt_ms: None,
                 auth_identity: None,
                 external_id: None,
+                max_session_duration_s: None,
             },
             closed: AtomicBool::new(false),
             negotiated_input_rate,

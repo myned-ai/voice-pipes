@@ -31,6 +31,7 @@ members = [
     "plugins/filter/deepfilter", # DeepFilterNet noise suppression
     "plugins/tts/neutts",        # NeuTTS-Air TTS (GGUF + ONNX NeuCodec)
     "plugins/transport/twilio",  # Twilio Media Streams telephony transport plugin
+    "plugins/codec/opus",        # Reference libopus audio codec plugin (opus2)
 ]
 resolver = "2"
 
@@ -68,6 +69,7 @@ voice-pipes-stt-moonshine = { path = "plugins/stt/moonshine", version = "0.3.0" 
 voice-pipes-filter-deepfilter = { path = "plugins/filter/deepfilter", version = "0.3.0" }
 voice-pipes-tts-neutts = { path = "plugins/tts/neutts", version = "0.3.0" }
 voice-pipes-transport-twilio = { path = "plugins/transport/twilio", version = "0.3.0" }
+voice-pipes-codec-opus = { path = "plugins/codec/opus", version = "0.3.0" }
 
 anyhow = "1"
 arc-swap = "1"
@@ -87,6 +89,7 @@ futures-util = "0.3"
 gcp_auth = "0.12"
 hound = "3.5"
 mimalloc = "0.1"
+opus2 = { version = "0.4.0", default-features = false, features = ["backend-libopus", "static", "bundled"] }
 npyz = "0.8"
 opentelemetry = "0.27"
 opentelemetry-otlp = "0.27"

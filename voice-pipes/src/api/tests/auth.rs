@@ -9,8 +9,10 @@ use axum::routing::get;
 fn authed(token: Option<&str>) -> SurfaceAuth {
     SurfaceAuth {
         token: token.map(Arc::from),
+        jwt: None,
         surface: "test",
         env_name: "VP_TEST_TOKEN".to_string(),
+        jwt_env_name: None,
     }
 }
 
@@ -259,4 +261,140 @@ fn fleet_client_refuses_a_token_no_header_can_carry() {
 fn fleet_client_builds_with_a_valid_token_and_without_one() {
     assert!(http_client_with_bearer(&authed(Some("abc123"))).is_ok());
     assert!(http_client_with_bearer(&authed(None)).is_ok());
+}
+
+#[tokio::test]
+async fn jwt_only_surface_verifies_tokens_and_attaches_claims() {
+    use crate::api::jwt::{
+        ClientJwtClaims, JwtSigner, JwtVerifier, VerifiedClientJwt, unix_now_secs,
+    };
+    use axum::Extension;
+
+    let secret = b"jwt-middleware-test-secret";
+    let signer = JwtSigner::new(secret, Some("vp-test".to_string()));
+    let verifier = JwtVerifier::new(secret, Some("vp-test".to_string()), 30);
+
+    let auth = authed(None).with_jwt_verifier(verifier, "VP_CLIENT_JWT_SECRET");
+    assert!(auth.enabled());
+    assert!(auth.jwt_enabled());
+    assert!(auth.enforce_required(true).is_ok());
+
+    let router = Router::new().route(
+        "/whoami",
+        get(|ext: Option<Extension<VerifiedClientJwt>>| async move {
+            match ext {
+                Some(Extension(VerifiedClientJwt(c))) => {
+                    format!("{}:{}", c.sub, c.tenant_id.unwrap_or_default())
+                }
+                None => "static".to_string(),
+            }
+        }),
+    );
+    let base = serve(protect_router(router, &auth)).await;
+    let client = reqwest::Client::new();
+
+    let now = unix_now_secs();
+    let valid_token = signer
+        .sign(&ClientJwtClaims {
+            iss: Some("vp-test".to_string()),
+            sub: "alice".to_string(),
+            iat: now,
+            exp: now + 300,
+            nbf: Some(now),
+            jti: Some("jti-1".to_string()),
+            tenant_id: Some("acme-corp".to_string()),
+            pipeline: None,
+            max_session_duration_s: Some(120),
+            scopes: vec!["ws:connect".to_string()],
+        })
+        .unwrap();
+
+    // Bearer header works and attaches verified claims.
+    let resp = client
+        .get(format!("{base}/whoami"))
+        .bearer_auth(&valid_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), "alice:acme-corp");
+
+    // Query param (`?token=`) also works for browser WebSockets.
+    let resp = client
+        .get(format!("{base}/whoami?token={valid_token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), "alice:acme-corp");
+
+    // Expired JWT returns 401 with TOKEN_EXPIRED code.
+    let expired_token = signer
+        .sign(&ClientJwtClaims {
+            iss: Some("vp-test".to_string()),
+            sub: "alice".to_string(),
+            iat: now.saturating_sub(600),
+            exp: now.saturating_sub(120),
+            nbf: None,
+            jti: None,
+            tenant_id: None,
+            pipeline: None,
+            max_session_duration_s: None,
+            scopes: Vec::new(),
+        })
+        .unwrap();
+    let resp = client
+        .get(format!("{base}/whoami"))
+        .bearer_auth(&expired_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "TOKEN_EXPIRED");
+}
+
+#[tokio::test]
+async fn dual_mode_surface_accepts_both_static_token_and_jwt() {
+    use crate::api::jwt::{ClientJwtClaims, JwtSigner, JwtVerifier, unix_now_secs};
+
+    let secret = b"dual-mode-secret";
+    let signer = JwtSigner::new(secret, None);
+    let verifier = JwtVerifier::new(secret, None, 30);
+    let auth = authed(Some("legacy-static")).with_jwt_verifier(verifier, "VP_CLIENT_JWT_SECRET");
+    let base = serve(app(&auth)).await;
+    let client = reqwest::Client::new();
+
+    // Legacy static token still works.
+    let resp = client
+        .get(format!("{base}/secret"))
+        .bearer_auth("legacy-static")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // Ephemeral JWT also works.
+    let now = unix_now_secs();
+    let jwt = signer
+        .sign(&ClientJwtClaims {
+            iss: None,
+            sub: "bob".to_string(),
+            iat: now,
+            exp: now + 60,
+            nbf: None,
+            jti: None,
+            tenant_id: None,
+            pipeline: None,
+            max_session_duration_s: None,
+            scopes: Vec::new(),
+        })
+        .unwrap();
+    let resp = client
+        .get(format!("{base}/secret"))
+        .bearer_auth(&jwt)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
 }

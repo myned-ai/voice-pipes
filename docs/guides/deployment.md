@@ -208,7 +208,15 @@ The admin console's backend has a fourth, always-required token,
 compose file publishes ports 8000 and 3000 on loopback only. The browser
 never receives `VP_CLIENT_TOKEN`: the Playground reaches token-protected
 workers through the backend's `/api/v1/playground/ws` proxy, which connects
-only to workers the orchestrator lists and presents the token itself.
+only to workers the orchestrator lists and presents either a short-lived
+ephemeral client JWT (when `VP_CLIENT_JWT_SECRET` is set) or `VP_CLIENT_TOKEN`.
+
+For production web/mobile clients or multi-tenant deployments where callers
+connect directly or need cryptographically bound `sub`, `tenant_id`,
+`pipeline`, and `max_session_duration_s` claims, configure
+`VP_CLIENT_JWT_SECRET` and mint short-lived HS256 tokens via
+`POST /api/v1/tokens` — see
+[Ephemeral client JWT authentication](ephemeral-client-jwt.md).
 
 The admin backend's CORS origins come from `ADMIN_CORS_ORIGINS`; the default
 allows only the localhost console origins, and a wildcard automatically
