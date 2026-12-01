@@ -334,22 +334,72 @@ async def _lookup_worker(worker_id: str) -> dict:
     return worker
 
 
-def _upstream_headers(tenant_id: str | None = None) -> dict[str, str]:
-    # The worker's /ws takes the client token as a bearer header as well as a
-    # query parameter; the header keeps it out of the worker's access log.
+async def _mint_ephemeral_token(
+    worker: dict,
+    tenant_id: str | None,
+    sub: str,
+) -> str | None:
+    """Ask the orchestrator for a short-lived HS256 client JWT.
+
+    Returns the signed token on HTTP 200, or ``None`` when JWT signing is not
+    configured on the orchestrator (503/404) or unreachable — callers fall back
+    to the static ``VP_CLIENT_TOKEN`` for zero-downtime compatibility.
+    """
+    payload: dict[str, object] = {
+        "sub": sub,
+        "ttl_s": 120,
+        "scopes": ["ws:connect"],
+    }
+    if tenant_id:
+        payload["tenant_id"] = tenant_id
+    pipeline = worker.get("pipeline_name")
+    if isinstance(pipeline, str) and pipeline.strip():
+        payload["pipeline"] = pipeline.strip()
+
+    try:
+        async with orch_client(timeout=CONNECT_TIMEOUT_S) as client:
+            resp = await client.post(f"{ORCHESTRATOR_URL}/api/v1/tokens", json=payload)
+    except httpx.HTTPError as exc:
+        log.debug("playground: ephemeral JWT mint unavailable (%s); falling back to static token", type(exc).__name__)
+        return None
+
+    if resp.status_code == 200:
+        try:
+            token = ((resp.json() or {}).get("data") or {}).get("token")
+            if isinstance(token, str) and token:
+                return token
+        except ValueError:
+            pass
+    elif resp.status_code not in (404, 503):
+        log.warning("playground: orchestrator /api/v1/tokens answered HTTP %s; falling back to static token", resp.status_code)
+    return None
+
+
+def _upstream_headers(
+    tenant_id: str | None = None,
+    bearer_token: str | None = None,
+) -> dict[str, str]:
+    # The worker's /ws takes the client token (ephemeral JWT or static
+    # VP_CLIENT_TOKEN) as a bearer header as well as a query parameter;
+    # the header keeps it out of the worker's access log.
     headers: dict[str, str] = {}
-    if _config.CLIENT_TOKEN:
-        headers["Authorization"] = f"Bearer {_config.CLIENT_TOKEN}"
+    token = bearer_token or _config.CLIENT_TOKEN
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if tenant_id:
         headers["X-Tenant-Id"] = tenant_id
     return headers
 
 
-async def _connect_upstream(url: str, tenant_id: str | None = None):
+async def _connect_upstream(
+    url: str,
+    tenant_id: str | None = None,
+    bearer_token: str | None = None,
+):
     try:
         return await websockets.connect(
             url,
-            additional_headers=_upstream_headers(tenant_id=tenant_id),
+            additional_headers=_upstream_headers(tenant_id=tenant_id, bearer_token=bearer_token),
             max_size=MAX_UPSTREAM_FRAME_BYTES,
             max_queue=UPSTREAM_QUEUE_FRAMES,
             open_timeout=CONNECT_TIMEOUT_S,
@@ -421,7 +471,9 @@ async def playground_ws_proxy(client_ws: WebSocket):
             client_ws, worker_id, tenant_id
         )
         try:
-            upstream = await _connect_upstream(url, tenant_id=tenant_id)
+            jwt_sub = f"tenant:{tenant_id}" if tenant_id else "admin-playground"
+            ephemeral_jwt = await _mint_ephemeral_token(worker, tenant_id=tenant_id, sub=jwt_sub)
+            upstream = await _connect_upstream(url, tenant_id=tenant_id, bearer_token=ephemeral_jwt)
             for frame in buffered_frames:
                 await upstream.send(frame)
         except Exception:

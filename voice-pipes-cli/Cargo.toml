@@ -148,6 +148,10 @@ s2s-elevenlabs = ["realtime", "dep:voice-pipes-s2s-elevenlabs"]
 # Twilio Media Streams (TwiML webhook + JSON/base64 µ-law WebSocket).
 transport-twilio = ["dep:voice-pipes-transport-twilio"]
 
+# ── Plugin audio codecs ──────────────────────────────────────
+# Pure-Rust Opus audio codec (mousiki) for compressed WebSocket / edge audio.
+codec-opus = ["dep:voice-pipes-codec-opus"]
+
 [dependencies]
 voice-pipes.workspace = true
 # Benchmarking host extension. Drop this dependency (and the wiring in
@@ -179,6 +183,7 @@ voice-pipes-turn-vap = { workspace = true, optional = true }
 voice-pipes-filter-deepfilter = { workspace = true, optional = true }
 voice-pipes-tts-neutts = { workspace = true, optional = true }
 voice-pipes-transport-twilio = { workspace = true, optional = true }
+voice-pipes-codec-opus = { workspace = true, optional = true }
 
 mimalloc.workspace = true
 anyhow.workspace = true

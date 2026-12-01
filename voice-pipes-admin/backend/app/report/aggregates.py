@@ -52,11 +52,23 @@ def _component_aggregates(
     if any((t.get("stt") or {}).get("mode") == "batch" for t in turns):
         buckets["stt"]["primary_metric"] = "endpointing_ms"
 
+    has_warm_tts = any(
+        isinstance((t.get("tts") or {}).get("ttfb_ms"), (int, float))
+        and not (t.get("tts") or {}).get("cold_start")
+        for t in turns
+    )
+
     for t in turns:
         interrupted = bool(t.get("interrupted"))
         for kind, b in buckets.items():
             comp = t.get(kind) or {}
             v = comp.get(b["primary_metric"])
+            # Skip TTS ttfb_ms on cold-start turns when warm turns exist:
+            # first-synthesis model/voice warm-up (e.g. initial agent_say
+            # greeting) is a one-time boot cost, not steady-state jitter.
+            # Including it inflates p99/p50 and falsely flags TTS `unstable`.
+            if kind == "tts" and comp.get("cold_start") and has_warm_tts:
+                v = None
             # Skip TTS ttfb_ms on interrupted turns: synthesis was cut
             # short (`synthesis_ms` is null) and ttfb_ms then includes
             # upstream LLM-wait + interrupt-handling stalls rather than

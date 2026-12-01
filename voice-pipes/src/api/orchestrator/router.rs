@@ -17,6 +17,7 @@ use super::handlers::{
     proxy_worker_params, proxy_worker_probe, proxy_worker_probe_audio, proxy_worker_probe_fixtures,
     session_turns,
 };
+use super::tokens::mint_client_token;
 
 /// Build the orchestrator HTTP router.
 ///
@@ -70,6 +71,7 @@ pub fn router(
             "/api/v1/dispatch/tickets/{id}",
             get(get_ticket_status).delete(cancel_ticket),
         )
+        .route("/api/v1/tokens", post(mint_client_token))
         .route("/api/v1/capacity", get(get_capacity))
         .route("/metrics", get(prometheus_metrics))
         .route("/api/v1/pipelines", get(list_pipelines))

@@ -280,6 +280,7 @@ def _detect_anomalies(
         # cold, so ask each one.
         is_cold = bool((t.get("llm") or {}).get("cold_start"))
         stt_is_cold = bool((t.get("stt") or {}).get("cold_start"))
+        tts_is_cold = bool((t.get("tts") or {}).get("cold_start"))
 
         def add(kind: str, observed, target, detail: str, level: str = "warn",
                 on_critical_path: bool | None = None, on_path_observed=None,
@@ -555,7 +556,17 @@ def _detect_anomalies(
                 # twice in the verdict). Never subtract a 0-with-work `ttft_ms`
                 # and charge the whole wait to TTS (P1.1/P1.2).
                 ttfb_ms = tts["ttfb_ms"]
-                if tts.get("internal_ttfb_ms") is not None:
+                if tts_is_cold and not (s2s_synthesis_complete and not tts_synthesis_complete):
+                    # First-synthesis TTS warm-up (e.g. agent_say greeting on a
+                    # freshly booted worker where LLM was skipped so `is_cold`
+                    # is False, yet `tts.cold_start` is True). Demote to info
+                    # just like `tts.rtf_high` so a one-time model/voice load
+                    # does not falsely degrade an otherwise healthy session.
+                    add("tts.ttfb_high", ttfb_ms, targets["ttfb_ms"],
+                        "TTS time-to-first-byte above target on the cold-start turn "
+                        "(first-synthesis model warm-up, not steady-state latency)",
+                        level="info")
+                elif tts.get("internal_ttfb_ms") is not None:
                     if isinstance(eff_ttft, (int, float)) and eff_ttft <= float(ttfb_ms):
                         share = max(float(ttfb_ms) - float(eff_ttft), 0.0)
                         add("tts.ttfb_high", ttfb_ms, targets["ttfb_ms"],

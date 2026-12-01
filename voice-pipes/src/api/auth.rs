@@ -38,10 +38,18 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
+use crate::api::jwt::{
+    DEFAULT_JWT_LEEWAY_S, DEFAULT_JWT_MAX_TTL_S, DEFAULT_JWT_TTL_S, JwtError, JwtVerifier,
+    VerifiedClientJwt,
+};
+
 // ── Settings ([auth] config section) ────────────────────────
 
 fn default_client_env() -> String {
     "VP_CLIENT_TOKEN".to_string()
+}
+fn default_client_jwt_secret_env() -> String {
+    "VP_CLIENT_JWT_SECRET".to_string()
 }
 fn default_admin_env() -> String {
     "VP_ADMIN_TOKEN".to_string()
@@ -49,19 +57,38 @@ fn default_admin_env() -> String {
 fn default_internal_env() -> String {
     "VP_INTERNAL_TOKEN".to_string()
 }
+fn default_jwt_leeway_s() -> u64 {
+    DEFAULT_JWT_LEEWAY_S
+}
+fn default_jwt_default_ttl_s() -> u64 {
+    DEFAULT_JWT_TTL_S
+}
+fn default_jwt_max_ttl_s() -> u64 {
+    DEFAULT_JWT_MAX_TTL_S
+}
 
 /// The optional `[auth]` config section. Absent section == all defaults
 /// == enforcement driven purely by which env vars are set.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthSettings {
-    /// Env var holding the WS-client token.
+    /// Env var holding the static WS-client token.
     pub client_token_env: String,
+    /// Env var holding the HS256 signing secret for ephemeral client JWTs.
+    pub client_jwt_secret_env: String,
     /// Env var holding the admin-API token.
     pub admin_token_env: String,
     /// Env var holding the internal (machine-to-machine) token.
     pub internal_token_env: String,
-    /// When true, a surface whose token env var is unset aborts startup
+    /// Optional expected `iss` claim when verifying/minting client JWTs.
+    pub jwt_issuer: Option<String>,
+    /// Clock-skew leeway in seconds when validating JWT `exp`/`nbf` (default: 30).
+    pub jwt_leeway_s: u64,
+    /// Default TTL in seconds when the orchestrator mints a client JWT (default: 300).
+    pub jwt_default_ttl_s: u64,
+    /// Maximum allowed TTL in seconds when minting a client JWT (default: 3600).
+    pub jwt_max_ttl_s: u64,
+    /// When true, a surface whose credential env var is unset aborts startup
     /// instead of running open. Set this in deploy configs.
     pub required: bool,
 }
@@ -70,8 +97,13 @@ impl Default for AuthSettings {
     fn default() -> Self {
         Self {
             client_token_env: default_client_env(),
+            client_jwt_secret_env: default_client_jwt_secret_env(),
             admin_token_env: default_admin_env(),
             internal_token_env: default_internal_env(),
+            jwt_issuer: None,
+            jwt_leeway_s: default_jwt_leeway_s(),
+            jwt_default_ttl_s: default_jwt_default_ttl_s(),
+            jwt_max_ttl_s: default_jwt_max_ttl_s(),
             required: false,
         }
     }
@@ -83,18 +115,22 @@ impl Default for AuthSettings {
 #[derive(Clone)]
 pub struct SurfaceAuth {
     token: Option<Arc<str>>,
+    jwt: Option<Arc<JwtVerifier>>,
     surface: &'static str,
     env_name: String,
+    jwt_env_name: Option<String>,
 }
 
 impl std::fmt::Debug for SurfaceAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never print the token value.
+        // Never print token or JWT secret values.
         f.debug_struct("SurfaceAuth")
             .field("surface", &self.surface)
             .field("env", &self.env_name)
-            .field("enabled", &self.token.is_some())
-            .finish()
+            .field("jwt_env", &self.jwt_env_name)
+            .field("enabled", &self.enabled())
+            .field("jwt_enabled", &self.jwt.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -112,15 +148,54 @@ impl SurfaceAuth {
             .map(Arc::from);
         Self {
             token,
+            jwt: None,
             surface,
             env_name: env_name.to_string(),
+            jwt_env_name: None,
         }
+    }
+
+    /// Resolve the client WS transport surface, enabling static bearer token
+    /// (`client_token_env`) and/or ephemeral HS256 JWT (`client_jwt_secret_env`).
+    pub fn resolve_client(cfg: &AuthSettings) -> Self {
+        let mut auth = Self::resolve(&cfg.client_token_env, WS_TRANSPORT_SURFACE);
+        auth.jwt_env_name = Some(cfg.client_jwt_secret_env.clone());
+        if let Some(verifier) = JwtVerifier::from_env(
+            &cfg.client_jwt_secret_env,
+            cfg.jwt_issuer.clone(),
+            cfg.jwt_leeway_s,
+        ) {
+            auth.jwt = Some(Arc::new(verifier));
+        }
+        auth
+    }
+
+    /// Attach a [`JwtVerifier`] directly (useful in tests and embedded setups).
+    #[must_use]
+    pub fn with_jwt_verifier(
+        mut self,
+        verifier: JwtVerifier,
+        jwt_env_name: impl Into<String>,
+    ) -> Self {
+        self.jwt = Some(Arc::new(verifier));
+        self.jwt_env_name = Some(jwt_env_name.into());
+        self
     }
 
     /// One startup log line stating whether this surface enforces.
     pub fn log_status(&self) {
         if self.token.is_some() {
             tracing::info!(surface = self.surface, env = %self.env_name, "authentication enabled");
+        }
+        if self.jwt.is_some() {
+            tracing::info!(
+                surface = self.surface,
+                env = self
+                    .jwt_env_name
+                    .as_deref()
+                    .unwrap_or("VP_CLIENT_JWT_SECRET"),
+                "ephemeral JWT authentication enabled"
+            );
         }
     }
 
@@ -129,24 +204,40 @@ impl SurfaceAuth {
     pub fn open(surface: &'static str) -> Self {
         Self {
             token: None,
+            jwt: None,
             surface,
             env_name: String::new(),
+            jwt_env_name: None,
         }
     }
 
     pub fn enabled(&self) -> bool {
-        self.token.is_some()
+        self.token.is_some() || self.jwt.is_some()
     }
 
-    /// The token value, for attaching to *outbound* requests to a peer
+    /// Whether ephemeral JWT verification is enabled on this surface.
+    pub fn jwt_enabled(&self) -> bool {
+        self.jwt.is_some()
+    }
+
+    /// The static token value, for attaching to *outbound* requests to a peer
     /// that enforces the same credential.
     pub fn bearer(&self) -> Option<Arc<str>> {
         self.token.clone()
     }
 
-    /// Fail startup when `required` is set but no token is configured.
+    /// Fail startup when `required` is set but no credential is configured.
     pub fn enforce_required(&self, required: bool) -> anyhow::Result<()> {
-        if required && self.token.is_none() {
+        if required && !self.enabled() {
+            if let Some(jwt_env) = self.jwt_env_name.as_deref() {
+                anyhow::bail!(
+                    "[auth] required = true but neither {} nor {} is set — refusing to serve the {} \
+                     unauthenticated (set one of the env vars, or remove `required` for local development)",
+                    self.env_name,
+                    jwt_env,
+                    self.surface
+                );
+            }
             anyhow::bail!(
                 "[auth] required = true but {} is not set — refusing to serve the {} unauthenticated \
                  (set the env var, or remove `required` for local development)",
@@ -160,7 +251,7 @@ impl SurfaceAuth {
     /// Loud startup warning when an open surface binds a non-loopback
     /// address — the "you are exposed" signal for dev mode.
     pub fn warn_if_open(&self, bind: &str) {
-        if self.token.is_none() && !is_loopback(bind) {
+        if !self.enabled() && !is_loopback(bind) {
             tracing::warn!(
                 surface = self.surface,
                 bind,
@@ -171,12 +262,12 @@ impl SurfaceAuth {
         }
     }
 
-    /// Constant-time check of a presented token.
+    /// Constant-time check of a presented static token.
     pub fn check(&self, presented: Option<&str>) -> bool {
         match (&self.token, presented) {
-            (None, _) => true,
+            (None, _) if self.jwt.is_none() => true,
             (Some(expected), Some(got)) => ct_eq(expected.as_bytes(), got.as_bytes()),
-            (Some(_), None) => false,
+            _ => false,
         }
     }
 }
@@ -234,7 +325,11 @@ fn presented_token(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
     None
 }
 
-async fn auth_middleware(State(auth): State<SurfaceAuth>, req: Request, next: Next) -> Response {
+async fn auth_middleware(
+    State(auth): State<SurfaceAuth>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let path = req.uri().path();
     if OPEN_PATHS.contains(&path) {
         return next.run(req).await;
@@ -243,7 +338,7 @@ async fn auth_middleware(State(auth): State<SurfaceAuth>, req: Request, next: Ne
     // perform their own fail-closed cryptographic authentication (e.g.,
     // `X-Twilio-Signature` + single-use signed stream tokens) because CPaaS
     // carriers cannot send `VP_CLIENT_TOKEN`. Exempt them on the client
-    // transport surface only; `/ws` and `/ws/raw` still enforce `VP_CLIENT_TOKEN`.
+    // transport surface only; `/ws` and `/ws/raw` still enforce client auth.
     if auth.surface == WS_TRANSPORT_SURFACE && path.starts_with("/telephony/") {
         return next.run(req).await;
     }
@@ -251,9 +346,29 @@ async fn auth_middleware(State(auth): State<SurfaceAuth>, req: Request, next: Ne
     if auth.check(presented.as_deref()) {
         return next.run(req).await;
     }
+    let mut error_code = "UNAUTHENTICATED";
+    let mut error_message = "missing or invalid token";
+    if let (Some(verifier), Some(raw)) = (&auth.jwt, presented.as_deref()) {
+        match verifier.verify(raw) {
+            Ok(claims) => {
+                req.extensions_mut().insert(VerifiedClientJwt(claims));
+                return next.run(req).await;
+            }
+            Err(JwtError::Expired) => {
+                error_code = "TOKEN_EXPIRED";
+                error_message = "token has expired";
+            }
+            Err(JwtError::NotYetValid) => {
+                error_code = "TOKEN_NOT_YET_VALID";
+                error_message = "token is not yet valid";
+            }
+            Err(_) => {}
+        }
+    }
     tracing::debug!(
         surface = auth.surface,
         path = %req.uri().path(),
+        code = error_code,
         "rejected unauthenticated request"
     );
     (
@@ -261,7 +376,7 @@ async fn auth_middleware(State(auth): State<SurfaceAuth>, req: Request, next: Ne
         [(header::WWW_AUTHENTICATE, "Bearer")],
         axum::Json(serde_json::json!({
             "data": null,
-            "error": { "code": "UNAUTHENTICATED", "message": "missing or invalid token" }
+            "error": { "code": error_code, "message": error_message }
         })),
     )
         .into_response()

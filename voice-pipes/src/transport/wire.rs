@@ -54,6 +54,30 @@ pub struct BinaryHeader {
 impl BinaryHeader {
     /// Create a header for a PCM i16 audio frame.
     pub fn audio_pcm(seq_num: u32, is_end_of_utterance: bool, is_end_of_response: bool) -> Self {
+        Self::audio_frame(
+            MSG_TYPE_AUDIO_PCM_I16,
+            seq_num,
+            is_end_of_utterance,
+            is_end_of_response,
+        )
+    }
+
+    /// Create a header for an Opus-encoded audio frame (`msg_type = 0x02`).
+    pub fn audio_opus(seq_num: u32, is_end_of_utterance: bool, is_end_of_response: bool) -> Self {
+        Self::audio_frame(
+            MSG_TYPE_AUDIO_OPUS,
+            seq_num,
+            is_end_of_utterance,
+            is_end_of_response,
+        )
+    }
+
+    fn audio_frame(
+        msg_type: u8,
+        seq_num: u32,
+        is_end_of_utterance: bool,
+        is_end_of_response: bool,
+    ) -> Self {
         let mut flags = 0u8;
         if is_end_of_utterance {
             flags |= FLAG_END_OF_UTTERANCE;
@@ -62,7 +86,7 @@ impl BinaryHeader {
             flags |= FLAG_END_OF_RESPONSE;
         }
         Self {
-            msg_type: MSG_TYPE_AUDIO_PCM_I16,
+            msg_type,
             flags,
             seq_num,
         }

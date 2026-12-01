@@ -1525,8 +1525,17 @@ async fn negotiated_options_excludes_ignored_options_and_reports_realtime_identi
     });
     let (out_tx, _out_rx) = mpsc::channel(8);
 
-    let negotiated =
-        negotiate_and_announce(&client_cfg, &state, "sess-1", "tok-1", false, &[], &out_tx).await;
+    let negotiated = negotiate_and_announce(
+        &client_cfg,
+        &state,
+        "sess-1",
+        "tok-1",
+        false,
+        &[],
+        &out_tx,
+        None,
+    )
+    .await;
     assert!(
         negotiated
             .ignored_options

@@ -212,6 +212,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
   const isLg = useMediaQuery(BP_LG);
   const [settings, setSettings] = useState<Settings>({
     sampleRate: 48000,
+    audioFormat: "pcm_i16_le",
     fixedOutputChunking: true,
     fixedChunkFrameMs: 50,
     limitScheduledAudio: false,
@@ -328,6 +329,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
     // After the dispatch HTTP call so the two waits overlap.
     await gateOnExtensions();
     await session.connect(next.url, "websocket", {
+      audio_format: settings.audioFormat,
       // `sampleRate` is the PLAYBACK rate now. The mic rate is proposed at the
       // browser's native 48 kHz and the server lowers it to whatever the STT
       // needs — see `accepts_negotiated_input_rate`.

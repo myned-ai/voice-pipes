@@ -31,6 +31,7 @@ const PROVIDER_PREFIXES: &[&str] = &[
     "voice-pipes-s2s-",
     "voice-pipes-filter-",
     "voice-pipes-transport-",
+    "voice-pipes-codec-",
 ];
 
 fn root() -> PathBuf {

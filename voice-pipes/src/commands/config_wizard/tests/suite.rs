@@ -2166,8 +2166,13 @@ fn assemblyai_stt_uses_provider_turn_detection_instead_of_smart_turn() {
     let reg = test_registry();
     let plan = super::assemble_plan_with(&prompt, &reg, menus).expect("assemble plan");
     assert!(
+        plan.pipeline_toml.contains("min_silence_ms = 800\n"),
+        "expected min_silence_ms = 800 in [vad] for provider turn_detection:\n{}",
         plan.pipeline_toml
-            .contains("[turn_detection]\nmode = \"provider\"\nsilence_timeout_ms = 1500\n"),
+    );
+    assert!(
+        plan.pipeline_toml
+            .contains("[turn_detection]\nmode = \"provider\"\nsilence_timeout_ms = 800\n"),
         "expected provider turn_detection for assemblyai:\n{}",
         plan.pipeline_toml
     );

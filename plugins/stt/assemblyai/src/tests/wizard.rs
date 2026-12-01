@@ -11,7 +11,7 @@ fn the_wizard_entry_renders_the_config_the_built_in_did() {
     assert!(!choice.stage_default);
     assert_eq!(
         choice.render_defaults("provider", "assemblyai").toml,
-        "provider = \"assemblyai\"\nmodel_name = \"u3-rt-pro\"\n"
+        "provider = \"assemblyai\"\nmodel_name = \"u3-rt-pro\"\nmax_turn_silence = 800\n"
     );
     let answered = choice
         .render("provider", "assemblyai", |f| {

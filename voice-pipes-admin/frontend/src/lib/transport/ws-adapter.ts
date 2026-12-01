@@ -5,14 +5,18 @@ import type { SessionConfig, ServerMessage, ClientControl, NegotiatedConfig, Aud
 import {
   encodeBinaryFrame,
   makeAudioHeader,
+  makeOpusAudioHeader,
   encodePcmI16,
   decodeBinaryFrame,
   decodePcmI16,
   MSG_TYPE_AUDIO_PCM_I16,
+  MSG_TYPE_AUDIO_OPUS,
   FLAG_END_OF_UTTERANCE,
   FLAG_END_OF_RESPONSE,
 } from "./types";
+import type { BinaryHeader } from "./types";
 import { ClockSync } from "./clock-sync";
+import { BrowserOpusEncoder, BrowserOpusDecoder, isWebCodecsOpusSupported } from "./opus-codec";
 /** Thrown when an inbound frame cannot be decoded (malformed JSON, truncated
  *  binary header, etc.).  Indicates a server-side or network problem; the
  *  client message handlers were never invoked. */
@@ -81,6 +85,9 @@ export class WebSocketAdapter implements TransportAdapter {
   private outputSampleRate = 48000;
   /** Negotiated config from the last session_ready message. */
   negotiatedConfig: NegotiatedConfig | null = null;
+  /** Optional WebCodecs Opus encoder/decoder active when `audio_format === "opus"`. */
+  private opusEncoder: BrowserOpusEncoder | null = null;
+  private opusDecoder: BrowserOpusDecoder<{ header: BinaryHeader; pendingMeta?: AudioMeta }> | null = null;
   /** Clock synchronisation helper. */
   readonly clockSync = new ClockSync();
 
@@ -147,6 +154,7 @@ export class WebSocketAdapter implements TransportAdapter {
 
       ws.onclose = (event: CloseEvent) => {
         this.ws = null;
+        this.closeOpusCodecs();
         // Forward the close code/reason so the SDK can tell an abnormal drop
         // (no close frame, e.g. server crash / wrong-server port collision —
         // code 1006) from a clean shutdown (code 1000 / wasClean).
@@ -184,6 +192,7 @@ export class WebSocketAdapter implements TransportAdapter {
   }
 
   disconnect(): void {
+    this.closeOpusCodecs();
     if (this.ws) {
       this.ws.close(1000, "client disconnect");
       this.ws = null;
@@ -203,10 +212,52 @@ export class WebSocketAdapter implements TransportAdapter {
 
   sendAudio(pcm16: Int16Array, seqNum: number): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.opusEncoder) {
+      this.opusEncoder.encode(pcm16, seqNum);
+      return;
+    }
     const header = makeAudioHeader(seqNum);
     const payload = encodePcmI16(pcm16);
     const frame = encodeBinaryFrame(header, payload);
     this.ws.send(frame);
+  }
+
+  private closeOpusCodecs(): void {
+    this.opusEncoder?.close();
+    this.opusEncoder = null;
+    this.opusDecoder?.close();
+    this.opusDecoder = null;
+  }
+
+  private configureOpusCodecs(negotiated: NegotiatedConfig): void {
+    this.closeOpusCodecs();
+    if (negotiated.audio_format !== "opus") return;
+    if (!isWebCodecsOpusSupported()) {
+      console.warn("[ws-adapter] server negotiated opus but WebCodecs AudioEncoder/AudioDecoder is unavailable in this browser");
+      return;
+    }
+    const inRate = negotiated.input_sample_rate ?? 16000;
+    const outRate = negotiated.output_sample_rate ?? 16000;
+    this.opusEncoder = new BrowserOpusEncoder(
+      inRate,
+      (packet, seq) => {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const frame = encodeBinaryFrame(makeOpusAudioHeader(seq), packet);
+        this.ws.send(frame);
+      },
+      (err) => this.onError?.(err),
+    );
+    this.opusDecoder = new BrowserOpusDecoder(
+      outRate,
+      (pcm16, ctx) => {
+        try {
+          this.dispatchDecodedAudio(pcm16, ctx.header, ctx.pendingMeta);
+        } catch (err) {
+          this.onError?.(err instanceof Error ? err : new Error(String(err)));
+        }
+      },
+      (err) => this.onError?.(err),
+    );
   }
 
   sendText(text: string, messageId: string): void {
@@ -314,90 +365,14 @@ export class WebSocketAdapter implements TransportAdapter {
     try {
       if (header.msgType === MSG_TYPE_AUDIO_PCM_I16) {
         const samples = decodePcmI16(payload);
-        const endOfUtterance = (header.flags & FLAG_END_OF_UTTERANCE) !== 0;
-        // Merge any sideband metadata that arrived in a preceding text frame.
-        // Pop the oldest pending audio_meta envelope so 1:1 ordering with
-        // first-chunk-of-fragment binary frames is preserved even when the
-        // server pacer batches multiple metas ahead of binary chunks.
         const pendingMeta = this.pendingAudioMetas.shift();
-
-        // Defensive diagnostics — desync detection.  These never alter the
-        // happy-path behaviour; they only surface protocol-level anomalies
-        // that would otherwise be silent (a silent desync of this kind went
-        // unnoticed for weeks).
-        if (!pendingMeta) {
-          // Empty queue is expected for continuation chunks produced by
-          // output chunking: the server sends audio_meta only for the first
-          // chunk of each caption fragment, not for every 50 ms slice.
-          // Reuse the sticky meta from the last popped entry so utteranceId
-          // and fragment_idx propagate to all continuation chunks.
-          // Only warn if there is no sticky meta at all (true desync: binary
-          // arrived before any audio_meta was ever received this utterance).
-          if (this.stickyMeta == null) {
-            console.warn(
-              `[ws-adapter] binary frame arrived with empty pendingAudioMetas queue and no sticky meta (seqNum=${header.seqNum}, ${samples.length} samples) — utteranceId metadata will be missing for this chunk`,
-            );
-          }
+        this.dispatchDecodedAudio(samples, header, pendingMeta);
+      } else if (header.msgType === MSG_TYPE_AUDIO_OPUS) {
+        const pendingMeta = this.pendingAudioMetas.shift();
+        if (this.opusDecoder) {
+          this.opusDecoder.decode(payload, { header, pendingMeta });
         } else {
-          // Track fragment_idx ordering within the current utterance.  A
-          // non-monotonic value (e.g. 3 → 1) means the queue is desynced
-          // and downstream caption/word-timing pairing will be wrong.
-          const uttId = pendingMeta.utteranceId ?? null;
-          const fragIdx = typeof pendingMeta.fragment_idx === "number" ? pendingMeta.fragment_idx : null;
-          if (uttId !== this.lastPoppedUtteranceId) {
-            // New utterance — reset the monotonic tracker.
-            this.lastPoppedUtteranceId = uttId;
-            this.lastPoppedFragmentIdx = fragIdx;
-          } else if (
-            fragIdx != null &&
-            this.lastPoppedFragmentIdx != null &&
-            fragIdx < this.lastPoppedFragmentIdx
-          ) {
-            console.warn(
-              `[ws-adapter] non-monotonic audio_meta fragment_idx: utteranceId=${uttId}, popped ${fragIdx} after ${this.lastPoppedFragmentIdx} — meta/binary pairing is desynced`,
-            );
-            this.lastPoppedFragmentIdx = fragIdx;
-          } else if (fragIdx != null) {
-            this.lastPoppedFragmentIdx = fragIdx;
-          }
-          // Caption AND extras belong to the chunk that carried them; only the
-          // identity fields (utterance_id, fragment_idx, …) are sticky.
-          const stickyBase: AudioMeta = { ...pendingMeta };
-          delete stickyBase.caption;
-          delete stickyBase.extras;
-          this.stickyMeta = stickyBase;
-        }
-
-        // Build the effective meta: explicit pending meta takes priority,
-        // then sticky meta (continuation chunk of the same fragment), then
-        // an empty base (timestamp + duration only, true desync case).
-        const effectiveMeta: AudioMeta = pendingMeta ?? this.stickyMeta ?? {};
-        const meta: AudioMeta = {
-          timestampMs: Date.now(),
-          durationMs: (samples.length / this.outputSampleRate) * 1000,
-          ...effectiveMeta,
-          // Caption from stickyMeta must NOT bleed onto continuation chunks;
-          // only the chunk that actually popped a new meta with a caption
-          // should carry one.
-          ...(pendingMeta == null ? { caption: undefined, extras: undefined } : {}),
-        };
-        this.onMessage?.({
-          kind: "audio",
-          samples,
-          seqNum: header.seqNum,
-          endOfUtterance,
-          endOfResponse: (header.flags & FLAG_END_OF_RESPONSE) !== 0,
-          meta,
-        });
-        // On the EOU sentinel: if the server embedded full_text in the audio_meta,
-        // emit a synthetic text message in the SAME call stack so it is guaranteed
-        // to arrive after all caption events and before state->listening.
-        if (endOfUtterance && meta.fullText) {
-          this.onMessage?.({
-            kind: "text",
-            text: meta.fullText,
-            messageId: `llm-${meta.utteranceId ?? 0}`,
-          });
+          console.warn(`[ws-adapter] received opus binary frame (seqNum=${header.seqNum}) without an active Opus decoder`);
         }
       }
     } catch (err) {
@@ -405,6 +380,93 @@ export class WebSocketAdapter implements TransportAdapter {
         `handler threw while dispatching binary frame (msgType=${header.msgType}): ${(err as Error)?.message ?? err}`,
         err,
       );
+    }
+  }
+
+  private dispatchDecodedAudio(
+    samples: Int16Array,
+    header: BinaryHeader,
+    pendingMeta: AudioMeta | undefined,
+  ): void {
+    const endOfUtterance = (header.flags & FLAG_END_OF_UTTERANCE) !== 0;
+
+    // Defensive diagnostics — desync detection.  These never alter the
+    // happy-path behaviour; they only surface protocol-level anomalies
+    // that would otherwise be silent (a silent desync of this kind went
+    // unnoticed for weeks).
+    if (!pendingMeta) {
+      // Empty queue is expected for continuation chunks produced by
+      // output chunking: the server sends audio_meta only for the first
+      // chunk of each caption fragment, not for every 50 ms slice.
+      // Reuse the sticky meta from the last popped entry so utteranceId
+      // and fragment_idx propagate to all continuation chunks.
+      // Only warn if there is no sticky meta at all (true desync: binary
+      // arrived before any audio_meta was ever received this utterance).
+      if (this.stickyMeta == null) {
+        console.warn(
+          `[ws-adapter] binary frame arrived with empty pendingAudioMetas queue and no sticky meta (seqNum=${header.seqNum}, ${samples.length} samples) — utteranceId metadata will be missing for this chunk`,
+        );
+      }
+    } else {
+      // Track fragment_idx ordering within the current utterance.  A
+      // non-monotonic value (e.g. 3 → 1) means the queue is desynced
+      // and downstream caption/word-timing pairing will be wrong.
+      const uttId = pendingMeta.utteranceId ?? null;
+      const fragIdx = typeof pendingMeta.fragment_idx === "number" ? pendingMeta.fragment_idx : null;
+      if (uttId !== this.lastPoppedUtteranceId) {
+        // New utterance — reset the monotonic tracker.
+        this.lastPoppedUtteranceId = uttId;
+        this.lastPoppedFragmentIdx = fragIdx;
+      } else if (
+        fragIdx != null &&
+        this.lastPoppedFragmentIdx != null &&
+        fragIdx < this.lastPoppedFragmentIdx
+      ) {
+        console.warn(
+          `[ws-adapter] non-monotonic audio_meta fragment_idx: utteranceId=${uttId}, popped ${fragIdx} after ${this.lastPoppedFragmentIdx} — meta/binary pairing is desynced`,
+        );
+        this.lastPoppedFragmentIdx = fragIdx;
+      } else if (fragIdx != null) {
+        this.lastPoppedFragmentIdx = fragIdx;
+      }
+      // Caption AND extras belong to the chunk that carried them; only the
+      // identity fields (utterance_id, fragment_idx, …) are sticky.
+      const stickyBase: AudioMeta = { ...pendingMeta };
+      delete stickyBase.caption;
+      delete stickyBase.extras;
+      this.stickyMeta = stickyBase;
+    }
+
+    // Build the effective meta: explicit pending meta takes priority,
+    // then sticky meta (continuation chunk of the same fragment), then
+    // an empty base (timestamp + duration only, true desync case).
+    const effectiveMeta: AudioMeta = pendingMeta ?? this.stickyMeta ?? {};
+    const meta: AudioMeta = {
+      timestampMs: Date.now(),
+      durationMs: (samples.length / this.outputSampleRate) * 1000,
+      ...effectiveMeta,
+      // Caption from stickyMeta must NOT bleed onto continuation chunks;
+      // only the chunk that actually popped a new meta with a caption
+      // should carry one.
+      ...(pendingMeta == null ? { caption: undefined, extras: undefined } : {}),
+    };
+    this.onMessage?.({
+      kind: "audio",
+      samples,
+      seqNum: header.seqNum,
+      endOfUtterance,
+      endOfResponse: (header.flags & FLAG_END_OF_RESPONSE) !== 0,
+      meta,
+    });
+    // On the EOU sentinel: if the server embedded full_text in the audio_meta,
+    // emit a synthetic text message in the SAME call stack so it is guaranteed
+    // to arrive after all caption events and before state->listening.
+    if (endOfUtterance && meta.fullText) {
+      this.onMessage?.({
+        kind: "text",
+        text: meta.fullText,
+        messageId: `llm-${meta.utteranceId ?? 0}`,
+      });
     }
   }
 
@@ -430,6 +492,7 @@ export class WebSocketAdapter implements TransportAdapter {
       if (payload.action === "session_ready" && payload.negotiated) {
         this.negotiatedConfig = payload.negotiated as NegotiatedConfig;
         this.outputSampleRate = this.negotiatedConfig.output_sample_rate;
+        this.configureOpusCodecs(this.negotiatedConfig);
       }
       this.onMessage?.({ kind: "control", control: payload as unknown as ServerControl });
     } else if (type === "text") {

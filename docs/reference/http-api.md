@@ -99,11 +99,12 @@ API and never on the transport port.
 |---|---|---|
 | `GET` | `/api/v1/metrics?window=1m&worker_id=…` | Pipeline request counts and latency histograms (`avg`, `p50`, `p90`, `p99`, `min`, `max`, `count`) for pipeline, STT and TTS, plus audit counters |
 
-### Dispatch and pipelines
+### Dispatch, tokens, and pipelines
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/v1/dispatch?config_hash=…&pipeline_name=…&tags=a,b` | Best worker for a new session: `worker_id`, `transport_address`, `ws_url` |
+| `POST` | `/api/v1/tokens` | Mint a short-lived HS256 ephemeral client JWT (`sub`, optional `tenant_id`, `pipeline`, `ttl_s`, `max_session_duration_s`, `scopes`); requires `VP_CLIENT_JWT_SECRET` (else `503 JWT_NOT_CONFIGURED`). See [Ephemeral client JWT authentication](../guides/ephemeral-client-jwt.md) |
 | `GET` | `/api/v1/pipelines` | Workers grouped by config hash |
 | `GET` | `/api/v1/pipelines/diff?a=…&b=…` | Difference between two config hashes |
 | `GET` | `/api/v1/pipeline?worker_id=…` | Pipeline graph: nodes, edges, audit taps |

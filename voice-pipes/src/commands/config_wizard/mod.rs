@@ -370,8 +370,9 @@ fn assemble_plan_with(
         // with Smart Turn.
         ctx.toml.push_str("[turn_detection]\n");
         if stt_choice.choice.provider_turn_detection {
+            ctx.toml.insert_str(vad_insert_at, "min_silence_ms = 800\n");
             ctx.toml
-                .push_str("mode = \"provider\"\nsilence_timeout_ms = 1500\n\n");
+                .push_str("mode = \"provider\"\nsilence_timeout_ms = 800\n\n");
         } else {
             let turn_choice = run_stage(&mut ctx, &turn, &mut manifest, &mut downloads)?;
             ctx.toml.push('\n');

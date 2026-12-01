@@ -12,5 +12,6 @@ mod router;
 #[cfg(test)]
 #[path = "tests/suite.rs"]
 mod tests;
+pub mod tokens;
 
 pub use router::{build_cors, router};

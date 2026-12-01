@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod internal;
+pub mod jwt;
 pub mod orchestrator;
 pub mod param_schema;
 pub mod param_store;

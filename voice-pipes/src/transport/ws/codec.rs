@@ -4,6 +4,8 @@
 //! WebSocket [`Message`] frames (text for JSON, binary for audio).
 
 use axum::extract::ws::Message;
+use parking_lot::Mutex;
+use voice_pipes_sdk::codec::AudioDecoder;
 
 use crate::pipeline::AudioChunk;
 use crate::transport::error::TransportError;
@@ -28,6 +30,15 @@ pub const MAX_CLIENT_MESSAGE_BYTES: usize = 1024 * 1024;
 /// - Frames over [`MAX_CLIENT_MESSAGE_BYTES`] are rejected with
 ///   [`TransportError::MessageTooLarge`].
 pub fn decode_client_message(msg: Message) -> Result<Option<ClientMessage>, TransportError> {
+    decode_client_message_with_decoder(msg, None)
+}
+
+/// Like [`decode_client_message`], but also decodes `MSG_TYPE_AUDIO_OPUS` (`0x02`)
+/// binary frames using the session's negotiated [`AudioDecoder`] when present.
+pub fn decode_client_message_with_decoder(
+    msg: Message,
+    decoder_slot: Option<&Mutex<Option<Box<dyn AudioDecoder>>>>,
+) -> Result<Option<ClientMessage>, TransportError> {
     let size = match &msg {
         Message::Binary(bytes) => bytes.len(),
         Message::Text(text) => text.len(),
@@ -40,14 +51,17 @@ pub fn decode_client_message(msg: Message) -> Result<Option<ClientMessage>, Tran
         });
     }
     match msg {
-        Message::Binary(bytes) => decode_client_binary(&bytes).map(Some),
+        Message::Binary(bytes) => decode_client_binary(&bytes, decoder_slot).map(Some),
         Message::Text(text) => decode_client_text(&text).map(Some),
         Message::Ping(_) | Message::Pong(_) | Message::Close(_) => Ok(None),
     }
 }
 
 /// Decode a binary WebSocket frame into a [`ClientMessage`].
-fn decode_client_binary(bytes: &[u8]) -> Result<ClientMessage, TransportError> {
+fn decode_client_binary(
+    bytes: &[u8],
+    decoder_slot: Option<&Mutex<Option<Box<dyn AudioDecoder>>>>,
+) -> Result<ClientMessage, TransportError> {
     let (header, payload) = BinaryHeader::decode(bytes)?;
 
     match header.msg_type {
@@ -66,10 +80,49 @@ fn decode_client_binary(bytes: &[u8]) -> Result<ClientMessage, TransportError> {
                 synth_duration: None,
             }))
         }
+        wire::MSG_TYPE_AUDIO_OPUS => {
+            let (samples, sample_rate) = match decoder_slot {
+                Some(slot) => {
+                    let mut guard = slot.lock();
+                    let Some(decoder) = guard.as_mut() else {
+                        return Err(TransportError::Codec(
+                            "received opus audio frame before opus codec was negotiated".into(),
+                        ));
+                    };
+                    let samples = decoder
+                        .decode(payload)
+                        .map_err(|e| TransportError::Codec(e.to_string()))?;
+                    (samples, decoder.sample_rate())
+                }
+                None => {
+                    return Err(TransportError::Codec(
+                        "received opus audio frame on a PCM-only transport".into(),
+                    ));
+                }
+            };
+            Ok(ClientMessage::Audio(AudioChunk {
+                samples,
+                sample_rate,
+                channels: 1,
+                is_end_of_utterance: header.is_end_of_utterance(),
+                caption: None,
+                utterance_id: 0,
+                full_text: None,
+                extras: None,
+                last_speech_at: None,
+                synth_duration: None,
+            }))
+        }
         other => Err(TransportError::Codec(format!(
             "unknown binary message type: 0x{other:02x}"
         ))),
     }
+}
+
+/// Wrap one encoded Opus packet into a WebSocket binary frame (`msg_type = 0x02`).
+pub fn encode_opus_frame(packet: &[u8], seq: u32, is_end_of_utterance: bool) -> Message {
+    let header = BinaryHeader::audio_opus(seq, is_end_of_utterance, false);
+    Message::Binary(header.encode_with_payload(packet).into())
 }
 
 /// Decode a JSON text frame into a [`ClientMessage`].

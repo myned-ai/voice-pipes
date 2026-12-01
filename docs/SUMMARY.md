@@ -47,6 +47,7 @@
 - [Performance tuning & optimization](guides/performance-and-optimization.md)
 - [High-density CPU deployment (100+ sessions)](guides/high-density-cpu-deployment.md)
 - [Multi-tenancy and data isolation](guides/multi-tenancy.md)
+- [Ephemeral client JWT authentication](guides/ephemeral-client-jwt.md)
 - [Fleet: orchestrator and workers](guides/fleet.md)
 - [Admission control, waiting queue, and autoscaling](guides/admission-control-and-autoscaling.md)
 - [Deployment](guides/deployment.md)

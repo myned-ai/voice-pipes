@@ -122,6 +122,46 @@ function CopyIdButton({ id, isDark }: { id: string; isDark: boolean }) {
   );
 }
 
+const MAX_INLINE_TAGS = 2;
+
+function SessionTags({ tags, isDark, compact = false }: {
+  tags: string[];
+  isDark: boolean;
+  compact?: boolean;
+}) {
+  if (tags.length === 0) return null;
+  const visible = tags.slice(0, MAX_INLINE_TAGS);
+  const hidden = tags.slice(MAX_INLINE_TAGS);
+  const pad = compact ? 'px-1.5 py-px' : 'px-1.5 py-0 leading-4';
+  return (
+    <span className="flex items-center gap-1 min-w-0 overflow-hidden">
+      {visible.map(tag => (
+        <span
+          key={tag}
+          title={tag}
+          className={`${pad} rounded-full text-[10px] font-semibold border truncate max-w-[96px] ${
+            tag === 'benchmark'
+              ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+              : isDark ? 'bg-violet-500/10 border-violet-500/30 text-violet-400' : 'bg-violet-50 border-violet-200 text-violet-600'
+          }`}
+        >
+          {tag}
+        </span>
+      ))}
+      {hidden.length > 0 && (
+        <span
+          title={hidden.join(', ')}
+          className={`${pad} rounded-full text-[10px] font-semibold border flex-none tabular-nums ${
+            isDark ? 'bg-slate-700/60 border-slate-600 text-slate-300' : 'bg-gray-100 border-gray-300 text-gray-600'
+          }`}
+        >
+          +{hidden.length}
+        </span>
+      )}
+    </span>
+  );
+}
+
 const GRID_COLS = 'grid grid-cols-[92px_minmax(190px,1.35fr)_minmax(110px,0.9fr)_minmax(150px,1fr)_56px_150px_72px] gap-3 items-center px-4';
 
 /** Page numbers to render, with '…' gaps for long ranges. */
@@ -477,20 +517,17 @@ export default function SessionsList() {
                         {status.label}
                       </span>
 
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span className={`font-mono text-sm truncate group-hover:text-indigo-400 transition-colors ${isDark ? 'text-slate-200' : 'text-gray-800'}`}>
-                          {id}
-                        </span>
-                        <CopyIdButton id={id} isDark={isDark} />
-                        {tags.map(tag => (
-                          <span key={tag} className={`px-2 py-px rounded-full text-[10px] font-semibold border flex-none ${
-                            tag === 'benchmark'
-                              ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-                              : isDark ? 'bg-violet-500/10 border-violet-500/30 text-violet-400' : 'bg-violet-50 border-violet-200 text-violet-600'
-                          }`}>
-                            {tag}
+                      <span className="flex flex-col justify-center gap-0.5 min-w-0 overflow-hidden">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            title={id}
+                            className={`font-mono text-sm leading-tight truncate group-hover:text-indigo-400 transition-colors ${isDark ? 'text-slate-200' : 'text-gray-800'}`}
+                          >
+                            {id}
                           </span>
-                        ))}
+                          <CopyIdButton id={id} isDark={isDark} />
+                        </span>
+                        <SessionTags tags={tags} isDark={isDark} />
                       </span>
 
                       <span className={`text-sm truncate ${mutedText}`}>
@@ -563,21 +600,10 @@ export default function SessionsList() {
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className={`font-mono truncate ${faintText}`}>{id}</span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {tags.map((tag) => (
-                              <span
-                                key={tag}
-                                className={`px-1.5 py-px rounded-full text-[10px] font-semibold border ${
-                                  tag === 'benchmark'
-                                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-                                    : isDark ? 'bg-violet-500/10 border-violet-500/30 text-violet-400' : 'bg-violet-50 border-violet-200 text-violet-600'
-                                }`}
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                            <span className={`tabular-nums font-medium ${turnCount === 0 ? faintText : mutedText}`}>
+                          <span className={`font-mono truncate min-w-0 ${faintText}`}>{id}</span>
+                          <div className="flex items-center gap-1.5 shrink-0 max-w-[65%]">
+                            <SessionTags tags={tags} isDark={isDark} compact />
+                            <span className={`tabular-nums font-medium shrink-0 ${turnCount === 0 ? faintText : mutedText}`}>
                               {turnCount} turn{turnCount !== 1 ? 's' : ''}
                             </span>
                           </div>

@@ -30,6 +30,7 @@ pub mod wire;
 pub mod ws;
 
 pub use error::ErrorCode;
+pub use voice_pipes_sdk::codec::register_codec_factory;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -1199,6 +1200,10 @@ pub struct SessionMetadata {
     /// Optional external correlation identifier (e.g., W3C `traceparent` or
     /// sanitized allowlisted header such as a simulation/call ID).
     pub external_id: Option<String>,
+    /// Optional per-session duration ceiling in seconds (e.g. from an ephemeral
+    /// client JWT). Combined with the worker's `max_session_duration_s` using
+    /// the stricter non-zero bound.
+    pub max_session_duration_s: Option<u64>,
 }
 
 /// Transport protocol discriminator.

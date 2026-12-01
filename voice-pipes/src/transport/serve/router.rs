@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::connect_info::ConnectInfo;
@@ -19,6 +20,7 @@ use voice_pipes_sdk::media_stream::{
     MediaStreamEncoding, WebhookError, WebhookRequest, get_media_stream_factory,
 };
 
+use crate::api::jwt::VerifiedClientJwt;
 use crate::transport::health::{ConnectionHealthMonitor, HealthConfig};
 use crate::transport::media_stream::{MediaStreamSession, RawPcmDialect, extract_correlation_id};
 use crate::transport::ws::WsSession;
@@ -198,11 +200,77 @@ fn extract_tenant_id(headers: &HeaderMap, query: Option<&str>) -> Option<TenantI
         })
 }
 
+/// Validated session identity/constraints resolved from a [`VerifiedClientJwt`]
+/// (or untrusted headers when static/open auth is in use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedWsIdentity {
+    tenant_id: Option<TenantId>,
+    auth_identity: Option<String>,
+    max_session_duration_s: Option<u64>,
+}
+
+/// Validate JWT claims against the worker's pipeline name and any untrusted
+/// tenant identifier carried in headers/query params.
+fn validate_ws_jwt_claims(
+    claims: &crate::api::jwt::ClientJwtClaims,
+    worker_pipeline: Option<&str>,
+    untrusted_tenant: Option<&TenantId>,
+) -> Result<ResolvedWsIdentity, (StatusCode, &'static str, String)> {
+    if !claims.allows_scope("ws:connect") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "INSUFFICIENT_SCOPE",
+            "token does not grant `ws:connect` scope".to_string(),
+        ));
+    }
+    if let Some(required_pipeline) = claims.pipeline.as_deref()
+        && worker_pipeline != Some(required_pipeline)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "PIPELINE_MISMATCH",
+            format!(
+                "token is scoped to pipeline `{required_pipeline}`, which does not match this worker"
+            ),
+        ));
+    }
+    let jwt_tenant = match claims.tenant_id.as_deref() {
+        Some(raw) => match TenantId::new(raw) {
+            Ok(valid) => Some(valid),
+            Err(e) => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_TENANT_CLAIM",
+                    format!("invalid `tenant_id` in token: {e}"),
+                ));
+            }
+        },
+        None => None,
+    };
+    // When authenticated via JWT, `claims.tenant_id` is the sole source
+    // of truth: reject any contradicting untrusted header/query tenant.
+    if let Some(presented) = untrusted_tenant
+        && jwt_tenant.as_ref() != Some(presented)
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "TENANT_MISMATCH",
+            "requested tenant_id does not match the authenticated token".to_string(),
+        ));
+    }
+    Ok(ResolvedWsIdentity {
+        tenant_id: jwt_tenant,
+        auth_identity: Some(claims.sub.clone()),
+        max_session_duration_s: claims.max_session_duration_s,
+    })
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     uri: Uri,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    verified_jwt: Option<Extension<VerifiedClientJwt>>,
     State(state): State<Arc<TransportState>>,
 ) -> impl IntoResponse {
     let active = state.active_sessions.load(Ordering::Relaxed);
@@ -219,7 +287,38 @@ async fn ws_handler(
             .into_response();
     }
 
-    let tenant_id = extract_tenant_id(&headers, uri.query());
+    let untrusted_tenant = extract_tenant_id(&headers, uri.query());
+    let resolved = if let Some(Extension(VerifiedClientJwt(claims))) = verified_jwt {
+        match validate_ws_jwt_claims(
+            &claims,
+            state.config.pipeline.name.as_deref(),
+            untrusted_tenant.as_ref(),
+        ) {
+            Ok(id) => id,
+            Err((status, code, message)) => {
+                return (
+                    status,
+                    axum::Json(serde_json::json!({
+                        "data": null,
+                        "error": { "code": code, "message": message }
+                    })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        ResolvedWsIdentity {
+            tenant_id: untrusted_tenant,
+            auth_identity: None,
+            max_session_duration_s: None,
+        }
+    };
+    let ResolvedWsIdentity {
+        tenant_id,
+        auth_identity,
+        max_session_duration_s,
+    } = resolved;
+
     let correlation_headers = state
         .config
         .transport
@@ -233,7 +332,17 @@ async fn ws_handler(
     // with a typed `MessageTooLarge` error.
     ws.max_message_size(crate::transport::ws::MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(crate::transport::ws::MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| handle_ws_connection(socket, addr, tenant_id, external_id, state))
+        .on_upgrade(move |socket| {
+            handle_ws_connection(
+                socket,
+                addr,
+                tenant_id,
+                external_id,
+                auth_identity,
+                max_session_duration_s,
+                state,
+            )
+        })
         .into_response()
 }
 
@@ -242,6 +351,8 @@ async fn handle_ws_connection(
     addr: SocketAddr,
     tenant_id: Option<TenantId>,
     external_id: Option<String>,
+    auth_identity: Option<String>,
+    max_session_duration_s: Option<u64>,
     state: Arc<TransportState>,
 ) {
     let session_id = uuid::Uuid::new_v4().to_string();
@@ -249,6 +360,7 @@ async fn handle_ws_connection(
         session_id = %session_id,
         ?tenant_id,
         ?external_id,
+        ?auth_identity,
         remote = %addr,
         "WS connection accepted"
     );
@@ -263,7 +375,9 @@ async fn handle_ws_connection(
     );
     let session = WsSession::new(socket, session_id, Some(addr), health, write_timeout)
         .with_tenant(tenant_id)
-        .with_external_id(external_id);
+        .with_external_id(external_id)
+        .with_auth_identity(auth_identity)
+        .with_max_session_duration_s(max_session_duration_s);
 
     run_session(Box::new(session), state).await;
 }

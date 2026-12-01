@@ -14,7 +14,8 @@ pub fn wizard_choices() -> Vec<WizardChoice> {
             // retired with the GA launch and fail the websocket connect.
             WizardField::text("model", "OpenAI model name", "gpt-realtime"),
             WizardField::text("voice", "OpenAI voice identifier", "alloy"),
-            WizardField::fixed("vad", "server_vad"),
+            WizardField::fixed("vad", "semantic_vad"),
+            WizardField::fixed("options.vad_eagerness", "low"),
             WizardField::fixed("api_key_env", "OPENAI_API_KEY"),
             WizardField::fixed(
                 "instructions",

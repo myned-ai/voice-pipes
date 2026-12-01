@@ -21,12 +21,17 @@ use tracing::warn;
 
 use super::error::TransportError;
 use super::health::ConnectionHealthMonitor;
-use super::session::TransportSession;
-use super::{ClientMessage, ConnectionQuality, ServerMessage, SessionMetadata, TransportType};
+use super::session::{TransportSession, WireCodecSlots};
+use super::{
+    ClientMessage, ConnectionQuality, ServerControl, ServerMessage, SessionMetadata, TransportType,
+};
 use crate::transport::wire::JsonEnvelope;
 
 mod codec;
-pub use codec::{MAX_CLIENT_MESSAGE_BYTES, decode_client_message, encode_server_message};
+pub use codec::{
+    MAX_CLIENT_MESSAGE_BYTES, decode_client_message, decode_client_message_with_decoder,
+    encode_opus_frame, encode_server_message,
+};
 
 use super::rate::AudioRateLimiter;
 
@@ -58,6 +63,9 @@ pub struct WsSession {
     /// codec stamps every chunk with `DEFAULT_SAMPLE_RATE`, which would
     /// give a 16 kHz session a 3× too-loose budget.
     negotiated_input_rate: Arc<AtomicU32>,
+    /// Optional negotiated wire audio codec slots (e.g. Opus encoder/decoder),
+    /// installed by the handshake once `AudioFormat::Opus` is negotiated.
+    wire_codecs: WireCodecSlots,
     /// The read pump, so `close()` / `Drop` can stop it instead of
     /// leaving it parked on `ws_stream.next()` (and the socket open) until
     /// the peer's TCP stack gives up.
@@ -196,6 +204,7 @@ impl WsSession {
         // Published by the runner after the handshake (see
         // `TransportSession::negotiated_input_rate`); 0 = not yet negotiated.
         let negotiated_input_rate = Arc::new(AtomicU32::new(0));
+        let wire_codecs = WireCodecSlots::default();
 
         // ── Read pump channel (created first: the write pump reports a
         // stalled peer through it) ─────────────────────
@@ -214,6 +223,7 @@ impl WsSession {
         let health_read = Arc::clone(&health);
         let awaiting_pong_read = Arc::clone(&awaiting_pong);
         let negotiated_rate_read = Arc::clone(&negotiated_input_rate);
+        let decoder_slot_read = Arc::clone(&wire_codecs.decoder);
         let decoded_tx_ping = decoded_tx.clone();
         let read_task = tokio::spawn(async move {
             // Token-bucket limiter on inbound audio. A client
@@ -260,7 +270,7 @@ impl WsSession {
                             break;
                         }
 
-                        match decode_client_message(msg) {
+                        match decode_client_message_with_decoder(msg, Some(&decoder_slot_read)) {
                             Ok(Some(mut client_msg)) => {
                                 decode_failures = 0;
                                 if let ClientMessage::Audio(chunk) = &mut client_msg {
@@ -419,11 +429,13 @@ impl WsSession {
                 rtt_ms: None,
                 auth_identity: None,
                 external_id: None,
+                max_session_duration_s: None,
             },
             closed: std::sync::atomic::AtomicBool::new(false),
             outbound_seq: AtomicU32::new(0),
             last_utterance_sent: std::sync::atomic::AtomicU32::new(0),
             negotiated_input_rate,
+            wire_codecs,
             read_task,
         }
     }
@@ -439,6 +451,20 @@ impl WsSession {
     #[must_use]
     pub fn with_external_id(mut self, external_id: Option<String>) -> Self {
         self.metadata.external_id = external_id;
+        self
+    }
+
+    /// Set an optional authenticated identity (e.g. JWT `sub`) for this session.
+    #[must_use]
+    pub fn with_auth_identity(mut self, auth_identity: Option<String>) -> Self {
+        self.metadata.auth_identity = auth_identity;
+        self
+    }
+
+    /// Set an optional per-session maximum duration ceiling in seconds.
+    #[must_use]
+    pub fn with_max_session_duration_s(mut self, max_session_duration_s: Option<u64>) -> Self {
+        self.metadata.max_session_duration_s = max_session_duration_s;
         self
     }
 }
@@ -607,6 +633,24 @@ impl TransportSession for WsSession {
                     .map_err(|_| TransportError::ConnectionClosed)?;
             }
         }
+        if matches!(
+            msg,
+            ServerMessage::Control(ServerControl::ClearAudio { .. })
+        ) && let Some(enc) = self.wire_codecs.encoder.lock().as_mut()
+        {
+            enc.reset();
+        }
+        if let ServerMessage::Audio(ref chunk) = msg
+            && let Some(frames) = self.try_encode_opus_frames(chunk)?
+        {
+            for frame in frames {
+                self.ws_tx
+                    .send(frame)
+                    .await
+                    .map_err(|_| TransportError::ConnectionClosed)?;
+            }
+            return Ok(());
+        }
         let seq = self.outbound_seq.fetch_add(1, Ordering::Relaxed);
         let frame = encode_server_message(&msg, seq)?;
         self.ws_tx
@@ -643,6 +687,46 @@ impl TransportSession for WsSession {
 
     fn health_monitor(&self) -> Option<Arc<ConnectionHealthMonitor>> {
         Some(Arc::clone(&self.health))
+    }
+
+    fn wire_codec_slots(&self) -> Option<WireCodecSlots> {
+        Some(self.wire_codecs.clone())
+    }
+}
+
+impl WsSession {
+    /// If an outbound wire encoder (e.g. Opus) is installed, encode `chunk`
+    /// into 0..N binary frames (`MSG_TYPE_AUDIO_OPUS = 0x02`). Returns
+    /// `Ok(None)` when the session is in raw PCM mode.
+    fn try_encode_opus_frames(
+        &self,
+        chunk: &crate::pipeline::AudioChunk,
+    ) -> Result<Option<Vec<Message>>, TransportError> {
+        let mut guard = self.wire_codecs.encoder.lock();
+        let Some(encoder) = guard.as_mut() else {
+            return Ok(None);
+        };
+        let mut packets = encoder
+            .encode(&chunk.samples)
+            .map_err(|e| TransportError::Codec(e.to_string()))?;
+        if chunk.is_end_of_utterance {
+            let flushed = encoder
+                .flush()
+                .map_err(|e| TransportError::Codec(e.to_string()))?;
+            packets.extend(flushed);
+        }
+        let mut frames = Vec::with_capacity(packets.len().max(1));
+        let last_idx = packets.len().saturating_sub(1);
+        for (i, packet) in packets.into_iter().enumerate() {
+            let seq = self.outbound_seq.fetch_add(1, Ordering::Relaxed);
+            let is_eou = chunk.is_end_of_utterance && i == last_idx;
+            frames.push(encode_opus_frame(&packet, seq, is_eou));
+        }
+        if frames.is_empty() && chunk.is_end_of_utterance {
+            let seq = self.outbound_seq.fetch_add(1, Ordering::Relaxed);
+            frames.push(encode_opus_frame(&[], seq, true));
+        }
+        Ok(Some(frames))
     }
 }
 

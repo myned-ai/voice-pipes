@@ -9,6 +9,7 @@ the proxy.
 from __future__ import annotations
 
 import asyncio
+import json
 import socket
 import threading
 import unittest
@@ -95,7 +96,13 @@ def _free_port() -> int:
 
 
 class PlaygroundProxyTests(unittest.TestCase):
-    def _client(self, workers: dict[str, dict], client_token: str = "", orchestrator_down: bool = False):
+    def _client(
+        self,
+        workers: dict[str, dict],
+        client_token: str = "",
+        orchestrator_down: bool = False,
+        minted_jwt: str | None = None,
+    ):
         """The app with the orchestrator answering for `workers` only."""
         from fastapi.testclient import TestClient
 
@@ -104,11 +111,21 @@ class PlaygroundProxyTests(unittest.TestCase):
         from app.routers import health, playground
 
         self.lookups: list[str] = []
+        self.mint_requests: list[dict] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             if orchestrator_down:
                 raise httpx.ConnectError("refused", request=request)
             path = request.url.raw_path.decode("ascii")
+            if path == "/api/v1/tokens":
+                self.mint_requests.append(json.loads(request.content.decode("utf-8")))
+                if minted_jwt:
+                    return httpx.Response(200, json={"data": {
+                        "token": minted_jwt, "token_type": "Bearer", "expires_in_s": 120, "jti": "j1",
+                    }, "error": None})
+                return httpx.Response(503, json={"data": None, "error": {
+                    "code": "JWT_NOT_CONFIGURED", "message": "not configured",
+                }})
             self.lookups.append(path)
             if path == "/api/v1/dispatch":
                 wid = next(iter(workers))
@@ -165,6 +182,22 @@ class PlaygroundProxyTests(unittest.TestCase):
                 self.assertEqual(ws.receive_text(), "ping")
         self.assertEqual(worker.auth_headers, [f"Bearer {token}"])
         self.assertEqual(worker.paths, ["/ws"])
+
+    def test_ephemeral_jwt_is_preferred_over_static_client_token(self):
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig"
+        with _EchoWorker() as worker:
+            client = self._client(
+                {"w1": self._worker(worker.port, pipeline_name="custom-classic")},
+                client_token="static-fallback-token",
+                minted_jwt=jwt,
+            )
+            with client.websocket_connect("/api/v1/playground/ws?worker_id=w1") as ws:
+                ws.send_text("hello-jwt")
+                self.assertEqual(ws.receive_text(), "hello-jwt")
+        self.assertEqual(worker.auth_headers, [f"Bearer {jwt}"])
+        self.assertEqual(len(self.mint_requests), 1)
+        self.assertEqual(self.mint_requests[0]["pipeline"], "custom-classic")
+        self.assertEqual(self.mint_requests[0]["scopes"], ["ws:connect"])
 
     def test_dispatch_does_not_hand_out_the_workers_own_address(self):
         with _EchoWorker() as worker:

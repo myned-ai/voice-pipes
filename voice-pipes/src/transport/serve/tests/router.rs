@@ -43,3 +43,55 @@ fn media_stream_config_resolves_inline_custom_env_and_default_env() {
     let resolved = resolve_media_stream_config_with(&invalid, None, env);
     assert!(resolved.get("auth_token").is_none());
 }
+
+#[test]
+fn ws_jwt_claims_enforce_tenant_pipeline_and_scope() {
+    use super::validate_ws_jwt_claims;
+    use crate::api::jwt::ClientJwtClaims;
+    use axum::http::StatusCode;
+    use voice_pipes_sdk::TenantId;
+
+    let base_claims = ClientJwtClaims {
+        iss: Some("vp-cloud".to_string()),
+        sub: "user-1".to_string(),
+        iat: 100,
+        exp: 400,
+        nbf: None,
+        jti: None,
+        tenant_id: Some("acme-corp".to_string()),
+        pipeline: Some("support".to_string()),
+        max_session_duration_s: Some(180),
+        scopes: vec!["ws:connect".to_string()],
+    };
+
+    // Valid claims with no untrusted header: binds tenant_id from JWT.
+    let ok = validate_ws_jwt_claims(&base_claims, Some("support"), None).unwrap();
+    assert_eq!(
+        ok.tenant_id.as_ref().map(TenantId::as_str),
+        Some("acme-corp")
+    );
+    assert_eq!(ok.auth_identity.as_deref(), Some("user-1"));
+    assert_eq!(ok.max_session_duration_s, Some(180));
+
+    // Matching untrusted tenant header is allowed.
+    let same = TenantId::new("acme-corp").unwrap();
+    assert!(validate_ws_jwt_claims(&base_claims, Some("support"), Some(&same)).is_ok());
+
+    // Spoofed untrusted tenant header is rejected with 403 TENANT_MISMATCH.
+    let spoofed = TenantId::new("victim-corp").unwrap();
+    let err = validate_ws_jwt_claims(&base_claims, Some("support"), Some(&spoofed)).unwrap_err();
+    assert_eq!(err.0, StatusCode::FORBIDDEN);
+    assert_eq!(err.1, "TENANT_MISMATCH");
+
+    // Pipeline mismatch is rejected with 403 PIPELINE_MISMATCH.
+    let err = validate_ws_jwt_claims(&base_claims, Some("sales"), None).unwrap_err();
+    assert_eq!(err.0, StatusCode::FORBIDDEN);
+    assert_eq!(err.1, "PIPELINE_MISMATCH");
+
+    // Missing ws:connect scope is rejected with 403 INSUFFICIENT_SCOPE.
+    let mut bad_scope = base_claims.clone();
+    bad_scope.scopes = vec!["metrics:read".to_string()];
+    let err = validate_ws_jwt_claims(&bad_scope, Some("support"), None).unwrap_err();
+    assert_eq!(err.0, StatusCode::FORBIDDEN);
+    assert_eq!(err.1, "INSUFFICIENT_SCOPE");
+}
