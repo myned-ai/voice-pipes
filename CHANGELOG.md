@@ -8,6 +8,24 @@ migration note.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
+### Added
+
+- **Ephemeral Client JWT authentication:** HS256 JWT minting (`POST /api/v1/tokens`) and verification (`VP_CLIENT_JWT_SECRET`) across the orchestrator, worker transport, and Admin playground proxy.
+- **Opus wire codec (`voice-pipes-codec-opus`):** WebSocket binary Opus audio encoding/decoding (`codec-opus` feature) with browser WebCodecs support in the Admin Playground.
+- **Telephony Media Streams & Twilio plugin (`voice-pipes-transport-twilio`):** generic media-stream dialect SDK, G.711, `/ws/raw`, and OTLP/HTTP export.
+- **Pocket-Candle TTS (`voice-pipes-tts-pocket-candle`) & `audio_verify` CLI:** native Candle Pocket-TTS synthesis and automated audio verification tooling.
+- **Multi-tenant isolation, admission control, and Admin mobile UI:** FIFO waiting queue, per-tenant analytics/capture TTL janitor, responsive Admin UI, and redesigned Live Graph.
+
+### Changed
+
+- **Turn-detection & CPU defaults:** bounded AssemblyAI `max_turn_silence = 800` and `provider` turn-detection wizard defaults (`800 ms`), switched OpenAI Realtime wizard default to `semantic_vad` (`low`), defaulted `vad.min_silence_ms` to `350 ms` for plugin turn detectors, and defaulted `VP_ORT_THREADS=${VP_ORT_THREADS:-2}` in `docker-compose.yml`.
+
+### Fixed
+
+- **Barge-in & session diagnostics:** separated audio/agent utterance high-water marks in `TurnTracker`, clamped as-heard audio to `played_ms`, fixed `AudioLedger` truncation and `PipelineTimeline` leading-silence positioning, and improved latency/barge-in/token accounting.
+
 ## [0.3.0] - 2026-11-19
 
 ### Added
