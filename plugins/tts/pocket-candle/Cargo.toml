@@ -13,6 +13,11 @@ categories.workspace = true
 [lints]
 workspace = true
 
+# Published with the crate, not shipped as a release artifact: cargo-dist
+# builds `--workspace` without `--features server`, so it cannot package `pocket-tts-server`.
+[package.metadata.dist]
+dist = false
+
 [[bin]]
 name = "pocket-tts-server"
 path = "src/bin/pocket_tts_server.rs"
