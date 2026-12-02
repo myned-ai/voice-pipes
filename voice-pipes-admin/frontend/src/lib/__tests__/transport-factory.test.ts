@@ -14,21 +14,18 @@ describe("createTransport factory", () => {
 
   it("throws when an experimental transport is requested without opt-in", () => {
     expect(() => createTransport("webtransport")).toThrow(/experimental/i);
-    expect(() => createTransport("webrtc")).toThrow(/experimental/i);
   });
 
   it("returns the experimental adapter when opted in", () => {
     expect(createTransport("webtransport", { allowExperimental: true })).toBeInstanceOf(
       WebTransportAdapter,
     );
-    expect(createTransport("webrtc", { allowExperimental: true })).toBeInstanceOf(
-      WebRtcAdapter,
-    );
   });
 
-  it("flags both new transports as experimental", () => {
+  it("returns WebRtcAdapter directly and flags only webtransport as experimental", () => {
+    expect(createTransport("webrtc")).toBeInstanceOf(WebRtcAdapter);
     expect(EXPERIMENTAL_TRANSPORTS.has("webtransport")).toBe(true);
-    expect(EXPERIMENTAL_TRANSPORTS.has("webrtc")).toBe(true);
+    expect(EXPERIMENTAL_TRANSPORTS.has("webrtc")).toBe(false);
     expect(EXPERIMENTAL_TRANSPORTS.has("websocket")).toBe(false);
   });
 });
@@ -47,9 +44,9 @@ describe("experimental adapters expose the TransportAdapter contract", () => {
     expect(() => a.sendAudio(new Int16Array(), 0)).toThrow(/not implemented/i);
   });
 
-  it("WebRtcAdapter starts disconnected and rejects sendAudio with a clarifying error", () => {
+  it("WebRtcAdapter starts disconnected and treats sendAudio as a no-op (uses RTP)", () => {
     const a = new WebRtcAdapter();
     expect(a.state).toBe("disconnected");
-    expect(() => a.sendAudio(new Int16Array(), 0)).toThrow(/RTCRtpTransceiver/);
+    expect(() => a.sendAudio(new Int16Array(), 0)).not.toThrow();
   });
 });

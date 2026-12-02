@@ -29,11 +29,12 @@ import logging
 import os
 import time
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 import anyio
 import httpx
 import websockets
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 
 from ..core import auth as _auth
 from ..core import config as _config
@@ -338,6 +339,7 @@ async def _mint_ephemeral_token(
     worker: dict,
     tenant_id: str | None,
     sub: str,
+    scopes: list[str] | None = None,
 ) -> str | None:
     """Ask the orchestrator for a short-lived HS256 client JWT.
 
@@ -348,7 +350,7 @@ async def _mint_ephemeral_token(
     payload: dict[str, object] = {
         "sub": sub,
         "ttl_s": 120,
-        "scopes": ["ws:connect"],
+        "scopes": scopes or ["ws:connect"],
     }
     if tenant_id:
         payload["tenant_id"] = tenant_id
@@ -544,3 +546,129 @@ async def playground_ws_proxy(client_ws: WebSocket):
                 close_code,
             )
             notify_fleet_change(delay_s=0.05)
+
+
+# ── WebRTC WHIP Proxy ────────────────────────────────────────
+
+MAX_SDP_BYTES = 64 * 1024
+
+
+@router.get("/api/v1/playground/capabilities")
+async def playground_capabilities():
+    """Advertise optional Playground transports (e.g. WebRTC WHIP gateway)."""
+    return {
+        "data": {
+            "webrtc_enabled": bool(_config.webrtc_gateway_url()),
+        },
+        "error": None,
+    }
+
+
+@router.post("/api/v1/playground/whip")
+async def playground_whip_offer(request: Request, worker_id: str = ""):
+    """RFC 9725 WHIP signaling proxy: browser -> WebRTC Edge Gateway -> worker /ws."""
+    gateway = _config.webrtc_gateway_url()
+    if not gateway:
+        raise HTTPException(status_code=503, detail="WebRTC gateway not configured")
+    wid = worker_id.strip()
+    if not wid:
+        raise HTTPException(status_code=400, detail="worker_id is required")
+
+    body = await request.body()
+    if len(body) > MAX_SDP_BYTES:
+        raise HTTPException(status_code=413, detail="SDP offer exceeds 64 KiB limit")
+
+    tenant_id = _auth.resolve_request_tenant(request, request.query_params.get("tenant_id"))
+    try:
+        worker = await _lookup_worker(wid)
+    except _Refused as exc:
+        status = 404 if exc.code == 4403 else 503
+        raise HTTPException(status_code=status, detail=exc.reason) from exc
+
+    ws_url = worker_ws_url(worker)
+    if ws_url is None:
+        raise HTTPException(status_code=502, detail="worker has no transport address")
+    # When the WebRTC gateway runs on the Docker host (host.docker.internal),
+    # loopback workers published on 127.0.0.1:<port> must be reached via
+    # 127.0.0.1 from the host (on Windows, host.docker.internal resolves to
+    # the LAN NIC IP, which refuses loopback-only Docker port mappings).
+    if "://host.docker.internal" in gateway and "://host.docker.internal:" in ws_url:
+        ws_url = ws_url.replace("://host.docker.internal:", "://127.0.0.1:", 1)
+
+    jwt_sub = f"tenant:{tenant_id}" if tenant_id else "admin-playground"
+    ephemeral_jwt = await _mint_ephemeral_token(
+        worker,
+        tenant_id=tenant_id,
+        sub=jwt_sub,
+        scopes=["ws:connect", "webrtc:connect"],
+    )
+    headers = _upstream_headers(tenant_id=tenant_id, bearer_token=ephemeral_jwt)
+    headers["Content-Type"] = "application/sdp"
+
+    target_url = f"{gateway}/whip?upstream={quote(ws_url, safe='')}"
+    try:
+        async with httpx.AsyncClient(timeout=CONNECT_TIMEOUT_S) as client:
+            resp = await client.post(target_url, content=body, headers=headers)
+    except httpx.HTTPError as exc:
+        log.warning("playground: WHIP gateway unreachable: %s: %s", type(exc).__name__, exc)
+        raise HTTPException(status_code=502, detail="WebRTC gateway unreachable") from exc
+
+    out_headers: dict[str, str] = {}
+    location = resp.headers.get("location")
+    if location:
+        # Rewrite /whip/session/{id} -> /api/v1/playground/whip/{id} for same-origin DELETE
+        session_id = location.rstrip("/").rsplit("/", 1)[-1]
+        out_headers["Location"] = f"/api/v1/playground/whip/{session_id}"
+    for h_name in ("etag", "link"):
+        val = resp.headers.get(h_name)
+        if val:
+            out_headers[h_name.title()] = val
+
+    return Response(
+        content=resp.content,
+        status_code=resp.status_code,
+        headers=out_headers,
+        media_type=resp.headers.get("content-type", "application/sdp"),
+    )
+
+
+@router.options("/api/v1/playground/whip")
+async def playground_whip_options():
+    """RFC 9725 WHIP OPTIONS proxy for STUN/TURN `Link` ICE server discovery."""
+    gateway = _config.webrtc_gateway_url()
+    if not gateway:
+        raise HTTPException(status_code=503, detail="WebRTC gateway not configured")
+    try:
+        async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT_S) as client:
+            resp = await client.options(f"{gateway}/whip")
+    except httpx.HTTPError as exc:
+        log.warning("playground: WHIP OPTIONS failed: %s: %s", type(exc).__name__, exc)
+        raise HTTPException(status_code=502, detail="WebRTC gateway unreachable") from exc
+    out_headers: dict[str, str] = {"Accept-Post": "application/sdp"}
+    links = resp.headers.get_list("link")
+    if links:
+        out_headers["Link"] = ", ".join(links)
+    return Response(status_code=204, headers=out_headers)
+
+
+@router.delete("/api/v1/playground/whip/{session_id}")
+async def playground_whip_delete(request: Request, session_id: str):
+    """Terminate an active WHIP session via the WebRTC Edge Gateway."""
+    gateway = _config.webrtc_gateway_url()
+    if not gateway:
+        raise HTTPException(status_code=503, detail="WebRTC gateway not configured")
+    safe_id = session_id.strip()
+    if not safe_id or "/" in safe_id or ".." in safe_id:
+        raise HTTPException(status_code=400, detail="invalid session_id")
+    tenant_id = _auth.resolve_request_tenant(request, request.query_params.get("tenant_id"))
+    headers = _upstream_headers(tenant_id=tenant_id)
+    try:
+        async with httpx.AsyncClient(timeout=LOOKUP_TIMEOUT_S) as client:
+            resp = await client.delete(
+                f"{gateway}/whip/session/{quote(safe_id, safe='')}",
+                headers=headers,
+            )
+    except httpx.HTTPError as exc:
+        log.warning("playground: WHIP delete failed: %s: %s", type(exc).__name__, exc)
+        raise HTTPException(status_code=502, detail="WebRTC gateway unreachable") from exc
+    return Response(content=resp.content, status_code=resp.status_code)

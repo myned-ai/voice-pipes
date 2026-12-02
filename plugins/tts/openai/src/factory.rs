@@ -87,11 +87,14 @@ impl TtsFactory for OpenAiTtsFactory {
             "OpenAI TTS provider initialized"
         );
 
+        let core = std::sync::Arc::new(ComponentCore::new("tts:openai", ComponentKind::Tts));
+        core.set_endpoint_metadata(&config.model_name, &config.endpoint);
+
         Ok(Box::new(OpenAiTts {
             client,
             config,
             audit_tx,
-            core: std::sync::Arc::new(ComponentCore::new("tts:openai", ComponentKind::Tts)),
+            core,
             resolved_model: std::sync::Arc::new(arc_swap::ArcSwapOption::empty()),
         }))
     }

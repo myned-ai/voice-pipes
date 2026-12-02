@@ -179,6 +179,56 @@ function MetricsLegend({ onClose }: { onClose: () => void }) {
   );
 }
 
+const SETTINGS_STORAGE_KEY = "vp.playground.settings";
+const SESSION_MODE_STORAGE_KEY = "vp.playground.sessionMode";
+
+const DEFAULT_PLAYGROUND_SETTINGS: Settings = {
+  transport: "websocket",
+  sampleRate: 48000,
+  audioFormat: "pcm_i16_le",
+  fixedOutputChunking: true,
+  fixedChunkFrameMs: 50,
+  limitScheduledAudio: false,
+  browserAudioProcessing: true,
+  maxScheduledChunks: 2,
+  prebufferMs: DEFAULT_PREBUFFER_MS,
+  autoCompleteClientTools: false,
+  autoCompleteClientToolsDelayMs: 1000,
+};
+
+function loadPlaygroundSettings(): Settings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PLAYGROUND_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<Settings> | null;
+    if (!parsed || typeof parsed !== "object") return DEFAULT_PLAYGROUND_SETTINGS;
+    return {
+      transport: parsed.transport === "webrtc" ? "webrtc" : "websocket",
+      sampleRate: typeof parsed.sampleRate === "number" && parsed.sampleRate > 0 ? parsed.sampleRate : DEFAULT_PLAYGROUND_SETTINGS.sampleRate,
+      audioFormat: parsed.audioFormat === "opus" ? "opus" : "pcm_i16_le",
+      fixedOutputChunking: typeof parsed.fixedOutputChunking === "boolean" ? parsed.fixedOutputChunking : DEFAULT_PLAYGROUND_SETTINGS.fixedOutputChunking,
+      fixedChunkFrameMs: typeof parsed.fixedChunkFrameMs === "number" && parsed.fixedChunkFrameMs > 0 ? parsed.fixedChunkFrameMs : DEFAULT_PLAYGROUND_SETTINGS.fixedChunkFrameMs,
+      limitScheduledAudio: typeof parsed.limitScheduledAudio === "boolean" ? parsed.limitScheduledAudio : DEFAULT_PLAYGROUND_SETTINGS.limitScheduledAudio,
+      browserAudioProcessing: typeof parsed.browserAudioProcessing === "boolean" ? parsed.browserAudioProcessing : DEFAULT_PLAYGROUND_SETTINGS.browserAudioProcessing,
+      maxScheduledChunks: typeof parsed.maxScheduledChunks === "number" && parsed.maxScheduledChunks >= 1 ? parsed.maxScheduledChunks : DEFAULT_PLAYGROUND_SETTINGS.maxScheduledChunks,
+      prebufferMs: typeof parsed.prebufferMs === "number" && parsed.prebufferMs >= 0 ? parsed.prebufferMs : DEFAULT_PLAYGROUND_SETTINGS.prebufferMs,
+      autoCompleteClientTools: typeof parsed.autoCompleteClientTools === "boolean" ? parsed.autoCompleteClientTools : DEFAULT_PLAYGROUND_SETTINGS.autoCompleteClientTools,
+      autoCompleteClientToolsDelayMs: typeof parsed.autoCompleteClientToolsDelayMs === "number" && parsed.autoCompleteClientToolsDelayMs >= 0 ? parsed.autoCompleteClientToolsDelayMs : DEFAULT_PLAYGROUND_SETTINGS.autoCompleteClientToolsDelayMs,
+    };
+  } catch {
+    return DEFAULT_PLAYGROUND_SETTINGS;
+  }
+}
+
+function loadSessionMode(): SessionMode {
+  try {
+    const raw = localStorage.getItem(SESSION_MODE_STORAGE_KEY);
+    return raw === "text" ? "text" : "voice";
+  } catch {
+    return "voice";
+  }
+}
+
 export default function Playground({ session }: { session: PlaygroundSession }) {
   const { isDark } = useTheme();
   const [url, setUrl] = useState(DEFAULT_URL);
@@ -210,18 +260,14 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
   const [showMetricsLegend, setShowMetricsLegend] = useState(false);
   const [showComponentDetails, setShowComponentDetails] = useState(false);
   const isLg = useMediaQuery(BP_LG);
-  const [settings, setSettings] = useState<Settings>({
-    sampleRate: 48000,
-    audioFormat: "pcm_i16_le",
-    fixedOutputChunking: true,
-    fixedChunkFrameMs: 50,
-    limitScheduledAudio: false,
-    browserAudioProcessing: true,
-    maxScheduledChunks: 2,
-    prebufferMs: DEFAULT_PREBUFFER_MS,
-    autoCompleteClientTools: false,
-    autoCompleteClientToolsDelayMs: 1000,
-  });
+  const [settings, setSettings] = useState<Settings>(loadPlaygroundSettings);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // ignore storage quota / private-mode errors
+    }
+  }, [settings]);
 
   // Flush any locally buffered audio when navigating away so it doesn't
   // keep playing in the background. The WebSocket session stays alive.
@@ -237,7 +283,25 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
   const [pipelineStatus, setPipelineStatus] = useState<PipelineListStatus>("loading");
   const [preferredSource, setPreferredSource] = useState<ConnectSource>(readPreferredSource);
   const [target, setTarget] = useState<ConnectedTarget | null>(null);
-  const [sessionMode, setSessionMode] = useState<SessionMode>("voice");
+  const [sessionMode, setSessionMode] = useState<SessionMode>(loadSessionMode);
+  useEffect(() => {
+    try {
+      localStorage.setItem(SESSION_MODE_STORAGE_KEY, sessionMode);
+    } catch {
+      // ignore storage quota / private-mode errors
+    }
+  }, [sessionMode]);
+  const [webrtcEnabled, setWebrtcEnabled] = useState(false);
+
+  useEffect(() => {
+    axios.get(`${API_BASE}/api/v1/playground/capabilities`)
+      .then((res) => {
+        if (res.data?.data?.webrtc_enabled === true) {
+          setWebrtcEnabled(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Fetch available pipelines
   useEffect(() => {
@@ -328,8 +392,12 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
 
     // After the dispatch HTTP call so the two waits overlap.
     await gateOnExtensions();
-    await session.connect(next.url, "websocket", {
-      audio_format: settings.audioFormat,
+    const transportType = settings.transport === "webrtc" && webrtcEnabled ? "webrtc" : "websocket";
+    const connectUrl = transportType === "webrtc" && next.workerId
+      ? `${API_BASE}/api/v1/playground/whip?worker_id=${encodeURIComponent(next.workerId)}`
+      : next.url;
+    await session.connect(connectUrl, transportType, {
+      audio_format: transportType === "webrtc" ? "pcm_i16_le" : settings.audioFormat,
       // `sampleRate` is the PLAYBACK rate now. The mic rate is proposed at the
       // browser's native 48 kHz and the server lowers it to whatever the STT
       // needs — see `accepts_negotiated_input_rate`.
@@ -341,7 +409,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
       options,
       mode: sessionMode,
     }, playbackOptions);
-  }, [source, url, settings, session, selectedPipeline, sessionMode, gateOnExtensions]);
+  }, [source, url, settings, session, selectedPipeline, sessionMode, gateOnExtensions, webrtcEnabled]);
 
   const connected = session.sessionState === "active";
 
@@ -459,6 +527,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
               onOpenMicCheck={() => setShowMicCheck(true)}
               onOpenComponentCheck={() => setShowComponentCheck(true)}
               disabled={connected}
+              webrtcEnabled={webrtcEnabled}
             />
           ) : (
             <div
@@ -480,6 +549,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
                   onOpenMicCheck={() => setShowMicCheck(true)}
                   onOpenComponentCheck={() => setShowComponentCheck(true)}
                   disabled={connected}
+                  webrtcEnabled={webrtcEnabled}
                 />
               </div>
             </div>

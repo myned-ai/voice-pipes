@@ -2,7 +2,12 @@
 // Coordinates WS transport state, NTP-lite clock sync, mic capture, and audio playback.
 
 import { createTransport, type TransportType } from "../transport";
-import { type TransportAdapter, type TransportState, type TransportCloseInfo } from "../transport/adapter";
+import {
+  type TransportAdapter,
+  type TransportCloseInfo,
+  type TransportConnectOptions,
+  type TransportState,
+} from "../transport/adapter";
 import {
   type SessionConfig,
   type ServerMessage,
@@ -20,6 +25,8 @@ import { UtteranceIdPredictor } from "./utteranceIds";
 import type { AudioProcessingOptions } from "../audio/capture";
 import { EnergyEndpointer, type EndpointingEvent } from "../audio/endpointing";
 import { AudioPlaybackService, type PlaybackChunk } from "../audio/playback";
+import type { PlaybackBackend } from "../audio/playback-backend";
+import { WebRtcPlaybackMonitor } from "../audio/webrtc-playback-monitor";
 import { CaptionSync } from "../audio/caption-sync";
 import { DefaultPlaybackClock, type PlaybackClock } from "../audio/playback-clock";
 import { createPlaybackSource } from "../audio/playback-source";
@@ -32,8 +39,8 @@ import {
   shouldDropFinalText,
   type InterruptState,
   type InterruptAction,
-} from "../../pages/playground/session/interruptReducer";
-import { type ClientVadOptions, type PlaybackOptions, DEFAULT_PREBUFFER_MS } from "../../pages/playground/session/types";
+} from "./interruptReducer";
+import { type ClientVadOptions, type PlaybackOptions, DEFAULT_PREBUFFER_MS } from "./types";
 import { type ClientE2eSource } from "../metrics/anchorSource";
 import { debug } from "../debug";
 import type {
@@ -207,6 +214,11 @@ export class VoicePipesSessionCore {
 
   // Unsubscribe function for PlaybackClock subscription
   private clockUnsubscribe: (() => void) | null = null;
+  private remoteAudioEl: HTMLAudioElement | null = null;
+  private webrtcMonitor: WebRtcPlaybackMonitor | null = null;
+  /** Unified transport-agnostic playback backend (points at either
+   *  `this.playback` for WebSocket or `this.webrtcMonitor` for WebRTC). */
+  private playbackBackend: PlaybackBackend | null = null;
 
   // Playback options matching the custom UI configurations
   private playbackOptions: PlaybackOptions = {
@@ -257,7 +269,9 @@ export class VoicePipesSessionCore {
   get activeUtteranceId(): number | null { return this._speakingUtteranceId; }
   get micActive(): boolean { return this.capture?.active ?? false; }
   get micLevel(): number { return this.capture?.level ?? 0; }
-  get playbackLevel(): number { return this.playback?.level ?? 0; }
+  get playbackLevel(): number {
+    return this.activePlayback?.level ?? 0;
+  }
   get config(): SessionConfig | null { return this._config; }
 
   // Expose the raw audio playback service reference for components needing context (like visualizer/clock)
@@ -285,9 +299,15 @@ export class VoicePipesSessionCore {
     url: string,
     transportType: TransportType,
     config?: SessionConfig,
-    playbackOptions?: PlaybackOptions
+    playbackOptions?: PlaybackOptions,
+    connectOptions?: TransportConnectOptions,
   ): Promise<void> {
     this.stopAudioPipeline();
+    if (this.remoteAudioEl) {
+      this.remoteAudioEl.pause();
+      this.remoteAudioEl.srcObject = null;
+      this.remoteAudioEl = null;
+    }
     this.resetSessionState();
     this.seqNum = INITIAL_SEQUENCE_NUMBER;
 
@@ -309,6 +329,41 @@ export class VoicePipesSessionCore {
 
     try {
       this.transport = createTransport(transportType);
+      if ("onRemoteStream" in this.transport) {
+        const monitor = new WebRtcPlaybackMonitor();
+        monitor.onPlaybackStart = (uttId: number) => this.handlePlaybackStart(uttId);
+        monitor.onPlaybackEnd = (uttId: number) => this.handlePlaybackEnd(uttId);
+        if (this.transport.getInboundAudioStats) {
+          const transportRef = this.transport;
+          monitor.attachStatsProvider(() => transportRef.getInboundAudioStats?.() ?? Promise.resolve(null));
+        }
+        if (this.transport.getAudioPlayoutSync) {
+          const transportRef = this.transport;
+          monitor.attachPlayoutSyncProvider(() => transportRef.getAudioPlayoutSync?.() ?? null);
+        }
+        this.webrtcMonitor = monitor;
+        this.playbackBackend = monitor;
+        this.playbackClock_ = new DefaultPlaybackClock({ source: monitor.asPlaybackSource() });
+        if (this.clockUnsubscribe) {
+          this.clockUnsubscribe();
+        }
+        this.clockUnsubscribe = this.playbackClock_.subscribe((snap) => {
+          this.tickHighlight(snap.nowMs, snap.utteranceId);
+        });
+
+        this.transport.onRemoteStream = (stream: MediaStream) => {
+          if (!this.remoteAudioEl && typeof Audio !== "undefined") {
+            const el = new Audio();
+            el.autoplay = true;
+            this.remoteAudioEl = el;
+          }
+          if (this.remoteAudioEl) {
+            this.remoteAudioEl.srcObject = stream;
+            void this.remoteAudioEl.play().catch(() => {});
+          }
+          monitor.attachStream(stream, this.remoteAudioEl);
+        };
+      }
       this.transport.onMessage = (msg) => this.handleMessage(msg);
       this.transport.onStateChange = (state: TransportState, info?: TransportCloseInfo) => {
         if (state === "disconnected") {
@@ -321,7 +376,7 @@ export class VoicePipesSessionCore {
         this.emit("errorRaised", ERROR_TRANSPORT_CODE, err.message, "transport");
       };
 
-      await this.transport.connect(url, config);
+      await this.transport.connect(url, config, connectOptions);
 
       if (this._sessionState === "idle") {
         // Connection completed after disconnect was called. Clean up and abort.
@@ -369,6 +424,11 @@ export class VoicePipesSessionCore {
       this.transport = null;
     }
     this.stopAudioPipeline();
+    if (this.remoteAudioEl) {
+      this.remoteAudioEl.pause();
+      this.remoteAudioEl.srcObject = null;
+      this.remoteAudioEl = null;
+    }
     this.clearPingInterval();
     this.logEvent("out", "control", "disconnected");
     this.setSessionState("idle");
@@ -381,12 +441,32 @@ export class VoicePipesSessionCore {
     this.resetSessionState();
   }
 
+  private get activePlayback(): PlaybackBackend | null {
+    return this.playbackBackend ?? this.playback;
+  }
+
+  private flushPlayback(): number {
+    return this.activePlayback?.flush() ?? 0;
+  }
+
+  private getHeardDurationMs(): number {
+    return this.activePlayback?.getHeardDurationMs() ?? 0;
+  }
+
+  private getScheduledAheadMs(): number {
+    const b = this.activePlayback;
+    if (!b) return 0;
+    return typeof b.getScheduledAheadMs === "function"
+      ? b.getScheduledAheadMs()
+      : (this.playback?.getBufferStats()?.scheduledAheadMs ?? 0);
+  }
+
   // Send typed text mid-speech (or under listening)
   sendText(text: string): void {
     if (!this.transport || this.transport.state !== "connected") return;
 
     const serverActive = this._pipelineState === "speaking" || this._pipelineState === "processing";
-    const scheduledAheadMs = this.playback?.getBufferStats()?.scheduledAheadMs ?? 0;
+    const scheduledAheadMs = this.getScheduledAheadMs();
     const hasBufferedAudio = scheduledAheadMs > 0;
     const isActive = serverActive || hasBufferedAudio;
 
@@ -409,7 +489,7 @@ export class VoicePipesSessionCore {
 
       // Quality BEFORE flush — flush() resets the counters the frame reads.
       if (this._speakingUtteranceId != null) this.emitPlaybackQuality(this._speakingUtteranceId, true);
-      const preFlushPlayedMs = this.playback?.flush() ?? 0;
+      const preFlushPlayedMs = this.flushPlayback();
       this.captionSync?.flush();
 
       this.dispatchInterrupt({
@@ -436,7 +516,10 @@ export class VoicePipesSessionCore {
   }
 
   // Create speaker audio playback service once sample-rates are negotiated
-  private createPlaybackService(sampleRate: number): AudioPlaybackService {
+  private createPlaybackService(sampleRate: number): AudioPlaybackService | null {
+    if (this.webrtcMonitor) {
+      return null;
+    }
     const pb = new AudioPlaybackService(sampleRate, this.playbackOptions);
 
     pb.onPlaybackStart = (uttId: number) => {
@@ -460,6 +543,7 @@ export class VoicePipesSessionCore {
     };
 
     this.playback = pb;
+    this.playbackBackend = pb;
 
     // Attach PlaybackClock to observe real-time highlighted karaoke timing headlessly
     const getPlayback = () => this.playback;
@@ -654,6 +738,9 @@ export class VoicePipesSessionCore {
     // mismatch-and-reconfigure path never took effect. The rate has to be
     // right in the initial SessionConfig instead.
     await this.capture.start(sampleRate, processing);
+    if (this.transport?.attachMicStream) {
+      await this.transport.attachMicStream(this.capture.mediaStream);
+    }
     const actual = this.capture.actualSampleRate;
 
     // Report the context rate and whether a conversion is in the path, not
@@ -675,6 +762,9 @@ export class VoicePipesSessionCore {
 
   // Stop capture microphone audio
   stopMic(): void {
+    if (this.transport?.attachMicStream) {
+      void this.transport.attachMicStream(null);
+    }
     this.capture?.stop();
     this.capture = null;
     this.clientVad = null;
@@ -768,7 +858,7 @@ export class VoicePipesSessionCore {
   flushLocalAudio(): void {
     // Quality BEFORE flush — flush() resets the counters the frame reads.
     if (this._speakingUtteranceId != null) this.emitPlaybackQuality(this._speakingUtteranceId, true);
-    const playedMs = this.playback?.flush() ?? 0;
+    const playedMs = this.flushPlayback();
     this.captionSync?.flush();
     this.dispatchInterrupt({
       type: "USER_INITIATED_FLUSH",
@@ -795,7 +885,7 @@ export class VoicePipesSessionCore {
     if (!this.transport || this.transport.state !== "connected") return;
 
     const serverActive = this._pipelineState === "speaking" || this._pipelineState === "processing";
-    const scheduledAheadMs = this.playback?.getBufferStats()?.scheduledAheadMs ?? 0;
+    const scheduledAheadMs = this.getScheduledAheadMs();
     if (!serverActive && scheduledAheadMs === 0) return;
 
     if (serverActive) {
@@ -805,7 +895,7 @@ export class VoicePipesSessionCore {
 
     // Quality BEFORE flush — flush() resets the counters the frame reads.
     if (this._speakingUtteranceId != null) this.emitPlaybackQuality(this._speakingUtteranceId, true);
-    const playedMs = this.playback?.flush() ?? 0;
+    const playedMs = this.flushPlayback();
     this.captionSync?.flush();
 
     this.dispatchInterrupt({
@@ -852,7 +942,7 @@ export class VoicePipesSessionCore {
   // Close loops and helpers
   private handleDisconnectFallback(info?: TransportCloseInfo): void {
     const wasSpeaking = this._pipelineState === "speaking" || this._pipelineState === "processing";
-    const playedMs = wasSpeaking ? (this.playback?.flush() ?? 0) : 0;
+    const playedMs = wasSpeaking ? this.flushPlayback() : 0;
 
     if (wasSpeaking) {
       const flushedUttId = this._speakingUtteranceId;
@@ -875,6 +965,11 @@ export class VoicePipesSessionCore {
 
     this.transitionFsm({ type: "CONNECTION_LOST" });
     this.stopAudioPipeline();
+    if (this.remoteAudioEl) {
+      this.remoteAudioEl.pause();
+      this.remoteAudioEl.srcObject = null;
+      this.remoteAudioEl = null;
+    }
 
     if (this.expectedClose || this._sessionState === "error") {
       // Clean shutdown: a client-initiated disconnect, a server `closing`
@@ -901,6 +996,11 @@ export class VoicePipesSessionCore {
   destroy(): void {
     this.clearPingInterval();
     this.stopAudioPipeline();
+    if (this.remoteAudioEl) {
+      this.remoteAudioEl.pause();
+      this.remoteAudioEl.srcObject = null;
+      this.remoteAudioEl = null;
+    }
     if (this.transport) {
       this.transport.disconnect();
       this.transport = null;
@@ -912,8 +1012,11 @@ export class VoicePipesSessionCore {
     this.capture?.stop();
     this.capture = null;
     const hadPlayback = this.playback !== null;
-    this.playback?.stop();
+    this.activePlayback?.stop();
+    this.playbackBackend = null;
     this.playback = null;
+    this.webrtcMonitor = null;
+    this.remoteAudioEl = null;
     this.captionSync?.flush();
     this.captionSync = null;
 
@@ -1052,6 +1155,11 @@ export class VoicePipesSessionCore {
 
       case "STOP_PLAYBACK_SYSTEM":
         this.stopAudioPipeline();
+    if (this.remoteAudioEl) {
+      this.remoteAudioEl.pause();
+      this.remoteAudioEl.srcObject = null;
+      this.remoteAudioEl = null;
+    }
         break;
 
       case "OPEN_BOT_TYPING_BUBBLE":
@@ -1062,7 +1170,7 @@ export class VoicePipesSessionCore {
         this.resetFirstAudio();
         this.noteUtteranceId(action.utteranceId);
         this._speakingUtteranceId = action.utteranceId;
-        this.playback?.beginUtterance(action.utteranceId);
+        this.activePlayback?.beginUtterance(action.utteranceId);
         this.playback?.start();
         this.captionSync?.setAudioContext(this.playback?.audioContext ?? null);
         break;
@@ -1071,8 +1179,7 @@ export class VoicePipesSessionCore {
         // Fallback timings calculation for caption-less TTS providers BEFORE flushing plays
         const pending = this.pendingFallbackText;
         if (pending && pending.uttId === action.utteranceId) {
-          const pb = this.playback;
-          const totalMs = pb?.totalEnqueuedDurationMs ?? 0;
+          const totalMs = this.activePlayback?.totalDurationMs ?? this.playback?.totalEnqueuedDurationMs ?? 0;
           if (totalMs > 0) {
             this.recordFinalTextFallback(action.utteranceId, pending.text, totalMs);
           }
@@ -1083,7 +1190,7 @@ export class VoicePipesSessionCore {
         // A starving turn is usually interrupted before it completes, so the
         // flush path is exactly where the arrival span matters most.
         this.emitPlaybackQuality(action.utteranceId, true);
-        const freshPlayedMs = this.playback?.flush() ?? 0;
+        const freshPlayedMs = this.flushPlayback();
         const pendingHeardMs = this.interruptState.pendingHeardMs;
         if (pendingHeardMs !== null) {
           this.dispatchInterrupt({ type: "CONSUME_PENDING_HEARD_MS" });
@@ -1119,7 +1226,7 @@ export class VoicePipesSessionCore {
           ? this.lastBargeInPlayedMs
           // Report heard (enqueue-bounded) audio, not raw wall-clock, so
           // the server never truncates history to unspoken text.
-          : (this.playback?.getHeardDurationMs() ?? 0);
+          : this.getHeardDurationMs();
         this.transport?.sendPlaybackReport?.(action.utteranceId, playedMs);
         this.lastBargeInPlayedMs = null; // reset
         break;
@@ -1196,6 +1303,9 @@ export class VoicePipesSessionCore {
       case "annotation":
         this.handleAnnotationMessage(msg.annotation);
         break;
+      case "rtp_sync":
+        this.webrtcMonitor?.applyRtpSync(msg.sync);
+        break;
     }
   }
 
@@ -1242,6 +1352,11 @@ export class VoicePipesSessionCore {
     const packetUtteranceId = msg.meta?.utteranceId ?? this._speakingUtteranceId;
     this.noteUtteranceId(packetUtteranceId);
 
+    if (packetUtteranceId != null && this.fsm.isUtteranceCompleted(packetUtteranceId)) {
+      debug("[SDK Core] dropping late audio for completed utteranceId=", packetUtteranceId, "seq=", msg.seqNum);
+      return;
+    }
+
     if (packetUtteranceId != null) {
       this.transitionFsm({
         type: "AUDIO_CHUNK_ARRIVED",
@@ -1255,7 +1370,7 @@ export class VoicePipesSessionCore {
       return;
     }
 
-    if (!this.receivedFirstAudio && msg.samples.length > 0) {
+    if (!this.receivedFirstAudio && (msg.samples.length > 0 || this.webrtcMonitor !== null)) {
       this.receivedFirstAudio = true;
       this.firstAudioArrivalPerf = performance.now();
       this.markFirstAudioReceived();
@@ -1265,8 +1380,19 @@ export class VoicePipesSessionCore {
       }
     }
 
-    const preEnqueueMs = this.playback?.getNextChunkStartOffsetMs() ?? 0;
-    this.playback?.enqueue(msg.samples, msg.meta, msg.seqNum, msg.endOfUtterance);
+    let preEnqueueMs = this.playback?.getNextChunkStartOffsetMs() ?? 0;
+    let isWebRtcMetaUpdate = false;
+    if (this.webrtcMonitor) {
+      this.webrtcMonitor.noteAudioMetaArrived();
+      const fragMs = msg.meta.total_fragment_duration_ms ?? msg.meta.caption?.estimated_duration_ms ?? 0;
+      const fragIdx = typeof msg.meta.fragment_idx === "number" ? msg.meta.fragment_idx : undefined;
+      const recorded = this.webrtcMonitor.recordFragmentMeta(fragIdx, fragMs);
+      preEnqueueMs = recorded.anchorMs;
+      isWebRtcMetaUpdate = recorded.isUpdate;
+      if (msg.endOfUtterance) this.webrtcMonitor.markEndOfUtterance();
+    } else {
+      this.playback?.enqueue(msg.samples, msg.meta, msg.seqNum, msg.endOfUtterance);
+    }
     this._currentAudioMeta = msg.meta;
     this.logEvent("in", "audio", `${msg.samples.length} samples, seq=${msg.seqNum}`, msg.meta);
 
@@ -1293,7 +1419,10 @@ export class VoicePipesSessionCore {
             this.tables.delete(msg.meta.utteranceId);
             this.authoritativeTimingUtts.add(msg.meta.utteranceId);
           }
-          if (msg.samples.length === 0 && totalFragmentMs > 0) {
+          const isMetadataOnlyDurationUpdate = this.webrtcMonitor
+            ? isWebRtcMetaUpdate && totalFragmentMs > 0
+            : msg.samples.length === 0 && totalFragmentMs > 0;
+          if (isMetadataOnlyDurationUpdate) {
             // This is a metadata-only chunk sent at the end of synthesis.
             // Do not record the caption text again to avoid duplication,
             // just update the duration.
@@ -1531,7 +1660,13 @@ export class VoicePipesSessionCore {
     this.logEvent("in", "control", `state → ${ctrl.state}`, ctrl);
     this.transitionFsm({ type: "SERVER_STATE_CHANGED", serverState: ctrl.state });
 
+    if (ctrl.state === "draining") {
+      // Server finished emitting TTS and is waiting for our `playback_complete`.
+      this.activePlayback?.markEndOfUtterance?.();
+    }
+
     if (ctrl.state === "listening") {
+      this.activePlayback?.markEndOfUtterance?.();
       // A new user turn opens: re-arm the once-per-turn speech reports and
       // the E2E anchors. The legacy `listening` stamp stays as the fallback
       // anchor for turns where the client VAD stamps nothing.
@@ -1545,7 +1680,7 @@ export class VoicePipesSessionCore {
       this.speechBeganInUserTurn = this.clientVad?.inSpeech ?? false;
       this.speechEndTs = performance.now(); // legacy client turn anchor
 
-      if ((this.playback?.getBufferStats().scheduledAheadMs ?? 0) > 0) {
+      if (this.getScheduledAheadMs() > 0) {
         this.pendingListeningRotation = true;
       } else {
         this.resetFirstAudio();
@@ -1615,7 +1750,7 @@ export class VoicePipesSessionCore {
   private handleErrorControl(ctrl: Extract<ServerControl, { action: "error" }>): void {
     this.logEvent("in", "error", `[${ctrl.severity ?? "error"}] ${ctrl.component ? ctrl.component + ": " : ""}${ctrl.message}`);
     const numericCode = typeof ctrl.code === "number" ? ctrl.code : parseInt(String(ctrl.code), 10) || 500;
-    this.emit("errorRaised", numericCode, ctrl.message, ctrl.component);
+    this.emit("errorRaised", numericCode, ctrl.message, ctrl.component, ctrl.severity);
 
     if (ctrl.severity === "fatal") {
       // The error is already surfaced; the socket close we trigger next is an

@@ -24,6 +24,9 @@ pub struct AutoDegradeConfig {
     /// p99 latency (ms) above which a component is marked Degraded even
     /// when error rate is fine.
     pub p99_threshold_ms: u64,
+    /// Number of consecutive idle ticks (0 new ops) after which a stale
+    /// rolling `p99` sample no longer keeps a component `Degraded`.
+    pub idle_recovery_ticks: u64,
 }
 
 impl Default for AutoDegradeConfig {
@@ -33,6 +36,7 @@ impl Default for AutoDegradeConfig {
             min_samples: 5,
             error_rate_threshold: 0.2,
             p99_threshold_ms: 5_000,
+            idle_recovery_ticks: 6,
         }
     }
 }
@@ -45,6 +49,7 @@ impl Default for AutoDegradeConfig {
 struct ComponentBaseline {
     processed: u64,
     errors: u64,
+    idle_ticks: u64,
 }
 
 /// Periodic task that flips component health between Healthy and Degraded
@@ -128,6 +133,12 @@ impl AutoDegrader {
         let total_ops = delta_processed.saturating_add(delta_errors);
         baseline.processed = telemetry.processed_total;
         baseline.errors = telemetry.errors_total;
+        if total_ops == 0 {
+            baseline.idle_ticks = baseline.idle_ticks.saturating_add(1);
+        } else {
+            baseline.idle_ticks = 0;
+        }
+        let idle_ticks = baseline.idle_ticks;
         drop(baseline);
 
         // Decide target state.
@@ -144,7 +155,14 @@ impl AutoDegrader {
             }
         }
 
-        if reason.is_none() && telemetry.latency_ms.p99 >= self.config.p99_threshold_ms {
+        // Only hold p99 degradation while traffic is active or within the
+        // idle recovery window so a single cold-start outlier does not keep
+        // a quiet component yellow indefinitely.
+        let p99_active = total_ops > 0 || idle_ticks < self.config.idle_recovery_ticks;
+        if reason.is_none()
+            && p99_active
+            && telemetry.latency_ms.p99 >= self.config.p99_threshold_ms
+        {
             reason = Some(format!(
                 "p99 latency {} ms >= {} ms",
                 telemetry.latency_ms.p99, self.config.p99_threshold_ms

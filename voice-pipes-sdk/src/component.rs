@@ -439,6 +439,20 @@ impl ComponentCore {
         self.extras.lock().insert(key.into(), value);
     }
 
+    /// Record the configured `model` and `endpoint_host` in telemetry extras
+    /// so dashboards can distinguish OpenAI-compatible backends (e.g.
+    /// `vibevoice`, `llama-server`).
+    pub fn set_endpoint_metadata(&self, model: &str, endpoint: &str) {
+        self.extras_with(|extras| {
+            if !model.is_empty() {
+                extras.insert("model".into(), serde_json::json!(model));
+            }
+            if let Some(host) = endpoint_host(endpoint) {
+                extras.insert("endpoint_host".into(), serde_json::json!(host));
+            }
+        });
+    }
+
     /// Update multiple extras atomically under one lock.
     pub fn extras_with<F>(&self, f: F)
     where
@@ -446,6 +460,21 @@ impl ComponentCore {
     {
         f(&mut self.extras.lock());
     }
+}
+
+/// Extract the hostname from an HTTP(S) endpoint URL without pulling in a full
+/// URL parser.
+fn endpoint_host(endpoint: &str) -> Option<&str> {
+    let without_scheme = endpoint
+        .split_once("://")
+        .map_or(endpoint, |(_, rest)| rest);
+    let authority = without_scheme.split('/').next()?;
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split(']').next()?
+    } else {
+        authority.split(':').next()?
+    };
+    if host.is_empty() { None } else { Some(host) }
 }
 
 // ── CoreComponent ─────────────────────────────────────────────

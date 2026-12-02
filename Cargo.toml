@@ -32,6 +32,7 @@ members = [
     "plugins/tts/neutts",        # NeuTTS-Air TTS (GGUF + ONNX NeuCodec)
     "plugins/transport/twilio",  # Twilio Media Streams telephony transport plugin
     "plugins/codec/opus",        # Reference libopus audio codec plugin (opus2)
+    "voice-pipes-webrtc-gateway", # Opt-in WHIP/WebRTC-to-WS edge media gateway (str0m)
 ]
 resolver = "2"
 
@@ -70,6 +71,7 @@ voice-pipes-filter-deepfilter = { path = "plugins/filter/deepfilter", version = 
 voice-pipes-tts-neutts = { path = "plugins/tts/neutts", version = "0.4.0" }
 voice-pipes-transport-twilio = { path = "plugins/transport/twilio", version = "0.4.0" }
 voice-pipes-codec-opus = { path = "plugins/codec/opus", version = "0.4.0" }
+voice-pipes-webrtc-gateway = { path = "voice-pipes-webrtc-gateway", version = "0.4.0" }
 
 anyhow = "1"
 arc-swap = "1"
@@ -118,6 +120,7 @@ rustls = { version = "0.23", default-features = false }
 serde = "1"
 serde_json = "1"
 sha2 = "0.10"
+str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"] }
 syn = "2"
 tempfile = "3"
 thiserror = "2"

@@ -4,6 +4,7 @@ import { useTheme } from "../../contexts/ThemeContext";
 import { isWebCodecsOpusSupported } from "../../lib/transport/opus-codec";
 
 interface Settings {
+  transport: "websocket" | "webrtc";
   sampleRate: number;
   audioFormat: "pcm_i16_le" | "opus";
   fixedOutputChunking: boolean;
@@ -44,11 +45,12 @@ interface Props {
    *  against a known input. */
   onOpenComponentCheck: () => void;
   disabled: boolean;
+  webrtcEnabled?: boolean;
 }
 
 export type { Settings };
 
-export default function SettingsPanel({ settings, onChange, onClose, onOpenMicCheck, onOpenComponentCheck, disabled }: Props) {
+export default function SettingsPanel({ settings, onChange, onClose, onOpenMicCheck, onOpenComponentCheck, disabled, webrtcEnabled = false }: Props) {
   const { isDark } = useTheme();
   // Open already when a limit is in force, so an active setting is never hidden.
   const [showAdvanced, setShowAdvanced] = useState(settings.limitScheduledAudio);
@@ -69,6 +71,25 @@ export default function SettingsPanel({ settings, onChange, onClose, onOpenMicCh
       </div>
 
       <div className="flex flex-col gap-4 p-4 overflow-y-auto">
+        {/* Transport */}
+        <label
+          className="flex flex-col gap-1.5"
+          title="Network transport between browser and Voice Pipes. WebSocket carries PCM or Opus frames over TCP; WebRTC uses UDP/SRTP (WHIP) with browser NetEQ jitter buffer and DataChannel."
+        >
+          <span className={labelClass}>Transport</span>
+          <select
+            value={settings.transport}
+            onChange={(e) => update({ transport: e.target.value as "websocket" | "webrtc" })}
+            disabled={disabled}
+            className={selectClass}
+          >
+            <option value="websocket">WebSocket (WS / WSS)</option>
+            <option value="webrtc" disabled={!webrtcEnabled}>
+              {webrtcEnabled ? "WebRTC (WHIP + Opus RTP)" : "WebRTC (gateway not configured)"}
+            </option>
+          </select>
+        </label>
+
         {/* Sample Rate */}
         {/* Playback (output) rate. The MIC rate is not set here: the server
             picks it from what the STT needs and the client honours it. */}
@@ -89,18 +110,22 @@ export default function SettingsPanel({ settings, onChange, onClose, onOpenMicCh
         {/* Wire Audio Codec */}
         <label
           className="flex flex-col gap-1.5"
-          title="Audio encoding over the WebSocket link. Opus uses WebCodecs for ~6–10x lower bandwidth when the worker has codec-opus enabled (automatically downgrades to PCM otherwise)."
+          title="Audio encoding over the WebSocket link. Opus uses WebCodecs for ~6–10x lower bandwidth when the worker has codec-opus enabled (automatically downgrades to PCM otherwise). WebRTC always uses Opus RTP."
         >
           <span className={labelClass}>Wire Audio Codec</span>
           <select
-            value={settings.audioFormat}
+            value={settings.transport === "webrtc" ? "opus" : settings.audioFormat}
             onChange={(e) => update({ audioFormat: e.target.value as "pcm_i16_le" | "opus" })}
-            disabled={disabled}
+            disabled={disabled || settings.transport === "webrtc"}
             className={selectClass}
           >
             <option value="pcm_i16_le">PCM 16-bit (uncompressed)</option>
-            <option value="opus" disabled={!isWebCodecsOpusSupported()}>
-              {isWebCodecsOpusSupported() ? "Opus (WebCodecs)" : "Opus (WebCodecs unsupported)"}
+            <option value="opus" disabled={!isWebCodecsOpusSupported() && settings.transport !== "webrtc"}>
+              {settings.transport === "webrtc"
+                ? "Opus (WebRTC RTP)"
+                : isWebCodecsOpusSupported()
+                  ? "Opus (WebCodecs)"
+                  : "Opus (WebCodecs unsupported)"}
             </option>
           </select>
         </label>

@@ -23,6 +23,9 @@ services:
       # on the host as seen from this container; the proxy connects to it
       # under this name.
       - PLAYGROUND_LOOPBACK_HOST=host.docker.internal
+      # Optional WebRTC-to-WS Edge Gateway URL (e.g. http://host.docker.internal:8815).
+      # Empty = WebRTC transport disabled in Playground.
+      - WEBRTC_GATEWAY_URL=${WEBRTC_GATEWAY_URL:-}
       # Optional, advanced: this console's house rules for grading sessions,
       # applied to any pipeline that sets none of its own (a pipeline's
       # `[grading]` section wins). Empty = the built-in defaults. A session

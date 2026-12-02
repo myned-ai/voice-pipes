@@ -620,10 +620,13 @@ fn the_onnx_gpu_rule_catches_each_drift() {
 /// explicit parameters, not through a config), and its corpus test scores
 /// Parakeet with the bench's own WER metrics; anything else goes through
 /// the registry.
-const PROVIDER_USERS: &[(&str, &[&str])] = &[(
-    "voice-pipes-bench",
-    &["voice-pipes-turn-vap", "voice-pipes-stt-parakeet"],
-)];
+const PROVIDER_USERS: &[(&str, &[&str])] = &[
+    (
+        "voice-pipes-bench",
+        &["voice-pipes-turn-vap", "voice-pipes-stt-parakeet"],
+    ),
+    ("voice-pipes-webrtc-gateway", &["voice-pipes-codec-opus"]),
+];
 
 /// Only this crate, the composition root, links providers freely; any other
 /// member linking one is on the list above, and the list names only links
@@ -2736,4 +2739,77 @@ fn the_metrics_conformance_rule_catches_a_provider_without_the_check() {
 
     let problems = provider_conformance_problems("voice-pipes-stt-dummy", &[]);
     assert_reports(&problems, "does not run a metrics conformance helper");
+}
+
+// ── Release packaging ────────────────────────────────────────
+
+fn feature_gated_bin_problems(crate_name: &str, m: &toml::Table) -> Vec<String> {
+    let has_gated_bin = m.get("bin").and_then(|b| b.as_array()).is_some_and(|bins| {
+        bins.iter().any(|b| {
+            b.get("required-features")
+                .and_then(|f| f.as_array())
+                .is_some_and(|arr| !arr.is_empty())
+        })
+    });
+    if !has_gated_bin {
+        return Vec::new();
+    }
+    let dist_disabled = m
+        .get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|md| md.get("dist"))
+        .and_then(|d| d.get("dist"))
+        .and_then(toml::Value::as_bool)
+        == Some(false);
+    if dist_disabled {
+        Vec::new()
+    } else {
+        vec![format!(
+            "{crate_name} defines a [[bin]] with `required-features` but lacks `[package.metadata.dist] dist = false` (cargo-dist builds --workspace without optional features)"
+        )]
+    }
+}
+
+/// Every workspace crate with a feature-gated `[[bin]]` must set
+/// `[package.metadata.dist] dist = false` so `cargo-dist` does not fail
+/// looking for an unbuilt optional binary during releases.
+#[test]
+fn feature_gated_bins_opt_out_of_cargo_dist() {
+    for dir in manifest(".")["workspace"]["members"]
+        .as_array()
+        .expect("workspace.members")
+    {
+        let dir = dir.as_str().expect("member path");
+        let m = manifest(dir);
+        let name = m["package"]["name"].as_str().expect("package.name");
+        assert_holds(&feature_gated_bin_problems(name, &m));
+    }
+}
+
+#[test]
+fn the_dist_rule_catches_a_feature_gated_bin_without_opt_out() {
+    let missing = toml(
+        r#"[package]
+name = "dummy"
+[[bin]]
+name = "opt-bin"
+required-features = ["server"]
+"#,
+    );
+    assert_reports(
+        &feature_gated_bin_problems("dummy", &missing),
+        "dist = false",
+    );
+
+    let opted_out = toml(
+        r#"[package]
+name = "dummy"
+[package.metadata.dist]
+dist = false
+[[bin]]
+name = "opt-bin"
+required-features = ["server"]
+"#,
+    );
+    assert_holds(&feature_gated_bin_problems("dummy", &opted_out));
 }

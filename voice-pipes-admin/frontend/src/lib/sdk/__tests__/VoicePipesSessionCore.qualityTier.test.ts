@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { VoicePipesSessionCore, DEFAULT_PREBUFFER_BY_TIER } from "../VoicePipesSessionCore";
 import type { QualityTier } from "../../transport/types";
-import { DEFAULT_PREBUFFER_MS } from "../../../pages/playground/session/types";
+import { DEFAULT_PREBUFFER_MS } from "../types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 function deliverTier(core: VoicePipesSessionCore, tier?: QualityTier, quality = "poor") {

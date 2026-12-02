@@ -98,6 +98,7 @@ app.add_middleware(
     allow_credentials="*" not in _cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Location", "Link", "ETag", "Accept-Post"],
 )
 
 

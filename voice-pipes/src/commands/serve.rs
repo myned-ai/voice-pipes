@@ -894,20 +894,45 @@ fn record_turn_locally(
 /// Warm up the configured TTS provider once at worker boot (before `/readyz`
 /// flips to 200) so the first caller does not pay a multi-second model/voice
 /// cold-start penalty on the opening greeting.
+///
+/// Retries transient `NetworkError`s with short backoff so sidecar TTS
+/// containers (e.g. `vibevoice`, `pocket-tts`) that are still starting up
+/// don't fail warm-up on a boot race.
 async fn warm_up_tts(tts: &dyn tts::TtsProvider) {
+    const RETRY_DELAYS_SECS: [u64; 4] = [1, 2, 4, 8];
     let t0 = std::time::Instant::now();
-    match tts.warm_up().await {
-        Ok(()) => info!(
-            provider = tts.name(),
-            elapsed_ms = t0.elapsed().as_millis() as u64,
-            "synthesizer warmed up"
-        ),
-        Err(e) => {
-            warn!(
-                provider = tts.name(),
-                error = %e,
-                "synthesizer warm-up failed; the first turn will pay for it"
-            );
+    let mut attempt = 0usize;
+    loop {
+        match tts.warm_up().await {
+            Ok(()) => {
+                info!(
+                    provider = tts.name(),
+                    elapsed_ms = t0.elapsed().as_millis() as u64,
+                    attempts = attempt + 1,
+                    "synthesizer warmed up"
+                );
+                return;
+            }
+            Err(tts::TtsError::NetworkError(ref msg)) if attempt < RETRY_DELAYS_SECS.len() => {
+                let delay_s = RETRY_DELAYS_SECS.get(attempt).copied().unwrap_or(8);
+                info!(
+                    provider = tts.name(),
+                    attempt = attempt + 1,
+                    retry_in_s = delay_s,
+                    error = %msg,
+                    "synthesizer endpoint not ready yet; retrying warm-up"
+                );
+                tokio::time::sleep(std::time::Duration::from_secs(delay_s)).await;
+                attempt += 1;
+            }
+            Err(e) => {
+                warn!(
+                    provider = tts.name(),
+                    error = %e,
+                    "synthesizer warm-up failed; the first turn will pay for it"
+                );
+                return;
+            }
         }
     }
 }

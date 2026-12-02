@@ -243,4 +243,31 @@ describe("PureVoicePipesClientFsm", () => {
     expect(fsm.getActiveUtteranceId()).toBeNull();
     expect(a3).toEqual([{ type: "SEND_PLAYBACK_COMPLETE", utteranceId: 10001 }]);
   });
+
+  it("ignores late AUDIO_CHUNK_ARRIVED / AUDIO_META_ARRIVED for an already-completed utterance", () => {
+    const fsm = new PureVoicePipesClientFsm();
+    fsm.transition({ type: "SESSION_READY", outputRate: 48000 });
+    fsm.transition({ type: "SERVER_STATE_CHANGED", serverState: "processing" });
+    fsm.transition({ type: "AUDIO_CHUNK_ARRIVED", utteranceId: 10001, isFirst: true });
+    fsm.transition({ type: "SERVER_STATE_CHANGED", serverState: "draining" });
+    fsm.transition({ type: "PLAYBACK_END", utteranceId: 10001 });
+    expect(fsm.getCurrentState()).toBe("listening");
+    expect(fsm.isUtteranceCompleted(10001)).toBe(true);
+
+    // Late metadata or chunk for 10001 must NOT resurrect `speaking`
+    const lateChunk = fsm.transition({ type: "AUDIO_CHUNK_ARRIVED", utteranceId: 10001, isFirst: true });
+    expect(fsm.getCurrentState()).toBe("listening");
+    expect(fsm.getActiveUtteranceId()).toBeNull();
+    expect(lateChunk).toEqual([]);
+
+    const lateMeta = fsm.transition({ type: "AUDIO_META_ARRIVED", utteranceId: 10001 });
+    expect(fsm.getCurrentState()).toBe("listening");
+    expect(lateMeta).toEqual([]);
+
+    // Next distinct utterance still transitions normally
+    const nextTurn = fsm.transition({ type: "AUDIO_CHUNK_ARRIVED", utteranceId: 10002, isFirst: true });
+    expect(fsm.getCurrentState()).toBe("speaking");
+    expect(fsm.getActiveUtteranceId()).toBe(10002);
+    expect(nextTurn).toEqual([{ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: 10002 }]);
+  });
 });

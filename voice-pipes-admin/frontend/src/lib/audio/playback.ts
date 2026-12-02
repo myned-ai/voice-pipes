@@ -1,6 +1,9 @@
 // Audio playback service — queues and plays PCM i16 chunks from the server.
 
 import type { AudioMeta, PlaybackGap, PlaybackQuality } from "../transport/types";
+import type { PlaybackBackend } from "./playback-backend";
+import type { PlaybackSource } from "./playback-clock";
+import { createPlaybackSource } from "./playback-source";
 import { debug } from "../debug";
 
 export interface PlaybackSchedulingOptions {
@@ -40,7 +43,7 @@ export interface PlaybackChunk {
   endTime: number;
 }
 
-export class AudioPlaybackService {
+export class AudioPlaybackService implements PlaybackBackend {
   private ctx: AudioContext | null = null;
   private nextStartTime = 0;
   private sampleRate: number;
@@ -612,5 +615,17 @@ export class AudioPlaybackService {
     this.firedPlaybackStart = false;
     this.firstArrivalPerf = -1;
     this.lastArrivalPerf = -1;
+  }
+
+  get totalDurationMs(): number {
+    return this.totalEnqueuedDurationMs;
+  }
+
+  getScheduledAheadMs(): number {
+    return this.getBufferStats().scheduledAheadMs;
+  }
+
+  asPlaybackSource(): PlaybackSource {
+    return createPlaybackSource({ current: this });
   }
 }

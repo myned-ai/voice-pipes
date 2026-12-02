@@ -17,7 +17,6 @@ export type TransportType = "websocket" | "webtransport" | "webrtc";
  *  build/runtime flag if you intend to expose them to end users. */
 export const EXPERIMENTAL_TRANSPORTS: ReadonlySet<TransportType> = new Set([
   "webtransport",
-  "webrtc",
 ]);
 
 export function createTransport(

@@ -14,6 +14,7 @@ fn auto_cfg() -> AutoDegradeConfig {
         min_samples: 5,
         error_rate_threshold: 0.2,
         p99_threshold_ms: 500,
+        idle_recovery_ticks: 3,
     }
 }
 
@@ -155,4 +156,25 @@ fn auto_degrade_default_set_health_is_noop() {
     // Should not panic; the stub silently drops set_health.
     degrader.run_once();
     assert_eq!(reg.aggregate_health(), HealthState::Healthy);
+}
+
+#[test]
+fn auto_degrade_recovers_from_stale_p99_after_idle_window() {
+    let reg = ComponentRegistry::new();
+    let c = comp("tts:idle-recover", ComponentKind::Tts);
+    c.0.record_ok(Duration::from_millis(800));
+    reg.register(std::sync::Arc::<CoreBacked>::clone(&c));
+
+    let degrader = AutoDegrader::new(reg.clone(), auto_cfg());
+    degrader.run_once();
+    assert_eq!(c.0.health().state, HealthState::Degraded);
+
+    // Idle ticks 1..3 (idle_recovery_ticks = 3): stays degraded for 1 & 2,
+    // recovers on tick 3.
+    degrader.run_once();
+    assert_eq!(c.0.health().state, HealthState::Degraded);
+    degrader.run_once();
+    assert_eq!(c.0.health().state, HealthState::Degraded);
+    degrader.run_once();
+    assert_eq!(c.0.health().state, HealthState::Healthy);
 }

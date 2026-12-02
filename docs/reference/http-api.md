@@ -152,3 +152,19 @@ Not for external clients. Authenticated with the internal token when
 `cors_origins` in the orchestrator file: empty or `["*"]` allows any origin;
 otherwise only the listed origins. Methods `GET`, `POST`, `OPTIONS`; headers
 `Content-Type`, `Accept`.
+
+## WebRTC Edge Gateway (WHIP) & Admin Playground Proxy
+
+When `voice-pipes-webrtc-gateway` is running (and `WEBRTC_GATEWAY_URL` is set on
+the Admin Backend):
+
+| Method | Path | Description |
+|---|---|---|
+| `OPTIONS` | `/whip` | RFC 9725 §4.4 pre-flight ICE server discovery (`Link` + `Accept-Post` headers, gateway) |
+| `POST` | `/whip` | RFC 9725 WHIP SDP offer → `201 Created` SDP answer + `Location` + `Link` ICE headers (gateway) |
+| `DELETE` | `/whip/session/{id}` | Terminate an active WHIP session (gateway) |
+| `GET` | `/healthz`, `/readyz` | Liveness and readiness probes (gateway) |
+| `GET` | `/api/v1/playground/capabilities` | Reports `{ webrtc_enabled }` to the Playground UI (Admin Backend) |
+| `OPTIONS` | `/api/v1/playground/whip` | Same-origin WHIP ICE server discovery proxy (Admin Backend) |
+| `POST` | `/api/v1/playground/whip?worker_id=...` | Same-origin authenticated WHIP proxy to the gateway (Admin Backend) |
+| `DELETE` | `/api/v1/playground/whip/{session_id}` | Terminate a proxied WHIP session (Admin Backend) |

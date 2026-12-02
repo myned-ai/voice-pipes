@@ -4,12 +4,12 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useCallback } from "react";
 import { VoicePipesSessionCore, type ClientPlaybackMetrics, type VoicePipesSessionEventMap } from "../VoicePipesSessionCore";
 import type { AudioProcessingOptions } from "../../audio/capture";
-import { mergePlaybackMetrics } from "../../../pages/playground/session/metricsMerge";
+import { mergePlaybackMetrics } from "../metricsMerge";
 import { MIN_MS_PER_WORD, SILENCE_LENIENCY_THRESHOLD_MS } from "../../audio/word-timing-table";
 import {
   transcriptReducer,
   initialTranscriptState,
-} from "../../../pages/playground/transcriptReducer";
+} from "../transcriptReducer";
 import {
   type SessionConfig,
   type QualityTier,
@@ -17,7 +17,7 @@ import {
   type ComponentMetricDescriptor,
   type ErrorComponent,
   type PipelineState,
-} from "../../../lib/transport/types";
+} from "../../transport/types";
 import {
   type SessionState,
   type StateTransition,
@@ -25,8 +25,9 @@ import {
   type WireEvent,
   type HighlightInfo,
   type PlaybackOptions,
-} from "../../../pages/playground/session/types";
-import { type TransportType } from "../../../lib/transport";
+} from "../types";
+import { type TransportType } from "../../transport";
+import { type TransportConnectOptions } from "../../transport/adapter";
 import { createExtensionSession } from "../../extensions/session-facade";
 
 export function useVoicePipesSession() {
@@ -340,15 +341,26 @@ export function useVoicePipesSession() {
       setTurnMetrics((prev) => mergePlaybackMetrics(prev, m));
     };
 
-    const onErrorRaised: VoicePipesSessionEventMap["errorRaised"] = (_code, message, component) => {
+    const onErrorRaised: VoicePipesSessionEventMap["errorRaised"] = (_code, message, component, severity) => {
       dispatchTranscript({
         type: "ERROR_RECEIVED",
         message,
         now: Date.now(),
+        severity,
         // The core forwards the server's component string verbatim; the
         // transcript renders whatever arrives, so keep the passthrough.
         component: component as ErrorComponent | undefined,
       });
+    };
+
+    const onSessionTerminated: VoicePipesSessionEventMap["sessionTerminated"] = (reason) => {
+      if (reason === "session_duration_limit") {
+        dispatchTranscript({
+          type: "SYSTEM_NOTICE",
+          message: "Session time limit reached. Start a new session to continue.",
+          now: Date.now(),
+        });
+      }
     };
 
     // Structured PipelineMessages (tool_call / tool_result activity,
@@ -376,6 +388,7 @@ export function useVoicePipesSession() {
     sdk.on("metricsEmitted", onMetricsEmitted);
     sdk.on("playbackMetrics", onPlaybackMetrics);
     sdk.on("errorRaised", onErrorRaised);
+    sdk.on("sessionTerminated", onSessionTerminated);
     sdk.on("eventsEmitted", handleEventEmitted);
     sdk.on("pipelineMessage", onPipelineMessage);
     sdk.on("qualityTierChanged", onQualityTierChanged);
@@ -392,6 +405,7 @@ export function useVoicePipesSession() {
       sdk.off("metricsEmitted", onMetricsEmitted);
       sdk.off("playbackMetrics", onPlaybackMetrics);
       sdk.off("errorRaised", onErrorRaised);
+      sdk.off("sessionTerminated", onSessionTerminated);
       sdk.off("eventsEmitted", handleEventEmitted);
       sdk.off("pipelineMessage", onPipelineMessage);
       sdk.off("qualityTierChanged", onQualityTierChanged);
@@ -404,7 +418,8 @@ export function useVoicePipesSession() {
     url: string,
     transportType: TransportType,
     config?: SessionConfig,
-    playbackOptions?: PlaybackOptions
+    playbackOptions?: PlaybackOptions,
+    connectOptions?: TransportConnectOptions,
   ) => {
     eventsRef.current = [];
     setEvents([]);
@@ -412,7 +427,7 @@ export function useVoicePipesSession() {
     setTurnMetrics([]);
     dispatchTranscript({ type: "CLEAR_ALL" });
     setHighlightInfo(null);
-    await sdk.connect(url, transportType, config, playbackOptions);
+    await sdk.connect(url, transportType, config, playbackOptions, connectOptions);
   }, [sdk]);
 
   const disconnect = useCallback(() => {

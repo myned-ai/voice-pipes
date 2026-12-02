@@ -495,13 +495,28 @@ export type ErrorComponent = "stt" | "llm" | "tts" | "pipeline" | "transport";
 
 // ── Unified message types for the hook layer ────────────────
 
+/** RTP media-clock playout anchor emitted by the WebRTC edge gateway over the
+ *  DataChannel so browsers can align karaoke, barge-in `heard_ms`, and EOU
+ *  directly against `RTCRtpReceiver.getSynchronizationSources().rtpTimestamp`. */
+export interface RtpSyncEvent {
+  utteranceId: number;
+  phase: "start" | "end";
+  /** 32-bit RTP timestamp of the first (`start`) or final (`end`) Opus frame. */
+  rtpTimestamp: number;
+  /** RTP media clock rate in Hz (48000 for Opus). */
+  clockRate: number;
+  /** Total paced audio duration in ms (present on `phase === "end"`). */
+  durationMs?: number;
+}
+
 export type ServerMessage =
   | { kind: "audio"; samples: Int16Array; seqNum: number; endOfUtterance: boolean; endOfResponse: boolean; meta: AudioMeta }
   | { kind: "text"; text: string; messageId: string }
   | { kind: "control"; control: ServerControl }
   | { kind: "data"; payload: unknown }
   | { kind: "message"; message: PipelineMessage }
-  | { kind: "annotation"; annotation: AudioAnnotation };
+  | { kind: "annotation"; annotation: AudioAnnotation }
+  | { kind: "rtp_sync"; sync: RtpSyncEvent };
 
 export type ClientMessage =
   | { kind: "audio"; samples: Int16Array; seqNum: number }

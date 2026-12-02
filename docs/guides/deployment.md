@@ -253,3 +253,8 @@ your process supervisor with the pipeline and worker files, an orchestrator
 next to it if you want the console, and the admin console from its own
 compose file or natively (`npm run dev` and `uvicorn`). eSpeak NG must be
 installed on the host for Piper and Kokoro.
+
+For browser deployments over lossy WAN links or behind NATs, you can also run
+the opt-in `voice-pipes-webrtc-gateway` binary (`--bind 0.0.0.0:8815`) and set
+`WEBRTC_GATEWAY_URL` on the Admin Backend; see
+[WebRTC edge gateway (WHIP)](webrtc-gateway.md).

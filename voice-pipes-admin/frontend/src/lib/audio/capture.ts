@@ -84,6 +84,9 @@ export class AudioCaptureService {
   get active(): boolean {
     return this._active;
   }
+  get mediaStream(): MediaStream | null {
+    return this.stream;
+  }
   get muted(): boolean {
     return this._muted;
   }

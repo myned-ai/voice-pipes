@@ -662,7 +662,7 @@ services:
         --port 8081
         --host 0.0.0.0
         -ngl $${LLAMA_GPU_LAYERS:-99}
-        -c $${LLAMA_CTX:-4096}
+        -c $${LLAMA_CTX:-8192}
         --flash-attn on
         --mlock
         --jinja

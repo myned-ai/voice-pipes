@@ -41,6 +41,11 @@ ORCH_HEADERS: dict = (
 # never sent to the browser. Empty = workers run open (dev).
 CLIENT_TOKEN = os.getenv("VP_CLIENT_TOKEN", "").strip()
 
+# Optional WebRTC-to-WS Edge Gateway base URL (e.g. "http://webrtc-gateway:8815"
+# or "http://127.0.0.1:8815"). Empty = WebRTC transport disabled in Playground.
+def webrtc_gateway_url() -> str:
+    return os.getenv("WEBRTC_GATEWAY_URL", "").strip().rstrip("/")
+
 
 async def probe_orchestrator() -> str:
     """Check the orchestrator is reachable and our credential is accepted.

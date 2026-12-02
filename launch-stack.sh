@@ -34,6 +34,8 @@ Options:
                   llama.cpp-backed ones (in-process GGUF LLMs like SmolLM2,
                   and NeuTTS-Air). Prebuilt GHCR images already include all
                   providers.
+  --webrtc        Also build and start the opt-in WebRTC-to-WS Edge Gateway
+                  (port 8815) and enable WebRTC in the Admin UI Playground.
   -h, --help, -?  Print this help message and exit.
 
 Examples:
@@ -50,6 +52,7 @@ FORCE_CPU=0
 BUILD_LOCAL=0
 REBUILD=0
 FULL_BUILD=0
+ENABLE_WEBRTC=0
 for arg in "$@"; do
     case "$arg" in
         --take-ports) TAKE_PORTS=1 ;;
@@ -58,6 +61,7 @@ for arg in "$@"; do
         --build) BUILD_LOCAL=1 ;;
         --rebuild) REBUILD=1; BUILD_LOCAL=1 ;;
         --full) FULL_BUILD=1 ;;
+        --webrtc) ENABLE_WEBRTC=1 ;;
         -h|--help|-\?) print_help; exit 0 ;;
         *) echo "Unknown option: $arg (run with --help for usage)"; exit 2 ;;
     esac
@@ -341,6 +345,48 @@ if ! grep -qs '^ADMIN_UI_TOKEN=..*' "$ADMIN_ENV"; then
     printf 'ADMIN_UI_TOKEN=%s\n' "$new_token" >> "$ADMIN_ENV"
     echo "🔐 Generated ADMIN_UI_TOKEN into $ADMIN_ENV (the console asks for it on first load)."
 fi
+# 5.5 Optional WebRTC-to-WS Edge Gateway (--webrtc)
+WEBRTC_PID=""
+cleanup_webrtc() {
+    if [ -n "$WEBRTC_PID" ] && kill -0 "$WEBRTC_PID" 2>/dev/null; then
+        echo "🛑 Stopping WebRTC Edge Gateway (PID $WEBRTC_PID)..."
+        kill "$WEBRTC_PID" 2>/dev/null || true
+    fi
+}
+if [ "$ENABLE_WEBRTC" -eq 1 ]; then
+    echo "🚀 Building & starting WebRTC-to-WS Edge Gateway (port 8815)..."
+    cargo build --release -p voice-pipes-webrtc-gateway
+    HOST_LAN_IP=$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')
+    if [ -z "$HOST_LAN_IP" ] && command -v ipconfig >/dev/null 2>&1; then
+        default_if=$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')
+        HOST_LAN_IP=$(ipconfig getifaddr "${default_if:-en0}" 2>/dev/null || ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || true)
+    fi
+    HOST_LAN_IP=${HOST_LAN_IP:-127.0.0.1}
+    ./target/release/voice-pipes-webrtc-gateway \
+        --bind 0.0.0.0:8815 \
+        --udp-ip 0.0.0.0 \
+        --public-ip "$HOST_LAN_IP" \
+        --upstream-ws ws://127.0.0.1:8800/ws \
+        --allowed-upstreams 127.0.0.1:8800,localhost:8800,host.docker.internal:8800 \
+        --stun-urls stun:stun.l.google.com:19302 &
+    WEBRTC_PID=$!
+    trap cleanup_webrtc EXIT INT TERM
+    gw_ready=0
+    for _ in $(seq 1 20); do
+        if curl -sf http://127.0.0.1:8815/healthz >/dev/null 2>&1; then
+            gw_ready=1
+            break
+        fi
+        sleep 0.5
+    done
+    if [ "$gw_ready" -ne 1 ]; then
+        echo "❌ Error: WebRTC Edge Gateway did not become healthy on http://127.0.0.1:8815/healthz."
+        exit 1
+    fi
+    export WEBRTC_GATEWAY_URL="http://host.docker.internal:8815"
+    echo "✅ WebRTC Edge Gateway running at http://127.0.0.1:8815 (PID $WEBRTC_PID)."
+fi
+
 ADMIN_UI_TOKEN=$(grep '^ADMIN_UI_TOKEN=' "$ADMIN_ENV" | tail -n 1 | cut -d= -f2-)
 export ADMIN_UI_TOKEN
 echo "🚀 Starting Admin UI..."
@@ -452,6 +498,9 @@ echo "👉 Admin UI available at: http://localhost:3000"
 echo "   Sign-in token: ADMIN_UI_TOKEN in $ADMIN_ENV (not printed; it would stay in this terminal's scrollback)"
 echo "👉 Orchestrator API at:   http://localhost:9090"
 echo "👉 Worker WebSocket at:   ws://localhost:8800/ws"
+if [ "$ENABLE_WEBRTC" -eq 1 ]; then
+    echo "👉 WebRTC WHIP Gateway:   http://127.0.0.1:8815/whip (Playground -> Settings -> Transport -> WebRTC)"
+fi
 echo ""
 
 # 7. Follow logs

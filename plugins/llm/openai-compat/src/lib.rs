@@ -179,6 +179,9 @@ impl OpenAiCompatProcessor {
             .unwrap_or_default();
         let stop_cell = Arc::new(ArcSwap::from_pointee(stop_initial));
 
+        let core = Arc::new(ComponentCore::new("text:openai", ComponentKind::Text));
+        core.set_endpoint_metadata(&config.model, &config.base_url);
+
         Ok(Self {
             client,
             config,
@@ -191,7 +194,7 @@ impl OpenAiCompatProcessor {
             system_prompt_cell,
             stop_cell,
             text_chunking,
-            core: Arc::new(ComponentCore::new("text:openai", ComponentKind::Text)),
+            core,
             session_handle: Mutex::new(None),
             client_tools: Mutex::new(Vec::new()),
         })

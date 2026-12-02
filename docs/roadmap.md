@@ -51,12 +51,9 @@ the evaluation notes behind the STT choices.
 
 ## Later
 
-- **WebRTC and WebTransport.** Today's only client transport is WebSocket.
-  The worker's `/wt` route answers `501 Not Implemented`, and the console's
-  WebRTC and WebTransport adapters are gated stubs. Needed for browser
-  deployments outside a LAN with real NAT traversal.
-- **Opus on the wire.** Binary frame type `0x02` and `audio_format: "opus"`
-  are reserved; a session that asks for Opus is downgraded to PCM today.
+- **WebTransport.** Today's client transports are WebSocket and opt-in WebRTC
+  (via `voice-pipes-webrtc-gateway` WHIP). The worker's `/wt` route answers
+  `501 Not Implemented`, and the console's WebTransport adapter is a gated stub.
 - **Nightly regression job** running the curated live suite against provider
   keys and diffing benchmark results against a baseline.
 - **Prometheus scrape endpoint** next to the JSON metrics API.

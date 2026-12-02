@@ -110,6 +110,15 @@ skip = [
     { crate = "windows-sys@0.52.0", reason = "via ring, socket2" },
     { crate = "windows-sys@0.59.0", reason = "via console" },
     { crate = "wit-bindgen@0.51.0", reason = "via wasip3" },
+    { crate = "block-buffer@0.12.1", reason = "via str0m-rust-crypto / dimpl (RustCrypto 0.11 ecosystem)" },
+    { crate = "cpufeatures@0.3.1", reason = "via str0m-rust-crypto / dimpl (RustCrypto 0.11 ecosystem)" },
+    { crate = "crypto-common@0.2.2", reason = "via str0m-rust-crypto / dimpl (RustCrypto 0.11 ecosystem)" },
+    { crate = "digest@0.11.3", reason = "via str0m-rust-crypto / dimpl (RustCrypto 0.11 ecosystem)" },
+    { crate = "nom@8.0.0", reason = "via str0m / x509-parser" },
+    { crate = "rand@0.10.3", reason = "via str0m / dimpl" },
+    { crate = "rand_core@0.10.1", reason = "via str0m / dimpl" },
+    { crate = "sha1@0.11.0", reason = "via str0m-rust-crypto" },
+    { crate = "sha2@0.11.3", reason = "via str0m-rust-crypto / dimpl" },
 ]
 # A registry dependency without a version is never allowed; workspace path
 # dependencies are.
@@ -122,8 +131,8 @@ deny = [
     { crate = "native-tls", reason = "rustls is the only TLS implementation" },
     { crate = "openssl", reason = "rustls is the only TLS implementation" },
     { crate = "openssl-sys", reason = "rustls is the only TLS implementation" },
-    { crate = "aws-lc-rs", reason = "ring is the only rustls crypto provider" },
-    { crate = "aws-lc-sys", reason = "ring is the only rustls crypto provider" },
+    { crate = "aws-lc-rs", reason = "ring is the only rustls crypto provider; dimpl 0.9 rcgen feature requires aws-lc-rs until upstream decouples it", wrappers = ["dimpl", "rcgen"] },
+    { crate = "aws-lc-sys", reason = "ring is the only rustls crypto provider; transitive only via aws-lc-rs for dimpl/rcgen", wrappers = ["aws-lc-rs"] },
 ]
 
 [sources]

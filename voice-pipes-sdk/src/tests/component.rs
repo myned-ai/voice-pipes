@@ -174,6 +174,21 @@ fn telemetry_extras_round_trip_through_core() {
 }
 
 #[test]
+fn set_endpoint_metadata_extracts_model_and_host() {
+    let core = ComponentCore::new("tts:openai", ComponentKind::Tts);
+    core.set_endpoint_metadata("VibeVoice-Realtime-0.5B", "http://vibevoice:8091/v1");
+    let t = core.telemetry();
+    assert_eq!(
+        t.extras.get("model"),
+        Some(&serde_json::json!("VibeVoice-Realtime-0.5B"))
+    );
+    assert_eq!(
+        t.extras.get("endpoint_host"),
+        Some(&serde_json::json!("vibevoice"))
+    );
+}
+
+#[test]
 fn not_configured_constructor() {
     let c = ComponentCore::new_not_configured("tts:absent", ComponentKind::Tts);
     assert_eq!(c.health().state, HealthState::NotConfigured);

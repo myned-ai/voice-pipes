@@ -3,6 +3,7 @@
 
 import type {
   AudioAnnotation,
+  ErrorSeverity,
   NegotiatedConfig,
   PipelineMessage,
   PipelineState,
@@ -119,7 +120,7 @@ export interface VoicePipesSessionEventMap {
   qualityChanged: (quality: "excellent" | "good" | "poor" | "lost") => void;
 
   /** Any system/pipeline or connection exception raised. */
-  errorRaised: (code: number, message: string, component?: string) => void;
+  errorRaised: (code: number, message: string, component?: string, severity?: ErrorSeverity) => void;
 
   /** Socket closed or terminated. */
   sessionTerminated: (reason: string) => void;

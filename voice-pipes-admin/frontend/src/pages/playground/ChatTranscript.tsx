@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Headphones, Wifi } from "lucide-react";
+import { Headphones, Info, Wifi } from "lucide-react";
 import type { TranscriptEntry, HighlightInfo } from "./usePlaygroundSession";
 import type { PipelineState } from "../../lib/transport/types";
 import { useTheme } from "../../contexts/ThemeContext";
@@ -93,6 +93,22 @@ export default function ChatTranscript({
         }
         if (entry.type === "error") {
           return <ErrorBubble key={i} entry={entry} />;
+        }
+        if (entry.type === "system") {
+          return (
+            <div
+              key={i}
+              role="status"
+              className={`flex items-start gap-2 self-center max-w-[90%] px-3.5 py-2 rounded-xl text-sm ${
+                isDark
+                  ? "bg-sky-950/50 border border-sky-800/60 text-sky-200"
+                  : "bg-sky-50 border border-sky-200 text-sky-800"
+              }`}
+            >
+              <Info size={16} className="shrink-0 mt-0.5" />
+              <span>{entry.text}</span>
+            </div>
+          );
         }
         if (entry.type === "message" && entry.pipelineMessage) {
           // Client command cards get lifecycle controls (Complete / Fail /

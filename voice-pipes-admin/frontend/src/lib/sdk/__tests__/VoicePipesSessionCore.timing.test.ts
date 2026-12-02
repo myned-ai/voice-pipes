@@ -39,7 +39,7 @@ vi.mock("../../audio/capture", () => ({
 import { VoicePipesSessionCore, type ClientPlaybackMetrics, type TurnMetricsEnvelope } from "../VoicePipesSessionCore";
 import type { AudioPlaybackService, PlaybackChunk } from "../../audio/playback";
 import type { PipelineState, TurnMetricsSnapshot } from "../../transport/types";
-import type { PlaybackOptions } from "../../../pages/playground/session/types";
+import type { PlaybackOptions } from "../types";
 
 function makeFakeTransport() {
   return {

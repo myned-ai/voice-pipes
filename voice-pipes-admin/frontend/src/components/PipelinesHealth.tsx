@@ -68,9 +68,20 @@ function ComponentPill({ snap }: { snap: ComponentSnapshot }) {
   const providerStr = typeof providerRaw === "string" ? providerRaw : undefined;
   const isGpu = providerStr && providerStr.toLowerCase().includes("cuda");
   const fallback = providerStr && providerStr.toLowerCase().includes("fallback");
-  
+
+  const endpointHostRaw = snap.telemetry.extras?.endpoint_host;
+  const endpointHost = typeof endpointHostRaw === "string" ? endpointHostRaw : undefined;
+  const modelRaw = snap.telemetry.extras?.model;
+  const modelStr = typeof modelRaw === "string" ? modelRaw : undefined;
+  const displayId =
+    endpointHost && endpointHost !== "api.openai.com"
+      ? `${snap.kind}:${endpointHost}`
+      : snap.id;
+
   const tooltip = [
     `${snap.kind.toUpperCase()} · ${snap.id}`,
+    modelStr && `model: ${modelStr}`,
+    endpointHost && `endpoint: ${endpointHost}`,
     `state: ${snap.health.state}`,
     snap.health.reason && `reason: ${snap.health.reason}`,
     `since: ${fmtAge(snap.health.since)} ago`,
@@ -88,7 +99,13 @@ function ComponentPill({ snap }: { snap: ComponentSnapshot }) {
       <StateIcon state={snap.health.state} />
       <span className="font-bold uppercase">{snap.kind}</span>
       <span className="opacity-70">·</span>
-      <span className="truncate max-w-[8rem]">{snap.id}</span>
+      <span className="truncate max-w-[10rem]">{displayId}</span>
+
+      {snap.health.state !== "healthy" && snap.health.reason && (
+        <span className="ml-1 truncate max-w-[12rem] text-[10px] opacity-85">
+          ({snap.health.reason})
+        </span>
+      )}
       
       {providerStr && (
         <span className={`ml-1 rounded px-1 text-[10px] uppercase font-semibold border ${

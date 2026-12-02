@@ -32,6 +32,10 @@ Include all providers when building locally, including llama.cpp-backed ones
 (in-process GGUF LLMs like SmolLM2, and NeuTTS-Air). Prebuilt GHCR images
 already include all providers.
 
+.PARAMETER WebRtc
+Also build and start the opt-in WebRTC-to-WS Edge Gateway (port 8815) and
+enable the WebRTC transport option in the Admin UI Playground.
+
 .PARAMETER Help
 Print this help message and exit.
 
@@ -56,6 +60,7 @@ param(
     [switch]$Build,
     [switch]$Rebuild,
     [switch]$Full,
+    [switch]$WebRtc,
     [switch]$Help
 )
 
@@ -370,6 +375,50 @@ if ($LASTEXITCODE -ne 0) {
     Exit 1
 }
 
+# 5.5 Optional WebRTC-to-WS Edge Gateway (-WebRtc)
+$webrtcProc = $null
+if ($WebRtc) {
+    Write-Host "Building & starting WebRTC-to-WS Edge Gateway (port 8815)..." -ForegroundColor Cyan
+    cargo build --release -p voice-pipes-webrtc-gateway
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Error: Failed to build voice-pipes-webrtc-gateway."
+        Exit 1
+    }
+    $gwExe = Join-Path $PSScriptRoot "target\release\voice-pipes-webrtc-gateway.exe"
+    # Advertise the host's primary LAN IPv4 address (Chrome/Edge ICE does not
+    # pair with 127.0.0.1 when STUN/mDNS is active on Windows), while binding
+    # UDP on 0.0.0.0 so both LAN and loopback interfaces work.
+    $hostLanIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.PrefixOrigin -ne 'WellKnown' -and $_.InterfaceAlias -notlike '*WSL*' -and $_.InterfaceAlias -notlike '*vEthernet*' } |
+        Select-Object -First 1 -ExpandProperty IPAddress)
+    if (-not $hostLanIp) { $hostLanIp = "127.0.0.1" }
+    $gwArgs = @(
+        "--bind", "0.0.0.0:8815",
+        "--udp-ip", "0.0.0.0",
+        "--public-ip", $hostLanIp,
+        "--upstream-ws", "ws://127.0.0.1:8800/ws",
+        "--allowed-upstreams", "127.0.0.1:8800,localhost:8800,host.docker.internal:8800",
+        "--stun-urls", "stun:stun.l.google.com:19302"
+    )
+    $webrtcProc = Start-Process -FilePath $gwExe -ArgumentList $gwArgs -NoNewWindow -PassThru
+    $gwReady = $false
+    for ($g = 0; $g -lt 20; $g++) {
+        Start-Sleep -Milliseconds 500
+        try {
+            Invoke-RestMethod -Uri "http://127.0.0.1:8815/healthz" -TimeoutSec 2 2>$null | Out-Null
+            $gwReady = $true
+            break
+        } catch {}
+    }
+    if (-not $gwReady) {
+        if ($webrtcProc -and -not $webrtcProc.HasExited) { Stop-Process -Id $webrtcProc.Id -Force -ErrorAction SilentlyContinue }
+        Write-Error "Error: WebRTC Edge Gateway did not become healthy on http://127.0.0.1:8815/healthz."
+        Exit 1
+    }
+    $env:WEBRTC_GATEWAY_URL = "http://host.docker.internal:8815"
+    Write-Host "[+] WebRTC Edge Gateway is running at http://127.0.0.1:8815 (PID $($webrtcProc.Id))." -ForegroundColor Green
+}
+
 # 6. Start the Admin UI
 # The admin backend refuses to start without ADMIN_UI_TOKEN. Compose
 # reads voice-pipes-admin/.env (its project dir) for interpolation, so keep
@@ -500,8 +549,18 @@ Write-Host "  Sign-in token: ADMIN_UI_TOKEN in $($adminEnvPath) (not printed; it
 Write-Host "  View token:    Get-Content $adminEnvPath" -ForegroundColor DarkGray
 Write-Host "  Orchestrator API at:    http://localhost:9090" -ForegroundColor Cyan
 Write-Host "  Worker WebSocket at:    ws://localhost:8800/ws" -ForegroundColor Cyan
+if ($WebRtc) {
+    Write-Host "  WebRTC WHIP Gateway at: http://127.0.0.1:8815/whip (Playground -> Settings -> Transport -> WebRTC)" -ForegroundColor Cyan
+}
 Write-Host ""
 
 # 7. Follow logs
 Write-Host "Streaming logs from Custom Worker and Orchestrator (Press Ctrl+C to stop)..." -ForegroundColor Gray
-docker compose -f voice-pipes/deploy/docker/docker-compose.yml logs -f
+try {
+    docker compose -f voice-pipes/deploy/docker/docker-compose.yml logs -f
+} finally {
+    if ($webrtcProc -and -not $webrtcProc.HasExited) {
+        Write-Host "Stopping WebRTC Edge Gateway (PID $($webrtcProc.Id))..." -ForegroundColor Gray
+        Stop-Process -Id $webrtcProc.Id -Force -ErrorAction SilentlyContinue
+    }
+}

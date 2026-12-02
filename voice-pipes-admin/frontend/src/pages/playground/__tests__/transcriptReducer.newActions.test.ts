@@ -86,6 +86,30 @@ describe("ERROR_RECEIVED", () => {
   });
 });
 
+describe("SYSTEM_NOTICE", () => {
+  it("appends a system notice entry and deduplicates consecutive identical notices", () => {
+    const s1 = reduce({
+      type: "SYSTEM_NOTICE",
+      message: "Session time limit reached. Start a new session to continue.",
+      now: T,
+    });
+    expect(s1.entries).toEqual([
+      {
+        role: "system",
+        text: "Session time limit reached. Start a new session to continue.",
+        timestamp: T,
+        type: "system",
+      },
+    ]);
+    const s2 = transcriptReducer(s1, {
+      type: "SYSTEM_NOTICE",
+      message: "Session time limit reached. Start a new session to continue.",
+      now: T + 100,
+    });
+    expect(s2).toBe(s1);
+  });
+});
+
 describe("PIPELINE_MESSAGE", () => {
   it("maps assistant role to agent and stores the original message", () => {
     const pm: PipelineMessage = {

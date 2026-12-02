@@ -29,6 +29,7 @@ export class PureVoicePipesClientFsm {
   private state: PipelineState | "idle" = "idle";
   private activeUtteranceId: number | null = null;
   private playbackSamplerate = 48000;
+  private completedUtteranceIds = new Set<number>();
 
   public transition(event: ClientFsmEvent): ClientFsmAction[] {
     const actions: ClientFsmAction[] = [];
@@ -49,13 +50,17 @@ export class PureVoicePipesClientFsm {
         } else if (event.type === "SERVER_STATE_CHANGED" && event.serverState === "speaking") {
           this.state = "speaking";
         } else if (event.type === "AUDIO_CHUNK_ARRIVED") {
-          this.state = "speaking";
-          this.activeUtteranceId = event.utteranceId;
-          actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          if (!this.completedUtteranceIds.has(event.utteranceId)) {
+            this.state = "speaking";
+            this.activeUtteranceId = event.utteranceId;
+            actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          }
         } else if (event.type === "AUDIO_META_ARRIVED") {
-          this.state = "speaking";
-          this.activeUtteranceId = event.utteranceId;
-          actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          if (!this.completedUtteranceIds.has(event.utteranceId)) {
+            this.state = "speaking";
+            this.activeUtteranceId = event.utteranceId;
+            actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          }
         } else if (event.type === "CLEAR_AUDIO") {
           // Very late clear (turn already wound down). Nothing is playing,
           // but the flush protocol must still run: it marks the utterance
@@ -69,13 +74,17 @@ export class PureVoicePipesClientFsm {
 
       case "processing":
         if (event.type === "AUDIO_META_ARRIVED") {
-          this.state = "speaking";
-          this.activeUtteranceId = event.utteranceId;
-          actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          if (!this.completedUtteranceIds.has(event.utteranceId)) {
+            this.state = "speaking";
+            this.activeUtteranceId = event.utteranceId;
+            actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          }
         } else if (event.type === "AUDIO_CHUNK_ARRIVED") {
-          this.state = "speaking";
-          this.activeUtteranceId = event.utteranceId;
-          actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          if (!this.completedUtteranceIds.has(event.utteranceId)) {
+            this.state = "speaking";
+            this.activeUtteranceId = event.utteranceId;
+            actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
+          }
         } else if (event.type === "SERVER_STATE_CHANGED" && event.serverState === "speaking") {
           this.state = "speaking";
         } else if (event.type === "SERVER_STATE_CHANGED" && event.serverState === "listening") {
@@ -109,6 +118,7 @@ export class PureVoicePipesClientFsm {
             actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
           }
         } else if (event.type === "PLAYBACK_END" && event.utteranceId === this.activeUtteranceId) {
+          this.completedUtteranceIds.add(event.utteranceId);
           actions.push({ type: "SEND_PLAYBACK_COMPLETE", utteranceId: event.utteranceId });
           this.state = "listening";
           this.activeUtteranceId = null;
@@ -142,6 +152,7 @@ export class PureVoicePipesClientFsm {
             actions.push({ type: "ROTATE_BUBBLE_TO_KARAOKE", utteranceId: event.utteranceId });
           }
         } else if (event.type === "PLAYBACK_END" && event.utteranceId === this.activeUtteranceId) {
+          this.completedUtteranceIds.add(event.utteranceId);
           actions.push({ type: "SEND_PLAYBACK_COMPLETE", utteranceId: event.utteranceId });
           this.state = "listening";
           this.activeUtteranceId = null;
@@ -167,6 +178,7 @@ export class PureVoicePipesClientFsm {
     if (event.type === "CONNECTION_LOST") {
       this.state = "idle";
       this.activeUtteranceId = null;
+      this.completedUtteranceIds.clear();
       actions.push({ type: "STOP_PLAYBACK_SYSTEM" });
     }
 
@@ -179,5 +191,9 @@ export class PureVoicePipesClientFsm {
 
   public getActiveUtteranceId(): number | null {
     return this.activeUtteranceId;
+  }
+
+  public isUtteranceCompleted(utteranceId: number): boolean {
+    return this.completedUtteranceIds.has(utteranceId);
   }
 }
