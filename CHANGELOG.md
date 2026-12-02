@@ -8,6 +8,18 @@ migration note.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
+### Added
+
+- **Opt-in WebRTC Edge Gateway (`voice-pipes-webrtc-gateway`):** standalone `str0m` + `libopus` RFC 9725 WHIP proxy (`OPTIONS`/`POST`/`DELETE /whip`, `/healthz`, `/readyz`, SSRF allowlist, Ephemeral Client JWT auth, configurable UDP port range) with `./launch-stack.sh --webrtc` and `.\launch-stack.ps1 -WebRtc` launcher integration.
+- **Unified RTP playout sync & telephony barge-in fallback:** gateway `rtp_sync` DataChannel anchors (`start`/`end` 48 kHz RTP timestamps) paired with browser W3C `RTCRtpReceiver.getSynchronizationSources()` for ±20 ms NetEQ-exact karaoke highlighting, barge-in `heard_ms`, and EOU — plus gateway-synthesized `playback_report`/`playback_complete` for telephony/headless RTP endpoints without a DataChannel.
+- **Admin Playground WebRTC & publish-ready SDK barrels:** same-origin WHIP proxy (`/api/v1/playground/capabilities`, `/api/v1/playground/whip`), `WebRtcAdapter`, `PlaybackBackend`, `WebRtcPlaybackMonitor`, persistent Playground settings in `localStorage`, and `@voice-pipes/client` / `@voice-pipes/react` SDK barrels.
+
+### Fixed
+
+- **Runner, FSM, and STT reliability:** enforced single active turn and utterance-fenced turn metrics in the runner, added Moonshine CPU guards, prevented late `audio_meta` frames from resurrecting completed utterances in `PureVoicePipesClientFsm`, and stopped `audio_meta.is_final` from prematurely ending single-sentence WebRTC turns.
+
 ## [0.4.0] - 2026-12-01
 
 ### Added
