@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import type { ComponentType } from "react";
+import axios from "axios";
 import { BrowserRouter as Router, Routes, Route, Link, NavLink, Navigate, useLocation } from "react-router-dom";
 import { Mic, History, Activity, Menu, Gamepad2, Sun, Moon, BarChart3, FlaskConical, ClipboardList, X } from "lucide-react";
 import type { LucideProps } from "lucide-react";
@@ -19,8 +20,10 @@ import { useTheme } from "./contexts/ThemeContext";
 import { ThemeProvider } from "./contexts/ThemeProvider";
 import { usePlaygroundSession } from "./pages/playground/usePlaygroundSession";
 import { AuthGate } from "./components/AuthGate";
+import { API_BASE } from "./config/api";
 import { DEFAULT_ADMIN_FEATURES, fetchAdminFeatures, type AdminFeatures } from "./lib/features";
 import { BP_LG, useMediaQuery } from "./lib/useMediaQuery";
+import { ADMIN_UI_VERSION, formatVersion, isVersionMismatch } from "./lib/version";
 
 /* Navigation is grouped by intent so the sidebar has a clear visual hierarchy
    instead of one long flat list: "Monitor" = observing live/historical traffic,
@@ -105,8 +108,70 @@ export default function App() {
   );
 }
 
+function SidebarVersionFooter({
+  expanded,
+  orchestratorVersion,
+}: {
+  expanded: boolean;
+  orchestratorVersion: string | null;
+}) {
+  const { isDark } = useTheme();
+  const uiVer = formatVersion(ADMIN_UI_VERSION) ?? ADMIN_UI_VERSION;
+  const orchVer = formatVersion(orchestratorVersion);
+  const mismatch = isVersionMismatch(ADMIN_UI_VERSION, orchestratorVersion);
+  const tooltip = [
+    `Admin UI: ${uiVer}`,
+    orchVer ? `Orchestrator: ${orchVer}` : "Orchestrator: unavailable",
+    mismatch ? "Version mismatch between Admin UI and Orchestrator" : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  if (!expanded) {
+    return (
+      <div
+        title={tooltip}
+        className={`text-center font-mono text-[10px] truncate px-1 select-all ${
+          mismatch
+            ? isDark ? "text-amber-400" : "text-amber-600"
+            : isDark ? "text-slate-600" : "text-gray-400"
+        }`}
+      >
+        {uiVer}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      title={tooltip}
+      className={`px-3 pt-2 border-t flex flex-col gap-0.5 text-[11px] font-mono ${
+        isDark ? "border-slate-800 text-slate-500" : "border-gray-300 text-gray-500"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-sans text-[10px] uppercase tracking-wider opacity-75">UI</span>
+        <span className="tabular-nums">{uiVer}</span>
+      </div>
+      {orchVer && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-sans text-[10px] uppercase tracking-wider opacity-75">Orch</span>
+          <span
+            className={`tabular-nums ${
+              mismatch ? (isDark ? "text-amber-400 font-semibold" : "text-amber-600 font-semibold") : ""
+            }`}
+          >
+            {orchVer}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AppContent() {
   const [features, setFeatures] = useState<AdminFeatures>(DEFAULT_ADMIN_FEATURES);
+  const [orchestratorVersion, setOrchestratorVersion] = useState<string | null>(null);
   const { isDark } = useTheme();
   // Session is instantiated here (above the router) so it survives navigation.
   const playgroundSession = usePlaygroundSession();
@@ -116,6 +181,15 @@ function AppContent() {
     void fetchAdminFeatures().then((f) => {
       if (active) setFeatures(f);
     });
+    void axios
+      .get<{ data?: { version?: string } | null }>(`${API_BASE}/api/v1/health`)
+      .then((res) => {
+        const ver = res.data?.data?.version;
+        if (active && typeof ver === "string" && ver.trim().length > 0) {
+          setOrchestratorVersion(ver.trim());
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -128,16 +202,22 @@ function AppContent() {
 
   return (
     <Router>
-      <AppShell features={features} playgroundSession={playgroundSession} />
+      <AppShell
+        features={features}
+        orchestratorVersion={orchestratorVersion}
+        playgroundSession={playgroundSession}
+      />
     </Router>
   );
 }
 
 function AppShell({
   features,
+  orchestratorVersion,
   playgroundSession,
 }: {
   features: AdminFeatures;
+  orchestratorVersion: string | null;
   playgroundSession: ReturnType<typeof usePlaygroundSession>;
 }) {
   const isLg = useMediaQuery(BP_LG);
@@ -264,6 +344,9 @@ function AppShell({
                 </div>
               ))}
             </nav>
+            <div className="mt-auto">
+              <SidebarVersionFooter expanded={true} orchestratorVersion={orchestratorVersion} />
+            </div>
           </div>
         </div>
       )}
@@ -315,15 +398,18 @@ function AppShell({
         {/* Spacer to push theme toggle to bottom */}
         <div className="flex-1" />
 
-        {/* Theme Toggle */}
-        <button
-          onClick={toggleTheme}
-          className={`touch-target flex items-center gap-3 p-3 rounded-lg text-sm font-medium transition-colors ${isDark ? 'text-slate-400 hover:bg-slate-800/50 hover:text-white' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900'} ${isSidebarOpen ? '' : 'justify-center'}`}
-          title={`Switch to ${isDark ? 'Light' : 'Dark'} Mode`}
-        >
-          {isDark ? <Sun size={20} className="shrink-0 text-amber-400" /> : <Moon size={20} className="shrink-0" />}
-          {isSidebarOpen && <span className="whitespace-nowrap">{isDark ? 'Light Mode' : 'Dark Mode'}</span>}
-        </button>
+        {/* Theme Toggle + Version Footer */}
+        <div className="flex flex-col gap-3">
+          <button
+            onClick={toggleTheme}
+            className={`touch-target flex items-center gap-3 p-3 rounded-lg text-sm font-medium transition-colors ${isDark ? 'text-slate-400 hover:bg-slate-800/50 hover:text-white' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900'} ${isSidebarOpen ? '' : 'justify-center'}`}
+            title={`Switch to ${isDark ? 'Light' : 'Dark'} Mode`}
+          >
+            {isDark ? <Sun size={20} className="shrink-0 text-amber-400" /> : <Moon size={20} className="shrink-0" />}
+            {isSidebarOpen && <span className="whitespace-nowrap">{isDark ? 'Light Mode' : 'Dark Mode'}</span>}
+          </button>
+          <SidebarVersionFooter expanded={isSidebarOpen} orchestratorVersion={orchestratorVersion} />
+        </div>
       </div>
 
       {/* Main Content Area */}
