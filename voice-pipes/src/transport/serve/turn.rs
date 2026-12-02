@@ -427,19 +427,18 @@ pub(super) async fn collect_metrics(
                 Ok(None) | Err(_) => return TurnMetricsSnapshot::default(),
             }
         }
-    } else {
-        while let Ok(snap) = metrics_rx.try_recv() {
-            if matches(&snap) {
-                return snap;
-            }
-            tracing::debug!(
-                expected_utterance_id,
-                stale_utterance_id = snap.utterance_id,
-                "discarding stale turn metrics snapshot from superseded utterance"
-            );
-        }
-        TurnMetricsSnapshot::default()
     }
+    while let Ok(snap) = metrics_rx.try_recv() {
+        if matches(&snap) {
+            return snap;
+        }
+        tracing::debug!(
+            expected_utterance_id,
+            stale_utterance_id = snap.utterance_id,
+            "discarding stale turn metrics snapshot from superseded utterance"
+        );
+    }
+    TurnMetricsSnapshot::default()
 }
 
 /// Emit the `UtteranceDone` audit event, the `TurnMetrics` control frame
