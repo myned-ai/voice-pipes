@@ -1,5 +1,9 @@
 # WebRTC Edge Gateway (WHIP)
 
+**Status:** active
+**Last verified:** 2026-12-02
+**Owner:** Runtime / Transport
+
 The **Voice Pipes WebRTC Edge Gateway** (`voice-pipes-webrtc-gateway`) is an opt-in, standalone edge proxy that bridges browser/mobile **WebRTC** clients (RFC 9725 WHIP + Opus RTP + `RTCDataChannel`) to internal `voice-pipes` worker `/ws` endpoints.
 
 Keeping WebRTC at the edge preserves `voice-pipes`'s zero-lock, sub-500ms core loop (`ws://` / `wss://` over localhost or VPC) while giving WAN/browser clients:
