@@ -47,5 +47,14 @@ use voice_pipes::api::types::OrchestratorState;
 /// ).await
 /// ```
 pub fn router(benchmarks_dir: &Path) -> Router<Arc<OrchestratorState>> {
-    http::routes(store::BenchmarkStore::new(benchmarks_dir))
+    router_with_scorer(benchmarks_dir, None)
+}
+
+/// Build the benchmark HTTP routes with an optional [`scoring::TtsScorer`]
+/// used to compute round-trip WER/CER on `TtsOnlyCorpus` benchmark runs.
+pub fn router_with_scorer(
+    benchmarks_dir: &Path,
+    tts_scorer: Option<Arc<dyn scoring::TtsScorer>>,
+) -> Router<Arc<OrchestratorState>> {
+    http::routes(store::BenchmarkStore::new(benchmarks_dir), tts_scorer)
 }

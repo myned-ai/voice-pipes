@@ -19,13 +19,26 @@ use voice_pipes::api::types::{ApiResponse, OrchestratorState};
 // (see `router()`), and later lifted into a separate `voice-pipes-bench` crate
 // without touching core routing.
 
+/// Optional round-trip TTS scorer attached as a request extension so
+/// `run_experiment` can pass it into [`crate::runner::RunnerConfig`].
+pub(crate) struct BenchTtsScorer(Option<Arc<dyn crate::scoring::TtsScorer>>);
+
+impl Clone for BenchTtsScorer {
+    fn clone(&self) -> Self {
+        Self(self.0.as_ref().map(Arc::clone))
+    }
+}
+
 /// All benchmark routes as one mergeable router (state applied by the caller).
 ///
 /// The [`BenchmarkStore`] is attached as a request extension so the handlers
 /// depend on it directly rather than on a field of [`OrchestratorState`] —
 /// keeping the store out of core state and letting this whole surface move to
 /// a separate crate later.
-pub(crate) fn routes(store: BenchmarkStore) -> Router<Arc<OrchestratorState>> {
+pub(crate) fn routes(
+    store: BenchmarkStore,
+    tts_scorer: Option<Arc<dyn crate::scoring::TtsScorer>>,
+) -> Router<Arc<OrchestratorState>> {
     Router::new()
         .route(
             "/api/v1/benchmark/experiments",
@@ -55,6 +68,7 @@ pub(crate) fn routes(store: BenchmarkStore) -> Router<Arc<OrchestratorState>> {
         )
         .route("/api/v1/benchmark/configs", get(list_configs))
         .layer(Extension(store))
+        .layer(Extension(BenchTtsScorer(tts_scorer)))
 }
 
 // ── Types ───────────────────────────────────────────────────
@@ -455,6 +469,7 @@ pub async fn update_suite(
 /// with the experiment ID.  Poll `GET .../results` to check completion.
 pub async fn run_experiment(
     Extension(store): Extension<BenchmarkStore>,
+    Extension(tts_scorer): Extension<BenchTtsScorer>,
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Query(q): Query<RunExperimentQuery>,
@@ -524,6 +539,7 @@ pub async fn run_experiment(
         variant_filter,
         scenario_filter,
         target_worker_id: q.worker_id.filter(|s| !s.is_empty()),
+        tts_scorer: tts_scorer.0.as_ref().map(Arc::clone),
         ..Default::default()
     };
 
