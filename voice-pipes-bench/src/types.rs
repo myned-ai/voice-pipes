@@ -853,6 +853,21 @@ pub struct TtsEntryResult {
     /// the median consensus across judges.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub judge_scores: std::collections::BTreeMap<String, JudgeScore>,
+    /// Optional human reviewer verdict (`"pass"` or `"fail"`) recorded after
+    /// listening to the synthesised WAV in the Admin UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_verdict: Option<HumanVerdict>,
+    /// Optional short human reviewer note explaining the verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_note: Option<String>,
+}
+
+/// Human-in-the-loop quality verdict for a synthesised TTS utterance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanVerdict {
+    Pass,
+    Fail,
 }
 
 /// Single ASR judge's round-trip score for a TTS utterance.

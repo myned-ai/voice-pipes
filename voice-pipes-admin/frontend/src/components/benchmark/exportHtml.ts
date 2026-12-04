@@ -148,8 +148,14 @@ function renderEntryRows(
             : e.transcript
               ? `<div class="judge"><em>${escapeHtml(e.transcript)}</em></div>`
               : '';
+          const verdictBadge =
+            e.human_verdict === 'pass'
+              ? ' · <strong class="good">Human: OK</strong>'
+              : e.human_verdict === 'fail'
+                ? ' · <strong class="bad">Human: Fail</strong>'
+                : '';
           return `<td>
-            <div class="metrics">TTFB <strong>${fmtMs(e.ttfb_ms)}</strong> · RTF <strong>${fmtRtf(e.rtf)}</strong> · WER <strong class="${(e.wer ?? 0) > 0.25 ? 'bad' : 'good'}">${fmtPct(e.wer)}</strong></div>
+            <div class="metrics">TTFB <strong>${fmtMs(e.ttfb_ms)}</strong> · RTF <strong>${fmtRtf(e.rtf)}</strong> · WER <strong class="${(e.wer ?? 0) > 0.25 ? 'bad' : 'good'}">${fmtPct(e.wer)}</strong>${verdictBadge}</div>
             ${audioHtml}
             ${judgeLines}
           </td>`;

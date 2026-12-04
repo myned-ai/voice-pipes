@@ -618,6 +618,8 @@ async fn rescore_experiment_merges_multiple_judges_and_updates_rollups() {
                     wer: None,
                     cer: None,
                     judge_scores: std::collections::BTreeMap::new(),
+                    human_verdict: None,
+                    human_note: None,
                 }]),
                 turns: None,
                 barge_in: None,

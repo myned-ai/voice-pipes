@@ -56,6 +56,13 @@ class RescoreBody(BaseModel):
     judges: list[str] | None = Field(default=None, max_length=32)
 
 
+class ReviewEntryBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    verdict: str | None = Field(default=None, max_length=16)
+    note: str | None = Field(default=None, max_length=500)
+
+
 def _forward(body: BaseModel) -> dict:
     """The body as the browser sent it. A field it left out stays out, so
     the orchestrator applies its own default rather than this model's."""
@@ -259,6 +266,35 @@ async def get_variant_config(experiment_id: str, variant_id: str):
             response.raise_for_status()
             from fastapi.responses import PlainTextResponse
             return PlainTextResponse(content=response.text, media_type="text/plain")
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(status_code=e.response.status_code, detail=e.response.text) from e
+        except Exception as e:  # noqa: BLE001 - any upstream failure becomes the error envelope
+            return {"data": None, "error": upstream_error(e)}
+
+
+@_benchmarks_router.patch(
+    "/api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/review"
+)
+async def review_tts_entry(
+    experiment_id: str,
+    variant_id: str,
+    scenario_id: str,
+    entry_id: str,
+    body: ReviewEntryBody,
+):
+    """Proxy to orchestrator: record or clear a human reviewer verdict on a TTS entry."""
+    url = ORCHESTRATOR_URL + upstream_path(
+        "/api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/review",
+        experiment_id=experiment_id,
+        variant_id=variant_id,
+        scenario_id=scenario_id,
+        entry_id=entry_id,
+    )
+    async with orch_client() as client:
+        try:
+            response = await client.patch(url, json=body.model_dump(mode="json"), timeout=10.0)
+            response.raise_for_status()
+            return response.json()
         except httpx.HTTPStatusError as e:
             raise HTTPException(status_code=e.response.status_code, detail=e.response.text) from e
         except Exception as e:  # noqa: BLE001 - any upstream failure becomes the error envelope

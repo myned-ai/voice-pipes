@@ -348,6 +348,9 @@ export interface TtsEntryResult {
   cer?: number | null;
   /** Per-judge round-trip scores keyed by scorer name. */
   judge_scores?: Record<string, JudgeScore>;
+  /** Human-in-the-loop quality verdict recorded after listening. */
+  human_verdict?: 'pass' | 'fail' | null;
+  human_note?: string | null;
 }
 
 export interface VariantSummary {

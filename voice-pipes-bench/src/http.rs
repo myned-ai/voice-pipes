@@ -5,7 +5,7 @@ use axum::Router;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use futures_util::FutureExt;
 use serde::Deserialize;
 
@@ -67,6 +67,10 @@ pub(crate) fn routes(
         .route(
             "/api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/audio",
             get(get_tts_entry_audio),
+        )
+        .route(
+            "/api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/review",
+            patch(review_tts_entry),
         )
         .route("/api/v1/benchmark/suites", get(list_suites).post(create_suite))
         .route(
@@ -970,4 +974,93 @@ pub async fn experiment_events_sse(
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ReviewEntryRequest {
+    /// `"pass"`, `"fail"`, or `null` to clear an existing human verdict.
+    #[serde(default)]
+    verdict: Option<crate::types::HumanVerdict>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `PATCH /api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/review`
+/// — record or clear a human reviewer's pass/fail verdict on a TTS entry.
+pub async fn review_tts_entry(
+    Extension(store): Extension<BenchmarkStore>,
+    axum::extract::Path((experiment_id, variant_id, scenario_id, entry_id)): axum::extract::Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+    Json(req): Json<ReviewEntryRequest>,
+) -> Response {
+    let mut results = match store.load_results(&experiment_id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(ApiResponse::<()>::not_found(format!(
+                    "results for experiment {experiment_id} not found"
+                ))),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<()>::internal_error(format!(
+                    "failed to load results: {e}"
+                ))),
+            )
+                .into_response();
+        }
+    };
+
+    let mut updated_entry: Option<crate::types::TtsEntryResult> = None;
+    for vr in &mut results.variant_results {
+        if vr.variant_id != variant_id {
+            continue;
+        }
+        for sc in &mut vr.scenarios {
+            if sc.scenario_id != scenario_id {
+                continue;
+            }
+            if let Some(entries) = sc.tts_entries.as_mut()
+                && let Some(entry) = entries.iter_mut().find(|e| e.entry_id == entry_id)
+            {
+                entry.human_verdict = req.verdict;
+                entry.human_note = req
+                    .note
+                    .as_deref()
+                    .map(|n| n.trim().chars().take(500).collect::<String>())
+                    .filter(|n| !n.is_empty());
+                updated_entry = Some(entry.clone());
+            }
+        }
+    }
+
+    let Some(entry) = updated_entry else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiResponse::<()>::not_found(format!(
+                "entry {entry_id} not found in {experiment_id}/{variant_id}/{scenario_id}"
+            ))),
+        )
+            .into_response();
+    };
+
+    if let Err(e) = store.save_results(&results).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<()>::internal_error(format!(
+                "failed to save review: {e}"
+            ))),
+        )
+            .into_response();
+    }
+
+    Json(ApiResponse::ok(entry)).into_response()
 }

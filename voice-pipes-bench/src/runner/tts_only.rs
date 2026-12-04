@@ -422,6 +422,8 @@ fn build_tts_entry_results(
                 wer: outcome.score.as_ref().map(|s| s.wer),
                 cer: outcome.score.as_ref().map(|s| s.cer),
                 judge_scores: outcome.judge_scores.clone(),
+                human_verdict: None,
+                human_note: None,
             }
         })
         .collect()

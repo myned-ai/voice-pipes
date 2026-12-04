@@ -8,7 +8,8 @@
  */
 
 import { useMemo, useState } from 'react';
-import { AlertTriangle, Play, Snowflake, Flame } from 'lucide-react';
+import axios from 'axios';
+import { AlertTriangle, Play, Snowflake, Flame, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { API_BASE } from '../../config/api';
 import type { TtsEntryResult } from './types';
 import { diffWords } from './wordDiff';
@@ -59,6 +60,28 @@ export default function TtsEntriesTable({
 }: Props) {
   const [activeAudio, setActiveAudio] = useState<string | null>(null);
   const [selectedJudge, setSelectedJudge] = useState<string>('__consensus__');
+  const [verdictOverrides, setVerdictOverrides] = useState<Record<string, 'pass' | 'fail' | null>>({});
+
+  const setReview = async (entryId: string, nextVerdict: 'pass' | 'fail' | null) => {
+    setVerdictOverrides((prev) => ({ ...prev, [entryId]: nextVerdict }));
+    try {
+      await axios.patch(
+        `${API_BASE}/api/v1/benchmark/experiments/${encodeURIComponent(
+          experimentId,
+        )}/variants/${encodeURIComponent(variantId)}/scenarios/${encodeURIComponent(
+          scenarioId,
+        )}/entries/${encodeURIComponent(entryId)}/review`,
+        { verdict: nextVerdict },
+      );
+    } catch {
+      // Revert optimistic update on failure.
+      setVerdictOverrides((prev) => {
+        const copy = { ...prev };
+        delete copy[entryId];
+        return copy;
+      });
+    }
+  };
 
   const judgeNames = useMemo(() => {
     const set = new Set<string>();
@@ -135,6 +158,7 @@ export default function TtsEntriesTable({
             {hasSpeech && <Th align="right">Speech</Th>}
             {hasWer && <Th align="right">WER</Th>}
             <Th>Status</Th>
+            <Th align="center">Review</Th>
             <Th align="center">Audio</Th>
           </tr>
         </thead>
@@ -290,6 +314,50 @@ export default function TtsEntriesTable({
                   ) : (
                     <span className={isDark ? 'text-emerald-400' : 'text-emerald-600'}>ok</span>
                   )}
+                </Td>
+                <Td align="center">
+                  {(() => {
+                    const verdict =
+                      Object.prototype.hasOwnProperty.call(verdictOverrides, e.entry_id)
+                        ? verdictOverrides[e.entry_id]
+                        : (e.human_verdict ?? null);
+                    return (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Mark ${e.entry_id} as pass`}
+                          aria-pressed={verdict === 'pass'}
+                          title={verdict === 'pass' ? 'Clear pass verdict' : 'Mark audio as OK'}
+                          onClick={() => setReview(e.entry_id, verdict === 'pass' ? null : 'pass')}
+                          className={`p-1 rounded transition-colors ${
+                            verdict === 'pass'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : isDark
+                                ? 'text-slate-500 hover:text-emerald-400 hover:bg-slate-800'
+                                : 'text-gray-400 hover:text-emerald-600 hover:bg-gray-100'
+                          }`}
+                        >
+                          <ThumbsUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Mark ${e.entry_id} as fail`}
+                          aria-pressed={verdict === 'fail'}
+                          title={verdict === 'fail' ? 'Clear fail verdict' : 'Mark audio as bad'}
+                          onClick={() => setReview(e.entry_id, verdict === 'fail' ? null : 'fail')}
+                          className={`p-1 rounded transition-colors ${
+                            verdict === 'fail'
+                              ? 'bg-red-500/20 text-red-400'
+                              : isDark
+                                ? 'text-slate-500 hover:text-red-400 hover:bg-slate-800'
+                                : 'text-gray-400 hover:text-red-600 hover:bg-gray-100'
+                          }`}
+                        >
+                          <ThumbsDown size={12} />
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </Td>
                 <Td align="center">
                   {e.audio_available ? (
