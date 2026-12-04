@@ -195,28 +195,60 @@ export default function TtsEntriesTable({
                           isDark ? 'text-slate-500' : 'text-gray-400'
                         }`}
                       >
-                        transcript{activeJudge !== '__consensus__' ? ` (${activeJudge})` : ''}
+                        transcript{activeJudge !== '__consensus__' ? ` (${activeJudge})` : judgeNames.length > 1 ? ` (${judgeNames.length} judges)` : ''}
                       </summary>
-                      <div
-                        className={`mt-1 leading-relaxed whitespace-normal break-words flex flex-wrap gap-x-1 gap-y-0.5 ${
-                          isDark ? 'text-slate-300' : 'text-gray-700'
-                        }`}
-                      >
-                        {diffTokens?.map((tok, idx) => (
-                          <span
-                            key={idx}
-                            className={
-                              tok.kind === 'del'
-                                ? 'line-through text-red-400/80 break-all'
-                                : tok.kind === 'ins'
-                                  ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
-                                  : 'break-words'
-                            }
-                          >
-                            {tok.text}
-                          </span>
-                        ))}
-                      </div>
+                      {activeJudge === '__consensus__' && e.judge_scores && Object.keys(e.judge_scores).length > 1 ? (
+                        <div className="mt-1.5 space-y-1.5">
+                          {Object.entries(e.judge_scores).map(([jName, jScore]) => (
+                            <div key={jName} className="leading-relaxed">
+                              <span className={`font-mono text-[10px] mr-1.5 ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                                {jName} ({fmtPct(jScore.wer)}):
+                              </span>
+                              <span
+                                className={`inline-flex flex-wrap gap-x-1 gap-y-0.5 ${
+                                  isDark ? 'text-slate-300' : 'text-gray-700'
+                                }`}
+                              >
+                                {diffWords(e.text, jScore.transcript).map((tok, idx) => (
+                                  <span
+                                    key={idx}
+                                    className={
+                                      tok.kind === 'del'
+                                        ? 'line-through text-red-400/80 break-all'
+                                        : tok.kind === 'ins'
+                                          ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
+                                          : 'break-words'
+                                    }
+                                  >
+                                    {tok.text}
+                                  </span>
+                                ))}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div
+                          className={`mt-1 leading-relaxed whitespace-normal break-words flex flex-wrap gap-x-1 gap-y-0.5 ${
+                            isDark ? 'text-slate-300' : 'text-gray-700'
+                          }`}
+                        >
+                          {diffTokens?.map((tok, idx) => (
+                            <span
+                              key={idx}
+                              className={
+                                tok.kind === 'del'
+                                  ? 'line-through text-red-400/80 break-all'
+                                  : tok.kind === 'ins'
+                                    ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
+                                    : 'break-words'
+                              }
+                            >
+                              {tok.text}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </details>
                   )}
                 </Td>

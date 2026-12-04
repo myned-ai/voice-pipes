@@ -258,3 +258,28 @@ fn wer_normalizes_uk_us_spellings_and_european_ligatures() {
     );
     assert_eq!(compute_wer("Straße und cœur", "Strasse und coeur"), 0.0);
 }
+
+#[test]
+fn wer_normalizes_spoken_cardinals_and_digit_spacing() {
+    assert_eq!(
+        compute_wer(
+            "Your order number is 4 8 2 1 9 7.",
+            "Your order number is 482197."
+        ),
+        0.0
+    );
+    assert_eq!(
+        compute_wer(
+            "Your order number is 4 8 2 1 9 7.",
+            "Your order number is four eight two one nine seven."
+        ),
+        0.0
+    );
+    assert_eq!(compute_wer("100 dollars", "one hundred dollars"), 0.0);
+    assert_eq!(compute_wer("100 dollars", "a hundred dollars"), 0.0);
+    assert_eq!(compute_wer("100 dollars", "hundred dollars"), 0.0);
+    assert_eq!(
+        compute_wer("250 euros in 2026", "two hundred and fifty euros in twenty twenty six"),
+        0.0
+    );
+}

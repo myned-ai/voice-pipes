@@ -273,7 +273,178 @@ pub fn normalize_text_for_wer(text: &str) -> String {
             tokens.push(tok);
         }
     }
-    tokens.join(" ")
+    let with_numbers = normalize_spoken_numbers(&tokens);
+    collapse_adjacent_digits(with_numbers).join(" ")
+}
+
+fn spoken_unit(tok: &str) -> Option<u64> {
+    match tok {
+        "zero" | "oh" => Some(0),
+        "one" => Some(1),
+        "two" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        _ => None,
+    }
+}
+
+fn spoken_teen(tok: &str) -> Option<u64> {
+    match tok {
+        "ten" => Some(10),
+        "eleven" => Some(11),
+        "twelve" => Some(12),
+        "thirteen" => Some(13),
+        "fourteen" => Some(14),
+        "fifteen" => Some(15),
+        "sixteen" => Some(16),
+        "seventeen" => Some(17),
+        "eighteen" => Some(18),
+        "nineteen" => Some(19),
+        _ => None,
+    }
+}
+
+fn spoken_ten(tok: &str) -> Option<u64> {
+    match tok {
+        "twenty" => Some(20),
+        "thirty" => Some(30),
+        "forty" => Some(40),
+        "fifty" => Some(50),
+        "sixty" => Some(60),
+        "seventy" => Some(70),
+        "eighty" => Some(80),
+        "ninety" => Some(90),
+        _ => None,
+    }
+}
+
+fn is_number_word(tok: &str) -> bool {
+    spoken_unit(tok).is_some()
+        || spoken_teen(tok).is_some()
+        || spoken_ten(tok).is_some()
+        || matches!(tok, "hundred" | "thousand")
+}
+
+/// Convert spoken English cardinal sequences (`"one hundred"`, `"a hundred"`,
+/// `"hundred"`, `"two hundred and fifty"`, `"four eight two"`, `"twenty twenty six"`)
+/// into ASCII digit strings so equivalent pronunciations score identically.
+fn normalize_spoken_numbers(tokens: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while let Some(&tok) = tokens.get(i) {
+        // Handle `"a hundred"` / `"a thousand"` without touching `"a cat"`.
+        if tok == "a"
+            && let Some(&next) = tokens.get(i + 1)
+            && matches!(next, "hundred" | "thousand")
+        {
+            i += 1;
+            let (val, consumed) = consume_cardinal(&tokens[i..]);
+            out.push(val.to_string());
+            i += consumed;
+            continue;
+        }
+        if is_number_word(tok) {
+            let (val, consumed) = consume_cardinal(&tokens[i..]);
+            out.push(val.to_string());
+            i += consumed;
+            continue;
+        }
+        out.push(tok.to_string());
+        i += 1;
+    }
+    out
+}
+
+/// Consume one coherent spoken cardinal from `slice` (which must start with a
+/// number word) and return `(value, tokens_consumed)`.
+fn consume_cardinal(slice: &[&str]) -> (u64, usize) {
+    let mut total: u64 = 0;
+    let mut current: u64 = 0;
+    let mut has_current = false;
+    let mut last_was_ten = false;
+    let mut last_was_scale = false;
+    let mut consumed = 0;
+
+    while let Some(&tok) = slice.get(consumed) {
+        if tok == "and"
+            && last_was_scale
+            && slice.get(consumed + 1).is_some_and(|n| is_number_word(n))
+        {
+            consumed += 1;
+            continue;
+        }
+        if let Some(u) = spoken_unit(tok) {
+            if has_current && !last_was_ten && !last_was_scale {
+                break;
+            }
+            current = current.saturating_add(u);
+            has_current = true;
+            last_was_ten = false;
+            last_was_scale = false;
+            consumed += 1;
+        } else if let Some(t) = spoken_teen(tok) {
+            if has_current && !last_was_scale {
+                break;
+            }
+            current = current.saturating_add(t);
+            has_current = true;
+            last_was_ten = false;
+            last_was_scale = false;
+            consumed += 1;
+        } else if let Some(t) = spoken_ten(tok) {
+            if has_current && !last_was_scale {
+                break;
+            }
+            current = current.saturating_add(t);
+            has_current = true;
+            last_was_ten = true;
+            last_was_scale = false;
+            consumed += 1;
+        } else if tok == "hundred" {
+            let base = if has_current { current } else { 1 };
+            current = base.saturating_mul(100);
+            has_current = true;
+            last_was_ten = false;
+            last_was_scale = true;
+            consumed += 1;
+        } else if tok == "thousand" {
+            let base = if has_current { current } else { 1 };
+            total = total.saturating_add(base.saturating_mul(1000));
+            current = 0;
+            has_current = false;
+            last_was_ten = false;
+            last_was_scale = true;
+            consumed += 1;
+        } else {
+            break;
+        }
+    }
+
+    (total.saturating_add(current), consumed.max(1))
+}
+
+/// Merge adjacent ASCII digit-only tokens (`["4", "8", "2"]` -> `["482"]`,
+/// `["20", "26"]` -> `["2026"]`) so digit-grouping whitespace never inflates WER.
+fn collapse_adjacent_digits(tokens: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        let is_digits = !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit());
+        if is_digits
+            && let Some(prev) = out.last_mut()
+            && !prev.is_empty()
+            && prev.chars().all(|c| c.is_ascii_digit())
+        {
+            prev.push_str(&tok);
+            continue;
+        }
+        out.push(tok);
+    }
+    out
 }
 
 fn expand_english_token(tok: &str) -> Option<&'static str> {
@@ -313,16 +484,6 @@ fn expand_english_token(tok: &str) -> Option<&'static str> {
         "what's" => Some("what is"),
         "who's" => Some("who is"),
         "where's" => Some("where is"),
-        "zero" => Some("0"),
-        "one" => Some("1"),
-        "two" => Some("2"),
-        "three" => Some("3"),
-        "four" => Some("4"),
-        "five" => Some("5"),
-        "six" => Some("6"),
-        "seven" => Some("7"),
-        "eight" => Some("8"),
-        "nine" => Some("9"),
         _ => None,
     }
 }
