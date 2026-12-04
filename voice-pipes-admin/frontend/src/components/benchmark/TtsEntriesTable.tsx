@@ -165,7 +165,7 @@ export default function TtsEntriesTable({
                 <Td>
                   <div className="max-w-md whitespace-normal break-words">{e.text}</div>
                   {activeTranscript && (
-                    <details className="mt-1 text-[11px]">
+                    <details className="mt-1 text-[11px] max-w-md whitespace-normal break-words">
                       <summary
                         className={`cursor-pointer ${
                           isDark ? 'text-slate-500' : 'text-gray-400'
@@ -174,7 +174,7 @@ export default function TtsEntriesTable({
                         transcript{activeJudge !== '__consensus__' ? ` (${activeJudge})` : ''}
                       </summary>
                       <div
-                        className={`mt-1 leading-relaxed ${
+                        className={`mt-1 leading-relaxed whitespace-normal break-words flex flex-wrap gap-x-1 gap-y-0.5 ${
                           isDark ? 'text-slate-300' : 'text-gray-700'
                         }`}
                       >
@@ -183,10 +183,10 @@ export default function TtsEntriesTable({
                             key={idx}
                             className={
                               tok.kind === 'del'
-                                ? 'line-through text-red-400/80 mr-1'
+                                ? 'line-through text-red-400/80 break-all'
                                 : tok.kind === 'ins'
-                                  ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded mr-1'
-                                  : 'mr-1'
+                                  ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
+                                  : 'break-words'
                             }
                           >
                             {tok.text}
