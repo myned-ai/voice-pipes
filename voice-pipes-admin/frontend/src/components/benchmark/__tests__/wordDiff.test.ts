@@ -20,4 +20,12 @@ describe('diffWords', () => {
       'forgets',
     ]);
   });
+
+  it('treats spoken number words as equal to digits', () => {
+    const tokens = diffWords(
+      'Your order number is 4 8 2 1 9 7.',
+      'Your order number is four eight two one nine seven.',
+    );
+    expect(tokens.every((t) => t.kind === 'same')).toBe(true);
+  });
 });
