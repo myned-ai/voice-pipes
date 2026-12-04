@@ -3,6 +3,10 @@
  * a round-trip ASR transcript.
  */
 
+import englishSpellingRaw from './englishSpelling.json';
+
+const ENGLISH_SPELLING = englishSpellingRaw as Record<string, string>;
+
 export interface WordDiffToken {
   text: string;
   kind: 'same' | 'del' | 'ins';
@@ -41,8 +45,14 @@ const SPOKEN_DIGITS: Record<string, string> = {
 };
 
 function normalizeToken(tok: string): string {
-  const cleaned = tok.toLowerCase().replace(/[^a-z0-9']/g, '');
-  return SPOKEN_DIGITS[cleaned] ?? cleaned;
+  const folded = tok
+    .toLowerCase()
+    .replace(/ß/g, 'ss')
+    .replace(/œ/g, 'oe')
+    .replace(/æ/g, 'ae')
+    .replace(/[^a-z0-9']/g, '');
+  const digitNorm = SPOKEN_DIGITS[folded] ?? folded;
+  return ENGLISH_SPELLING[digitNorm] ?? digitNorm;
 }
 
 export function diffWords(reference: string, hypothesis: string): WordDiffToken[] {

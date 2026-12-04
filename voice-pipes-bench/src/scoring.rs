@@ -202,12 +202,24 @@ impl TtsScorer for SttRoundTripScorer {
     }
 }
 
+/// British -> American English spelling map from `OpenAI` Whisper's
+/// `EnglishSpellingNormalizer` (MIT License; see repo `NOTICE`).
+fn english_spelling_map() -> &'static std::collections::HashMap<String, String> {
+    static MAP: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("english_spelling.json")).unwrap_or_default()
+        });
+    &MAP
+}
+
 /// Deterministic text normalizer for WER/CER scoring (aligned with Whisper's
-/// `EnglishTextNormalizer` conventions without external dependencies):
+/// `EnglishTextNormalizer` conventions without external runtime dependencies):
 ///
 /// - Lowercases Unicode alphanumerics and normalizes curly apostrophes
+/// - Folds common cross-dialect ligatures/variants (`ß` -> `ss`, `œ` -> `oe`, `æ` -> `ae`)
 /// - Strips punctuation and collapses whitespace
 /// - Expands common English contractions (`don't` -> `do not`)
+/// - Normalizes British -> American English spellings via Whisper's `english.json`
 /// - Normalizes spoken single-digit words (`zero`..`nine` -> `0`..`9`)
 /// - Drops hesitation fillers (`uh`, `um`, `umm`, `uhh`)
 pub fn normalize_text_for_wer(text: &str) -> String {
@@ -217,6 +229,18 @@ pub fn normalize_text_for_wer(text: &str) -> String {
         match ch {
             '\u{2018}' | '\u{2019}' | '\'' => {
                 cleaned.push('\'');
+                last_space = false;
+            }
+            'ß' | 'ẞ' => {
+                cleaned.push_str("ss");
+                last_space = false;
+            }
+            'œ' | 'Œ' => {
+                cleaned.push_str("oe");
+                last_space = false;
+            }
+            'æ' | 'Æ' => {
+                cleaned.push_str("ae");
                 last_space = false;
             }
             c if c.is_alphanumeric() => {
@@ -234,6 +258,7 @@ pub fn normalize_text_for_wer(text: &str) -> String {
         }
     }
 
+    let spelling = english_spelling_map();
     let mut tokens: Vec<&str> = Vec::new();
     for raw in cleaned.split_whitespace() {
         let tok = raw.trim_matches('\'');
@@ -242,6 +267,8 @@ pub fn normalize_text_for_wer(text: &str) -> String {
         }
         if let Some(expanded) = expand_english_token(tok) {
             tokens.extend(expanded.split_whitespace());
+        } else if let Some(us_spelling) = spelling.get(tok) {
+            tokens.push(us_spelling.as_str());
         } else {
             tokens.push(tok);
         }

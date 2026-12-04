@@ -246,3 +246,15 @@ fn consensus_from_judges_computes_median_and_ignores_non_finite() {
     assert!((median_f64(&[f64::NAN, 0.4, f64::INFINITY, 0.2]).unwrap() - 0.3).abs() < 1e-9);
     assert_eq!(median_f64(&[f64::NAN]), None);
 }
+
+#[test]
+fn wer_normalizes_uk_us_spellings_and_european_ligatures() {
+    assert_eq!(
+        compute_wer(
+            "recognise the colour of the behaviour",
+            "recognize the color of the behavior"
+        ),
+        0.0
+    );
+    assert_eq!(compute_wer("Straße und cœur", "Strasse und coeur"), 0.0);
+}

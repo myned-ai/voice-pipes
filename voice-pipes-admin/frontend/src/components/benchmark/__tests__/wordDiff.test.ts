@@ -28,4 +28,12 @@ describe('diffWords', () => {
     );
     expect(tokens.every((t) => t.kind === 'same')).toBe(true);
   });
+
+  it('treats UK/US English spelling variants and European ligatures as equal', () => {
+    const tokens = diffWords(
+      'recognise the colour in Straße and cœur',
+      'recognize the color in Strasse and coeur',
+    );
+    expect(tokens.every((t) => t.kind === 'same')).toBe(true);
+  });
 });
