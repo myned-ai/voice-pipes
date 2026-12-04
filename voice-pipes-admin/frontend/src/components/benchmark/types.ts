@@ -311,10 +311,17 @@ export interface SyntheticCallerResult {
 export type TtsLengthBucket = 'short' | 'medium' | 'long';
 export type TtsContentClass = 'plain' | 'numerics' | 'punctuation' | 'mixed';
 
+export interface DiffToken {
+  text: string;
+  kind: 'same' | 'del' | 'ins';
+}
+
 export interface JudgeScore {
   wer: number;
   cer: number;
   transcript: string;
+  /** Backend-computed word diff over normalized WER tokens. */
+  diff?: DiffToken[];
 }
 
 export interface TtsEntryResult {

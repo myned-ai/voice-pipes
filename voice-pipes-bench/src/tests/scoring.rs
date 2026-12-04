@@ -183,6 +183,7 @@ fn scorer_registry_disambiguates_duplicate_names_and_selects_subset() {
                 wer: 0.0,
                 cer: 0.0,
                 transcript: String::new(),
+                diff: Vec::new(),
             })
         }
     }
@@ -217,6 +218,7 @@ fn consensus_from_judges_computes_median_and_ignores_non_finite() {
             wer: 0.1,
             cer: 0.05,
             transcript: "a".into(),
+            diff: Vec::new(),
         },
     );
     scores.insert(
@@ -225,6 +227,7 @@ fn consensus_from_judges_computes_median_and_ignores_non_finite() {
             wer: 0.5,
             cer: 0.25,
             transcript: "b".into(),
+            diff: Vec::new(),
         },
     );
     let (w2, c2) = consensus_from_judges(&scores).unwrap();
@@ -237,6 +240,7 @@ fn consensus_from_judges_computes_median_and_ignores_non_finite() {
             wer: 0.2,
             cer: 0.10,
             transcript: "c".into(),
+            diff: Vec::new(),
         },
     );
     let (w3, c3) = consensus_from_judges(&scores).unwrap();
@@ -282,4 +286,27 @@ fn wer_normalizes_spoken_cardinals_and_digit_spacing() {
         compute_wer("250 euros in 2026", "two hundred and fifty euros in twenty twenty six"),
         0.0
     );
+}
+
+#[test]
+fn word_diff_matches_normalized_wer_equivalences() {
+    let same = compute_word_diff(
+        "recognise 100 orders: 4 8 2 1 9 7",
+        "recognize one hundred orders 482197",
+    );
+    assert!(same.iter().all(|t| t.kind == DiffKind::Same));
+
+    let changed = compute_word_diff("Done well, the user forgets.", "the user really forgets");
+    let dels: Vec<&str> = changed
+        .iter()
+        .filter(|t| t.kind == DiffKind::Del)
+        .map(|t| t.text.as_str())
+        .collect();
+    let ins: Vec<&str> = changed
+        .iter()
+        .filter(|t| t.kind == DiffKind::Ins)
+        .map(|t| t.text.as_str())
+        .collect();
+    assert_eq!(dels, vec!["done", "well"]);
+    assert_eq!(ins, vec!["really"]);
 }

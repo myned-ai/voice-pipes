@@ -870,12 +870,32 @@ pub enum HumanVerdict {
     Fail,
 }
 
+/// Classification of a normalized word-diff token produced by the backend scorer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffKind {
+    Same,
+    Del,
+    Ins,
+}
+
+/// Single token in a normalized reference-vs-hypothesis word diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffToken {
+    pub text: String,
+    pub kind: DiffKind,
+}
+
 /// Single ASR judge's round-trip score for a TTS utterance.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JudgeScore {
     pub wer: f64,
     pub cer: f64,
     pub transcript: String,
+    /// Backend-computed word diff over the exact normalized token streams used
+    /// to compute `wer`, guaranteeing the UI highlights match the WER math 1-to-1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff: Vec<DiffToken>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

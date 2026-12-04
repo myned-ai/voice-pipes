@@ -250,6 +250,7 @@ fn tts_only_aggregator_folds_round_trip_scores() {
             wer,
             cer: wer / 2.0,
             transcript: "stub".into(),
+            diff: Vec::new(),
         }),
         judge_scores: std::collections::BTreeMap::new(),
     };
@@ -556,6 +557,7 @@ async fn rescore_experiment_merges_multiple_judges_and_updates_rollups() {
                 wer: self.wer,
                 cer: self.cer,
                 transcript: self.transcript.to_string(),
+                diff: Vec::new(),
             })
         }
     }

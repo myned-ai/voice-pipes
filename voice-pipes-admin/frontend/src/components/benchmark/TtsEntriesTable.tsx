@@ -11,8 +11,43 @@ import { useMemo, useState } from 'react';
 import axios from 'axios';
 import { AlertTriangle, Play, Snowflake, Flame, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { API_BASE } from '../../config/api';
-import type { TtsEntryResult } from './types';
-import { diffWords } from './wordDiff';
+import type { DiffToken, TtsEntryResult } from './types';
+
+function renderDiffOrText(
+  diff: DiffToken[] | undefined,
+  fallbackText: string,
+  isDark: boolean,
+) {
+  if (!diff || diff.length === 0) {
+    return (
+      <span className={`italic ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+        {fallbackText}
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`inline-flex flex-wrap gap-x-1 gap-y-0.5 ${
+        isDark ? 'text-slate-300' : 'text-gray-700'
+      }`}
+    >
+      {diff.map((tok, idx) => (
+        <span
+          key={idx}
+          className={
+            tok.kind === 'del'
+              ? 'line-through text-red-400/80 break-all'
+              : tok.kind === 'ins'
+                ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
+                : 'break-words'
+          }
+        >
+          {tok.text}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 interface Props {
   experimentId: string;
@@ -171,7 +206,9 @@ export default function TtsEntriesTable({
             const activeWer = judgeScore != null ? judgeScore.wer : e.wer;
             const activeTranscript =
               judgeScore != null ? judgeScore.transcript : e.transcript;
-            const diffTokens = activeTranscript ? diffWords(e.text, activeTranscript) : null;
+            const activeDiff =
+              judgeScore?.diff ??
+              (e.judge_scores ? Object.values(e.judge_scores)[0]?.diff : undefined);
             return (
               <tr
                 key={rowKey}
@@ -204,49 +241,13 @@ export default function TtsEntriesTable({
                               <span className={`font-mono text-[10px] mr-1.5 ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
                                 {jName} ({fmtPct(jScore.wer)}):
                               </span>
-                              <span
-                                className={`inline-flex flex-wrap gap-x-1 gap-y-0.5 ${
-                                  isDark ? 'text-slate-300' : 'text-gray-700'
-                                }`}
-                              >
-                                {diffWords(e.text, jScore.transcript).map((tok, idx) => (
-                                  <span
-                                    key={idx}
-                                    className={
-                                      tok.kind === 'del'
-                                        ? 'line-through text-red-400/80 break-all'
-                                        : tok.kind === 'ins'
-                                          ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
-                                          : 'break-words'
-                                    }
-                                  >
-                                    {tok.text}
-                                  </span>
-                                ))}
-                              </span>
+                              {renderDiffOrText(jScore.diff, jScore.transcript, isDark)}
                             </div>
                           ))}
                         </div>
                       ) : (
-                        <div
-                          className={`mt-1 leading-relaxed whitespace-normal break-words flex flex-wrap gap-x-1 gap-y-0.5 ${
-                            isDark ? 'text-slate-300' : 'text-gray-700'
-                          }`}
-                        >
-                          {diffTokens?.map((tok, idx) => (
-                            <span
-                              key={idx}
-                              className={
-                                tok.kind === 'del'
-                                  ? 'line-through text-red-400/80 break-all'
-                                  : tok.kind === 'ins'
-                                    ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
-                                    : 'break-words'
-                              }
-                            >
-                              {tok.text}
-                            </span>
-                          ))}
+                        <div className="mt-1 leading-relaxed whitespace-normal break-words">
+                          {renderDiffOrText(activeDiff, activeTranscript, isDark)}
                         </div>
                       )}
                     </details>

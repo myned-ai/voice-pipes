@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use voice_pipes::audio::wav_reader::read_wav;
 use voice_pipes::stt::SttProvider;
 
-use crate::types::JudgeScore;
+use crate::types::{DiffKind, DiffToken, JudgeScore};
 
 /// Outcome of scoring a single synthesised utterance.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +29,8 @@ pub struct TtsScore {
     pub cer: f64,
     /// Raw transcript returned by the reference STT.
     pub transcript: String,
+    /// Normalized word-level diff computed with the exact same normalizer as `wer`.
+    pub diff: Vec<DiffToken>,
 }
 
 /// Pluggable scorer that maps `(expected_text, audio_file) -> TtsScore`.
@@ -197,6 +199,7 @@ impl TtsScorer for SttRoundTripScorer {
         Ok(TtsScore {
             wer: compute_wer(expected, &result.text),
             cer: compute_cer(expected, &result.text),
+            diff: compute_word_diff(expected, &result.text),
             transcript: result.text,
         })
     }
@@ -486,6 +489,103 @@ fn expand_english_token(tok: &str) -> Option<&'static str> {
         "where's" => Some("where is"),
         _ => None,
     }
+}
+
+/// Compute a word-level diff over the exact normalized token streams produced
+/// by [`normalize_text_for_wer`], so UI highlights are guaranteed to agree with
+/// [`compute_wer`].
+pub fn compute_word_diff(reference: &str, hypothesis: &str) -> Vec<DiffToken> {
+    let ref_norm = normalize_text_for_wer(reference);
+    let hyp_norm = normalize_text_for_wer(hypothesis);
+    let ref_words: Vec<&str> = ref_norm.split_whitespace().collect();
+    let hyp_words: Vec<&str> = hyp_norm.split_whitespace().collect();
+    let ref_len = ref_words.len();
+    let hyp_len = hyp_words.len();
+
+    let mut dp = vec![vec![0usize; hyp_len + 1]; ref_len + 1];
+    for row_idx in (0..ref_len).rev() {
+        for col_idx in (0..hyp_len).rev() {
+            let val = if ref_words.get(row_idx) == hyp_words.get(col_idx) {
+                dp.get(row_idx + 1)
+                    .and_then(|row| row.get(col_idx + 1))
+                    .copied()
+                    .unwrap_or(0)
+                    + 1
+            } else {
+                let down = dp
+                    .get(row_idx + 1)
+                    .and_then(|row| row.get(col_idx))
+                    .copied()
+                    .unwrap_or(0);
+                let right = dp
+                    .get(row_idx)
+                    .and_then(|row| row.get(col_idx + 1))
+                    .copied()
+                    .unwrap_or(0);
+                down.max(right)
+            };
+            if let Some(cell) = dp.get_mut(row_idx).and_then(|row| row.get_mut(col_idx)) {
+                *cell = val;
+            }
+        }
+    }
+
+    let mut tokens = Vec::with_capacity(ref_len.max(hyp_len));
+    let mut ref_idx = 0;
+    let mut hyp_idx = 0;
+    while ref_idx < ref_len && hyp_idx < hyp_len {
+        if let (Some(&rt), Some(&ht)) = (ref_words.get(ref_idx), hyp_words.get(hyp_idx)) {
+            if rt == ht {
+                tokens.push(DiffToken {
+                    text: ht.to_string(),
+                    kind: DiffKind::Same,
+                });
+                ref_idx += 1;
+                hyp_idx += 1;
+            } else {
+                let down = dp
+                    .get(ref_idx + 1)
+                    .and_then(|row| row.get(hyp_idx))
+                    .copied()
+                    .unwrap_or(0);
+                let right = dp
+                    .get(ref_idx)
+                    .and_then(|row| row.get(hyp_idx + 1))
+                    .copied()
+                    .unwrap_or(0);
+                if down >= right {
+                    tokens.push(DiffToken {
+                        text: rt.to_string(),
+                        kind: DiffKind::Del,
+                    });
+                    ref_idx += 1;
+                } else {
+                    tokens.push(DiffToken {
+                        text: ht.to_string(),
+                        kind: DiffKind::Ins,
+                    });
+                    hyp_idx += 1;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    while let Some(&rt) = ref_words.get(ref_idx) {
+        tokens.push(DiffToken {
+            text: rt.to_string(),
+            kind: DiffKind::Del,
+        });
+        ref_idx += 1;
+    }
+    while let Some(&ht) = hyp_words.get(hyp_idx) {
+        tokens.push(DiffToken {
+            text: ht.to_string(),
+            kind: DiffKind::Ins,
+        });
+        hyp_idx += 1;
+    }
+    tokens
 }
 
 /// Word error rate: Levenshtein distance on normalized word tokens

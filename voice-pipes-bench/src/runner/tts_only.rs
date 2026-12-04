@@ -77,6 +77,7 @@ pub(super) async fn apply_tts_scoring(
                         wer: score.wer,
                         cer: score.cer,
                         transcript: score.transcript.clone(),
+                        diff: score.diff.clone(),
                     },
                 );
                 outcome.score = Some(score);
@@ -118,6 +119,7 @@ pub(super) async fn apply_multi_judge_scoring(
                             wer: score.wer,
                             cer: score.cer,
                             transcript: score.transcript,
+                            diff: score.diff,
                         },
                     );
                 }
@@ -134,6 +136,7 @@ pub(super) async fn apply_multi_judge_scoring(
                 wer,
                 cer,
                 transcript: primary_transcript.unwrap_or_default(),
+                diff: Vec::new(),
             });
         }
     }
@@ -669,6 +672,7 @@ pub async fn rescore_experiment(
                                     wer: score.wer,
                                     cer: score.cer,
                                     transcript: score.transcript,
+                                    diff: score.diff,
                                 },
                             );
                         }
