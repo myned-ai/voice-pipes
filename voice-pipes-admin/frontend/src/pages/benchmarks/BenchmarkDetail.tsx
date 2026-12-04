@@ -1,7 +1,8 @@
 import { useCallback, useState } from 'react';
 import { useParams, Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, Loader2, FlaskConical, Settings, BarChart3, BarChart2, Copy, Check, RefreshCw, Square } from 'lucide-react';
+import { ArrowLeft, Loader2, FlaskConical, Settings, BarChart3, BarChart2, Copy, Check, RefreshCw, Square, Download } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
+import { API_BASE } from '../../config/api';
 import type { VariantResults } from '../../components/benchmark/types';
 import {
   useExperiment,
@@ -13,6 +14,7 @@ import {
   cancelExperimentApi,
 } from './useBenchmarkApi';
 import { buildExperimentMarkdown } from '../../components/benchmark/exportMarkdown';
+import { buildStandaloneHtmlReport, fetchEmbeddedAudio } from '../../components/benchmark/exportHtml';
 import VariantCard from '../../components/benchmark/VariantCard';
 import ConfigComparisonTable from '../../components/benchmark/ConfigComparisonTable';
 import ConfigDrawer from '../../components/benchmark/ConfigDrawer';
@@ -64,6 +66,7 @@ export default function BenchmarkDetail() {
   const [rescoring, setRescoring] = useState(false);
   const [rescoreError, setRescoreError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [exportingHtml, setExportingHtml] = useState<string | null>(null);
 
   const handleRunFinished = useCallback(() => {
     refetchExperiment();
@@ -165,6 +168,30 @@ export default function BenchmarkDetail() {
     }
   };
 
+  const handleExportHtml = async () => {
+    if (!id || !results || exportingHtml) return;
+    setExportingHtml('Preparing…');
+    try {
+      const embedded = hasTtsEntries
+        ? await fetchEmbeddedAudio(API_BASE, id, results, (done, total) => {
+            setExportingHtml(total > 0 ? `Audio ${done}/${total}` : 'Building…');
+          })
+        : {};
+      const html = buildStandaloneHtmlReport(experiment, results, embedded);
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${experiment.name.replace(/[^a-zA-Z0-9_-]+/g, '-').toLowerCase()}-report.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingHtml(null);
+    }
+  };
+
   return (
     <div className="p-3 sm:p-6 lg:p-8 overflow-y-auto h-full">
       {/* Header */}
@@ -218,6 +245,20 @@ export default function BenchmarkDetail() {
             >
               {copiedMd ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
               {copiedMd ? 'Copied Markdown' : 'Copy Markdown'}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportHtml}
+              disabled={exportingHtml != null}
+              title="Download a self-contained offline HTML report with embedded WAV audio players"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                isDark
+                  ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50'
+                  : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-50'
+              }`}
+            >
+              <Download size={12} />
+              {exportingHtml ?? 'Export HTML'}
             </button>
           </div>
         )}
