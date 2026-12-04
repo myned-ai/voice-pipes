@@ -49,6 +49,12 @@ class SuiteBody(BaseModel):
     scenarios: list[dict[str, Any]] = Field(default_factory=list, max_length=1000)
 
 
+class RescoreBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    judges: list[str] | None = Field(default=None, max_length=32)
+
+
 def _forward(body: BaseModel) -> dict:
     """The body as the browser sent it. A field it left out stays out, so
     the orchestrator applies its own default rather than this model's."""
@@ -57,6 +63,18 @@ def _forward(body: BaseModel) -> dict:
 
 
 # ── Benchmark Proxy Routes ───────────────────────────────────
+
+@_benchmarks_router.get("/api/v1/benchmark/scorers")
+async def list_benchmark_scorers():
+    """Proxy to orchestrator: list configured round-trip TTS ASR judges."""
+    async with orch_client() as client:
+        try:
+            response = await client.get(f"{ORCHESTRATOR_URL}/api/v1/benchmark/scorers", timeout=5.0)
+            response.raise_for_status()
+            return response.json()
+        except Exception as e:  # noqa: BLE001 - any upstream failure becomes the error envelope
+            return {"data": None, "error": upstream_error(e)}
+
 
 @_benchmarks_router.get("/api/v1/benchmark/configs")
 async def list_benchmark_configs():
@@ -139,6 +157,25 @@ async def run_experiment(experiment_id: str, request: Request):
                 ORCHESTRATOR_URL + upstream_path("/api/v1/benchmark/experiments/{experiment_id}/run", experiment_id=experiment_id),
                 params=params,
                 timeout=30.0,
+            )
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(status_code=e.response.status_code, detail=e.response.text) from e
+        except Exception as e:  # noqa: BLE001 - any upstream failure becomes the error envelope
+            return {"data": None, "error": upstream_error(e)}
+
+
+@_benchmarks_router.post("/api/v1/benchmark/experiments/{experiment_id}/rescore")
+async def rescore_experiment(experiment_id: str, body: RescoreBody | None = None):
+    """Proxy to orchestrator: offline multi-judge re-scoring of persisted TTS WAVs."""
+    payload = _forward(body) if body is not None else {}
+    async with orch_client() as client:
+        try:
+            response = await client.post(
+                ORCHESTRATOR_URL + upstream_path("/api/v1/benchmark/experiments/{experiment_id}/rescore", experiment_id=experiment_id),
+                json=payload,
+                timeout=300.0,
             )
             response.raise_for_status()
             return response.json()

@@ -68,6 +68,10 @@ pub struct RunnerConfig {
     /// Optional reference scorer applied to every TTS-only rep. When
     /// `None`, `ScenarioScoring` is left unset for TTS-only scenarios.
     pub tts_scorer: Option<Arc<dyn TtsScorer>>,
+    /// Optional multi-judge scorer registry applied to every TTS-only rep.
+    /// When non-empty, supersedes `tts_scorer` and records per-judge scores
+    /// plus median consensus WER/CER.
+    pub tts_scorers: Option<crate::scoring::ScorerRegistry>,
 }
 
 impl std::fmt::Debug for RunnerConfig {
@@ -80,6 +84,7 @@ impl std::fmt::Debug for RunnerConfig {
             .field("scenario_filter", &self.scenario_filter)
             .field("target_worker_id", &self.target_worker_id)
             .field("tts_scorer", &self.tts_scorer.as_ref().map(|_| "<scorer>"))
+            .field("tts_scorers", &self.tts_scorers)
             .finish()
     }
 }
@@ -94,9 +99,12 @@ impl Default for RunnerConfig {
             scenario_filter: None,
             target_worker_id: None,
             tts_scorer: None,
+            tts_scorers: None,
         }
     }
 }
+
+pub use tts_only::rescore_experiment;
 
 /// Response returned to the caller after a run completes or fails.
 #[derive(Debug, Clone, Serialize)]

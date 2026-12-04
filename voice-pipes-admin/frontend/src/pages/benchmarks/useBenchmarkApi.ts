@@ -72,6 +72,39 @@ export function useExperimentResults(id: string | undefined) {
   return { results, loading, error, refetch: fetch };
 }
 
+// ── useBenchmarkScorers ─────────────────────────────────
+
+export function useBenchmarkScorers() {
+  const [scorers, setScorers] = useState<string[]>([]);
+
+  useEffect(() => {
+    axios
+      .get(`${API}/scorers`)
+      .then((res) => {
+        const data = unwrap<{ scorers?: string[] }>(res.data);
+        if (Array.isArray(data?.scorers)) {
+          setScorers(data.scorers);
+        }
+      })
+      .catch(() => {
+        // Older orchestrator without /scorers endpoint — keep empty.
+      });
+  }, []);
+
+  return scorers;
+}
+
+export async function rescoreExperimentApi(
+  id: string,
+  judges?: string[],
+): Promise<ExperimentResults> {
+  const res = await axios.post(
+    `${API}/experiments/${encodeURIComponent(id)}/rescore`,
+    judges && judges.length > 0 ? { judges } : {},
+  );
+  return unwrap<ExperimentResults>(res.data);
+}
+
 // ── useExperiments ──────────────────────────────────────
 
 export function useExperiments() {

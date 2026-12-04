@@ -1,9 +1,16 @@
 import { useState } from 'react';
 import { useParams, Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, Loader2, FlaskConical, Settings, BarChart3, BarChart2 } from 'lucide-react';
+import { ArrowLeft, Loader2, FlaskConical, Settings, BarChart3, BarChart2, Copy, Check, RefreshCw } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { VariantResults } from '../../components/benchmark/types';
-import { useExperiment, useExperimentResults, useSuite } from './useBenchmarkApi';
+import {
+  useExperiment,
+  useExperimentResults,
+  useSuite,
+  useBenchmarkScorers,
+  rescoreExperimentApi,
+} from './useBenchmarkApi';
+import { buildExperimentMarkdown } from '../../components/benchmark/exportMarkdown';
 import VariantCard from '../../components/benchmark/VariantCard';
 import ConfigComparisonTable from '../../components/benchmark/ConfigComparisonTable';
 import ConfigDrawer from '../../components/benchmark/ConfigDrawer';
@@ -44,12 +51,16 @@ export default function BenchmarkDetail() {
   const location = useLocation();
 
   const { experiment, loading: expLoading } = useExperiment(id);
-  const { results, loading: resultsLoading } = useExperimentResults(id);
+  const { results, loading: resultsLoading, refetch: refetchResults } = useExperimentResults(id);
   const { suite } = useSuite(experiment?.test_suite_id);
+  const availableScorers = useBenchmarkScorers();
 
   // Scenario the user explicitly picked; null until they click a tab.
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
   const [drawerVariant, setDrawerVariant] = useState<{ id: string; name: string } | null>(null);
+  const [copiedMd, setCopiedMd] = useState(false);
+  const [rescoring, setRescoring] = useState(false);
+  const [rescoreError, setRescoreError] = useState<string | null>(null);
 
   // Tab from URL hash, default based on status
   const hashTab = location.hash.replace('#', '') as TabId;
@@ -100,6 +111,36 @@ export default function BenchmarkDetail() {
     { id: 'results', label: 'Results', icon: <BarChart3 size={14} /> },
   ];
 
+  const hasTtsEntries = variantResults.some((vr) =>
+    vr.scenarios.some((s) => (s.tts_entries?.length ?? 0) > 0),
+  );
+
+  const handleCopyMarkdown = async () => {
+    if (!results) return;
+    const md = buildExperimentMarkdown(experiment, results);
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopiedMd(true);
+      setTimeout(() => setCopiedMd(false), 2000);
+    } catch {
+      // Clipboard unavailable in insecure context — ignore silently.
+    }
+  };
+
+  const handleRescore = async () => {
+    if (!id || rescoring) return;
+    setRescoring(true);
+    setRescoreError(null);
+    try {
+      await rescoreExperimentApi(id);
+      refetchResults();
+    } catch (err) {
+      setRescoreError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRescoring(false);
+    }
+  };
+
   return (
     <div className="p-3 sm:p-6 lg:p-8 overflow-y-auto h-full">
       {/* Header */}
@@ -107,22 +148,59 @@ export default function BenchmarkDetail() {
         <ArrowLeft size={16} /> Back to Benchmarks
       </Link>
 
-      <div className="flex items-center gap-3 mb-1">
-        <FlaskConical size={24} className="text-indigo-400" />
-        <h1 className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>{experiment.name}</h1>
-        <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${badge.bg} ${badge.text}`}>
-          {badge.label}
-          {experiment.status === 'running' && <Loader2 size={10} className="inline ml-1 animate-spin" />}
-        </span>
-        {results?.injection_speed != null && Math.abs(results.injection_speed - 1.0) > 1e-3 && (
-          <span
-            className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-400"
-            title="Audio was injected faster/slower than 1.0x real-time; latency numbers may not reflect live speech pacing."
-          >
-            Injection: {results.injection_speed.toFixed(1)}x (non-RT)
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
+        <div className="flex items-center gap-3">
+          <FlaskConical size={24} className="text-indigo-400" />
+          <h1 className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>{experiment.name}</h1>
+          <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${badge.bg} ${badge.text}`}>
+            {badge.label}
+            {experiment.status === 'running' && <Loader2 size={10} className="inline ml-1 animate-spin" />}
           </span>
+          {results?.injection_speed != null && Math.abs(results.injection_speed - 1.0) > 1e-3 && (
+            <span
+              className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-400"
+              title="Audio was injected faster/slower than 1.0x real-time; latency numbers may not reflect live speech pacing."
+            >
+              Injection: {results.injection_speed.toFixed(1)}x (non-RT)
+            </span>
+          )}
+        </div>
+        {results && (
+          <div className="flex items-center gap-2">
+            {hasTtsEntries && availableScorers.length > 0 && (
+              <button
+                type="button"
+                onClick={handleRescore}
+                disabled={rescoring}
+                title={`Re-score persisted WAVs with: ${availableScorers.join(', ')}`}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  isDark
+                    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700 disabled:opacity-50'
+                    : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-50'
+                }`}
+              >
+                <RefreshCw size={12} className={rescoring ? 'animate-spin' : undefined} />
+                {rescoring ? 'Re-scoring…' : `Re-score (${availableScorers.length})`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleCopyMarkdown}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                isDark
+                  ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              {copiedMd ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+              {copiedMd ? 'Copied Markdown' : 'Copy Markdown'}
+            </button>
+          </div>
         )}
       </div>
+      {rescoreError && (
+        <p className="text-xs text-red-400 mb-2">Re-score failed: {rescoreError}</p>
+      )}
 
       {experiment.description && (
         <p className={`text-sm mb-2 ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>{experiment.description}</p>

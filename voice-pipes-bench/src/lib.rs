@@ -47,14 +47,28 @@ use voice_pipes::api::types::OrchestratorState;
 /// ).await
 /// ```
 pub fn router(benchmarks_dir: &Path) -> Router<Arc<OrchestratorState>> {
-    router_with_scorer(benchmarks_dir, None)
+    router_with_scorers(benchmarks_dir, scoring::ScorerRegistry::new())
 }
 
-/// Build the benchmark HTTP routes with an optional [`scoring::TtsScorer`]
+/// Build the benchmark HTTP routes with a single optional [`scoring::TtsScorer`]
 /// used to compute round-trip WER/CER on `TtsOnlyCorpus` benchmark runs.
 pub fn router_with_scorer(
     benchmarks_dir: &Path,
     tts_scorer: Option<Arc<dyn scoring::TtsScorer>>,
 ) -> Router<Arc<OrchestratorState>> {
-    http::routes(store::BenchmarkStore::new(benchmarks_dir), tts_scorer)
+    let mut registry = scoring::ScorerRegistry::new();
+    if let Some(scorer) = tts_scorer {
+        let name = scorer.name().to_string();
+        registry.insert(name, scorer);
+    }
+    router_with_scorers(benchmarks_dir, registry)
+}
+
+/// Build the benchmark HTTP routes with a multi-judge [`scoring::ScorerRegistry`]
+/// used for both live `TtsOnlyCorpus` runs and offline `POST .../rescore`.
+pub fn router_with_scorers(
+    benchmarks_dir: &Path,
+    scorers: scoring::ScorerRegistry,
+) -> Router<Arc<OrchestratorState>> {
+    http::routes(store::BenchmarkStore::new(benchmarks_dir), scorers)
 }

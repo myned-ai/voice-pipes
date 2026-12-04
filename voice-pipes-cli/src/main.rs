@@ -128,11 +128,12 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         orchestrator_config: Option<PathBuf>,
 
-        /// Optional pipeline config TOML whose [stt] provider scores
-        /// synthesised TTS benchmark utterances for round-trip WER/CER
-        /// (falls back to VP_BENCH_TTS_SCORER_CONFIG when unset)
+        /// Optional pipeline config TOML(s) whose [stt] provider(s) score
+        /// synthesised TTS benchmark utterances for round-trip WER/CER.
+        /// May be repeated for multi-judge consensus scoring (falls back to
+        /// comma-separated VP_BENCH_TTS_SCORER_CONFIG when unset).
         #[arg(long, value_name = "PATH")]
-        tts_scorer_config: Option<PathBuf>,
+        tts_scorer_config: Vec<PathBuf>,
     },
 
     /// Live mic->STT->TTS->speaker loop (Ctrl+C to stop)
@@ -609,39 +610,46 @@ async fn run(cli: Cli) -> Result<(), anyhow::Error> {
             orchestrator_config,
             tts_scorer_config,
         } => {
-            let scorer_path = tts_scorer_config.or_else(|| {
-                std::env::var_os("VP_BENCH_TTS_SCORER_CONFIG")
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-            });
-            let tts_scorer: Option<std::sync::Arc<dyn voice_pipes_bench::scoring::TtsScorer>> =
-                if let Some(ref scorer_path) = scorer_path {
-                    let scorer_cfg = config::merge(
-                        config::load(Some(scorer_path.as_path()))?,
-                        config::CliOverrides::default(),
-                    );
-                    let stt = std::sync::Arc::from(config::build_stt_provider(&scorer_cfg, None)?);
-                    let scorer = std::sync::Arc::new(
-                        voice_pipes_bench::scoring::SttRoundTripScorer::new(stt),
-                    );
-                    tracing::info!(
-                        stt_provider = scorer.provider_name(),
-                        config = %scorer_path.display(),
-                        "benchmark TTS round-trip WER/CER scorer enabled"
-                    );
-                    Some(scorer)
-                } else {
-                    None
-                };
+            let scorer_paths: Vec<PathBuf> = if tts_scorer_config.is_empty() {
+                std::env::var("VP_BENCH_TTS_SCORER_CONFIG")
+                    .ok()
+                    .map(|raw| {
+                        raw.split([',', ';'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                tts_scorer_config
+            };
+            let mut scorer_registry = voice_pipes_bench::scoring::ScorerRegistry::new();
+            for scorer_path in &scorer_paths {
+                let scorer_cfg = config::merge(
+                    config::load(Some(scorer_path.as_path()))?,
+                    config::CliOverrides::default(),
+                );
+                let stt = std::sync::Arc::from(config::build_stt_provider(&scorer_cfg, None)?);
+                let scorer =
+                    std::sync::Arc::new(voice_pipes_bench::scoring::SttRoundTripScorer::new(stt));
+                let provider_name = scorer.provider_name().to_string();
+                let registered = scorer_registry.insert(provider_name, scorer);
+                tracing::info!(
+                    judge = %registered,
+                    config = %scorer_path.display(),
+                    "benchmark TTS round-trip WER/CER scorer enabled"
+                );
+            }
 
             // Composition root: attach the benchmarking host extension's routes
             // through the orchestrator's neutral `extensions` seam. Dropping the
             // `voice-pipes-bench` dependency (and this closure) yields a
             // benchmark-free build.
             voice_pipes::commands::run_orchestrate(orchestrator_config, move |cfg| {
-                vec![voice_pipes_bench::router_with_scorer(
+                vec![voice_pipes_bench::router_with_scorers(
                     &cfg.benchmarks_dir,
-                    tts_scorer.as_ref().map(std::sync::Arc::clone),
+                    scorer_registry.clone(),
                 )]
             })
             .await

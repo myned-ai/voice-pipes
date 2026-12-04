@@ -169,3 +169,80 @@ async fn round_trip_scorer_propagates_stt_error() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scorer_registry_disambiguates_duplicate_names_and_selects_subset() {
+    struct DummyScorer(&'static str);
+    #[async_trait]
+    impl TtsScorer for DummyScorer {
+        fn name(&self) -> &str {
+            self.0
+        }
+        async fn score(&self, _expected: &str, _audio_path: &Path) -> anyhow::Result<TtsScore> {
+            Ok(TtsScore {
+                wer: 0.0,
+                cer: 0.0,
+                transcript: String::new(),
+            })
+        }
+    }
+
+    let mut reg = ScorerRegistry::new();
+    assert!(reg.is_empty());
+    assert_eq!(reg.insert("parakeet", Arc::new(DummyScorer("parakeet"))), "parakeet");
+    assert_eq!(reg.insert("parakeet", Arc::new(DummyScorer("parakeet"))), "parakeet#2");
+    assert_eq!(reg.insert("moonshine", Arc::new(DummyScorer("moonshine"))), "moonshine");
+
+    assert_eq!(
+        reg.names(),
+        vec![
+            "moonshine".to_string(),
+            "parakeet".to_string(),
+            "parakeet#2".to_string()
+        ]
+    );
+    let subset = reg.select(Some(&["moonshine".into(), "missing".into()]));
+    assert_eq!(subset.len(), 1);
+    assert_eq!(subset[0].0, "moonshine");
+}
+
+#[test]
+fn consensus_from_judges_computes_median_and_ignores_non_finite() {
+    let mut scores = BTreeMap::new();
+    assert!(consensus_from_judges(&scores).is_none());
+
+    scores.insert(
+        "a".into(),
+        JudgeScore {
+            wer: 0.1,
+            cer: 0.05,
+            transcript: "a".into(),
+        },
+    );
+    scores.insert(
+        "b".into(),
+        JudgeScore {
+            wer: 0.5,
+            cer: 0.25,
+            transcript: "b".into(),
+        },
+    );
+    let (w2, c2) = consensus_from_judges(&scores).unwrap();
+    assert!((w2 - 0.3).abs() < 1e-9);
+    assert!((c2 - 0.15).abs() < 1e-9);
+
+    scores.insert(
+        "c".into(),
+        JudgeScore {
+            wer: 0.2,
+            cer: 0.10,
+            transcript: "c".into(),
+        },
+    );
+    let (w3, c3) = consensus_from_judges(&scores).unwrap();
+    assert!((w3 - 0.2).abs() < 1e-9);
+    assert!((c3 - 0.10).abs() < 1e-9);
+
+    assert!((median_f64(&[f64::NAN, 0.4, f64::INFINITY, 0.2]).unwrap() - 0.3).abs() < 1e-9);
+    assert_eq!(median_f64(&[f64::NAN]), None);
+}

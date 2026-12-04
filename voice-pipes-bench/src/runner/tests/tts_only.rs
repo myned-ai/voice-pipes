@@ -60,6 +60,7 @@ fn tts_only_aggregator_splits_cold_and_warm() {
         }),
         error: None,
         score: None,
+        judge_scores: std::collections::BTreeMap::new(),
     };
     let outcomes = vec![
         make("e1", 800, true),
@@ -124,6 +125,7 @@ fn silent_audio_counts_as_a_failed_entry() {
         }),
         error: None,
         score: None,
+        judge_scores: std::collections::BTreeMap::new(),
     };
     // Measured values: silent run (peak 282, ratio 0), good runs (peak
     // > 3000, ratio ≈ 0.4), and an old worker without the fields.
@@ -176,6 +178,7 @@ fn tts_only_aggregator_marks_all_failed_as_error() {
         audio_ref: None,
         error: Some("boom".into()),
         score: None,
+        judge_scores: std::collections::BTreeMap::new(),
     }];
     let result = aggregate_tts_only_outcomes(&scenario, &entries, &outcomes);
     assert_eq!(result.status, ScenarioRunStatus::Error);
@@ -248,6 +251,7 @@ fn tts_only_aggregator_folds_round_trip_scores() {
             cer: wer / 2.0,
             transcript: "stub".into(),
         }),
+        judge_scores: std::collections::BTreeMap::new(),
     };
     let outcomes = vec![mk("e1", 0.2), mk("e2", 0.4)];
     let result = aggregate_tts_only_outcomes(&scenario, &entries, &outcomes);
@@ -527,4 +531,153 @@ fn runner_config_default_has_no_pinned_worker() {
         cfg.target_worker_id.is_none(),
         "default RunnerConfig must not pin a worker"
     );
+}
+
+#[tokio::test]
+async fn rescore_experiment_merges_multiple_judges_and_updates_rollups() {
+    use async_trait::async_trait;
+    use std::path::Path;
+    use voice_pipes::audio::AudioFrame;
+    use voice_pipes::audio::wav_writer::write_wav;
+
+    struct StaticJudge {
+        name: &'static str,
+        wer: f64,
+        cer: f64,
+        transcript: &'static str,
+    }
+    #[async_trait]
+    impl TtsScorer for StaticJudge {
+        fn name(&self) -> &str {
+            self.name
+        }
+        async fn score(&self, _expected: &str, _audio_path: &Path) -> anyhow::Result<TtsScore> {
+            Ok(TtsScore {
+                wer: self.wer,
+                cer: self.cer,
+                transcript: self.transcript.to_string(),
+            })
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let wav_path = tmp.path().join("sample.wav");
+    write_wav(
+        &AudioFrame {
+            samples: vec![0i16; 1600],
+            sample_rate: 16_000,
+            channels: 1,
+        },
+        &wav_path,
+    )
+    .unwrap();
+
+    let store = BenchmarkStore::new(tmp.path());
+    let exp_id = "exp-rescore-test";
+    let initial = ExperimentResults {
+        experiment_id: exp_id.into(),
+        completed_at: chrono::Utc::now(),
+        injection_speed: Some(1.0),
+        variant_results: vec![VariantResults {
+            variant_id: "v1".into(),
+            variant_name: "Variant 1".into(),
+            config_summary: None,
+            error_reason: None,
+            scenarios: vec![ScenarioResult {
+                scenario_id: "s1".into(),
+                scenario_name: "S1".into(),
+                session_ids: vec![],
+                status: ScenarioRunStatus::Passed,
+                metrics: ScenarioMetrics::default(),
+                latency_samples: vec![],
+                scoring: None,
+                error_message: None,
+                repetitions_failed: None,
+                tts_entries: Some(vec![TtsEntryResult {
+                    entry_id: "e1".into(),
+                    text: "hello world".into(),
+                    bucket: TtsLengthBucket::Short,
+                    class: TtsContentClass::Plain,
+                    ttfb_ms: Some(100),
+                    leading_silence_ms: None,
+                    audible_ttfb_ms: None,
+                    synthesis_ms: Some(200),
+                    audio_duration_ms: Some(1000),
+                    sample_rate: Some(16_000),
+                    chars: Some(11),
+                    rtf: Some(0.2),
+                    cold_start: true,
+                    provider: Some("stub".into()),
+                    audio_path: Some(wav_path.to_string_lossy().into_owned()),
+                    audio_available: true,
+                    error: None,
+                    peak_amplitude: Some(3000),
+                    speech_ratio: Some(0.5),
+                    silent: false,
+                    transcript: None,
+                    wer: None,
+                    cer: None,
+                    judge_scores: std::collections::BTreeMap::new(),
+                }]),
+                turns: None,
+                barge_in: None,
+                synthetic_caller: None,
+                gym: None,
+            }],
+            summary: VariantSummary::default(),
+        }],
+    };
+    store.save_results(&initial).await.unwrap();
+
+    // Pass 1: two judges (0.10 and 0.50 -> median 0.30).
+    let mut reg = crate::scoring::ScorerRegistry::new();
+    reg.insert(
+        "judge-a",
+        Arc::new(StaticJudge {
+            name: "judge-a",
+            wer: 0.10,
+            cer: 0.04,
+            transcript: "hello world a",
+        }),
+    );
+    reg.insert(
+        "judge-b",
+        Arc::new(StaticJudge {
+            name: "judge-b",
+            wer: 0.50,
+            cer: 0.20,
+            transcript: "hello world b",
+        }),
+    );
+
+    let updated = rescore_experiment(&store, exp_id, &reg, None)
+        .await
+        .unwrap()
+        .expect("results exist");
+    let vr = &updated.variant_results[0];
+    let entry = &vr.scenarios[0].tts_entries.as_ref().unwrap()[0];
+    assert_eq!(entry.judge_scores.len(), 2);
+    assert!((entry.wer.unwrap() - 0.30).abs() < 1e-9);
+    assert!((entry.cer.unwrap() - 0.12).abs() < 1e-9);
+    assert!((vr.summary.avg_wer.unwrap() - 0.30).abs() < 1e-9);
+
+    // Pass 2: add a 3rd judge (0.20) via filter — merges with existing 2 -> median 0.20.
+    reg.insert(
+        "judge-c",
+        Arc::new(StaticJudge {
+            name: "judge-c",
+            wer: 0.20,
+            cer: 0.08,
+            transcript: "hello world c",
+        }),
+    );
+    let updated2 = rescore_experiment(&store, exp_id, &reg, Some(&["judge-c".into()]))
+        .await
+        .unwrap()
+        .expect("results exist");
+    let vr2 = &updated2.variant_results[0];
+    let entry2 = &vr2.scenarios[0].tts_entries.as_ref().unwrap()[0];
+    assert_eq!(entry2.judge_scores.len(), 3);
+    assert!((entry2.wer.unwrap() - 0.20).abs() < 1e-9);
+    assert!((vr2.summary.avg_wer.unwrap() - 0.20).abs() < 1e-9);
 }

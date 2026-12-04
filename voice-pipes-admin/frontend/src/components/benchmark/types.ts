@@ -311,6 +311,12 @@ export interface SyntheticCallerResult {
 export type TtsLengthBucket = 'short' | 'medium' | 'long';
 export type TtsContentClass = 'plain' | 'numerics' | 'punctuation' | 'mixed';
 
+export interface JudgeScore {
+  wer: number;
+  cer: number;
+  transcript: string;
+}
+
 export interface TtsEntryResult {
   entry_id: string;
   text: string;
@@ -340,6 +346,8 @@ export interface TtsEntryResult {
   transcript?: string | null;
   wer?: number | null;
   cer?: number | null;
+  /** Per-judge round-trip scores keyed by scorer name. */
+  judge_scores?: Record<string, JudgeScore>;
 }
 
 export interface VariantSummary {

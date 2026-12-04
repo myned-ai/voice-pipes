@@ -848,6 +848,19 @@ pub struct TtsEntryResult {
     pub wer: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cer: Option<f64>,
+    /// Per-judge round-trip scores keyed by scorer name (e.g. `"parakeet-tdt"`,
+    /// `"moonshine"`). When multiple judges ran, top-level `wer` / `cer` hold
+    /// the median consensus across judges.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub judge_scores: std::collections::BTreeMap<String, JudgeScore>,
+}
+
+/// Single ASR judge's round-trip score for a TTS utterance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JudgeScore {
+    pub wer: f64,
+    pub cer: f64,
+    pub transcript: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

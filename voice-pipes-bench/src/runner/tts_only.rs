@@ -45,7 +45,9 @@ pub(super) async fn run_tts_only_scenario(
         }
     };
 
-    if let Some(scorer) = config.tts_scorer.as_ref() {
+    if let Some(registry) = config.tts_scorers.as_ref().filter(|r| !r.is_empty()) {
+        apply_multi_judge_scoring(registry, entries, &mut outcomes).await;
+    } else if let Some(scorer) = config.tts_scorer.as_ref() {
         apply_tts_scoring(scorer.as_ref(), entries, &mut outcomes).await;
     }
 
@@ -61,18 +63,78 @@ pub(super) async fn apply_tts_scoring(
     entries: &[TtsCorpusEntry],
     outcomes: &mut [TtsOnlyEntryOutcome],
 ) {
+    let judge_name = scorer.name().to_string();
     for (entry, outcome) in entries.iter().zip(outcomes.iter_mut()) {
         let Some(audio_ref) = outcome.audio_ref.as_ref() else {
             continue;
         };
         let path = std::path::PathBuf::from(&audio_ref.path);
         match scorer.score(&entry.text, &path).await {
-            Ok(score) => outcome.score = Some(score),
+            Ok(score) => {
+                outcome.judge_scores.insert(
+                    judge_name.clone(),
+                    JudgeScore {
+                        wer: score.wer,
+                        cer: score.cer,
+                        transcript: score.transcript.clone(),
+                    },
+                );
+                outcome.score = Some(score);
+            }
             Err(e) => warn!(
                 entry_id = %entry.id,
+                judge = %judge_name,
                 error = %e,
                 "tts scoring failed"
             ),
+        }
+    }
+}
+
+/// Run every registered judge in `registry` against every successful outcome,
+/// populating per-judge scores and setting the top-level `score` to the median
+/// consensus WER/CER across judges.
+pub(super) async fn apply_multi_judge_scoring(
+    registry: &crate::scoring::ScorerRegistry,
+    entries: &[TtsCorpusEntry],
+    outcomes: &mut [TtsOnlyEntryOutcome],
+) {
+    let selected = registry.select(None);
+    for (entry, outcome) in entries.iter().zip(outcomes.iter_mut()) {
+        let Some(audio_ref) = outcome.audio_ref.as_ref() else {
+            continue;
+        };
+        let path = std::path::PathBuf::from(&audio_ref.path);
+        let mut primary_transcript: Option<String> = None;
+        for (judge_name, scorer) in &selected {
+            match scorer.score(&entry.text, &path).await {
+                Ok(score) => {
+                    if primary_transcript.is_none() {
+                        primary_transcript = Some(score.transcript.clone());
+                    }
+                    outcome.judge_scores.insert(
+                        judge_name.clone(),
+                        JudgeScore {
+                            wer: score.wer,
+                            cer: score.cer,
+                            transcript: score.transcript,
+                        },
+                    );
+                }
+                Err(e) => warn!(
+                    entry_id = %entry.id,
+                    judge = %judge_name,
+                    error = %e,
+                    "tts multi-judge scoring failed"
+                ),
+            }
+        }
+        if let Some((wer, cer)) = crate::scoring::consensus_from_judges(&outcome.judge_scores) {
+            outcome.score = Some(TtsScore {
+                wer,
+                cer,
+                transcript: primary_transcript.unwrap_or_default(),
+            });
         }
     }
 }
@@ -159,8 +221,9 @@ pub(super) struct TtsOnlyEntryOutcome {
     /// produced audio without re-streaming bytes over the wire.
     audio_ref: Option<voice_pipes::transport::AudioRef>,
     error: Option<String>,
-    /// Populated by [`apply_tts_scoring`] when a scorer is configured.
+    /// Populated by [`apply_tts_scoring`] / [`apply_multi_judge_scoring`].
     score: Option<TtsScore>,
+    judge_scores: std::collections::BTreeMap<String, JudgeScore>,
 }
 
 /// Wait for the `tts_only_result` (or `tts_only_error`) matching `expected_id`.
@@ -225,6 +288,7 @@ where
                     audio_ref: Some(audio_ref),
                     error: None,
                     score: None,
+                    judge_scores: std::collections::BTreeMap::new(),
                 });
             }
             "tts_only_error" if payload_id == expected_id => {
@@ -240,6 +304,7 @@ where
                     audio_ref: None,
                     error: Some(error),
                     score: None,
+                    judge_scores: std::collections::BTreeMap::new(),
                 });
             }
             _ => {}
@@ -332,6 +397,7 @@ fn build_tts_entry_results(
                 transcript: outcome.score.as_ref().map(|s| s.transcript.clone()),
                 wer: outcome.score.as_ref().map(|s| s.wer),
                 cer: outcome.score.as_ref().map(|s| s.cer),
+                judge_scores: outcome.judge_scores.clone(),
             }
         })
         .collect()
@@ -527,6 +593,96 @@ pub(super) fn aggregate_tts_only_outcomes(
         synthetic_caller: None,
         gym: None,
     }
+}
+
+/// Offline multi-judge re-scoring for an already-completed experiment.
+///
+/// Iterates every persisted TTS WAV in `ExperimentResults`, runs the selected
+/// judges from `registry`, merges their scores into `entry.judge_scores`,
+/// recomputes median consensus `wer`/`cer` plus scenario/variant rollups, and
+/// persists the updated results back to `store`.
+pub async fn rescore_experiment(
+    store: &BenchmarkStore,
+    experiment_id: &str,
+    registry: &crate::scoring::ScorerRegistry,
+    judge_filter: Option<&[String]>,
+) -> anyhow::Result<Option<ExperimentResults>> {
+    let Some(mut results) = store.load_results(experiment_id).await? else {
+        return Ok(None);
+    };
+    let selected = registry.select(judge_filter);
+    if selected.is_empty() {
+        anyhow::bail!("no matching TTS scorers configured");
+    }
+
+    for vr in &mut results.variant_results {
+        let mut variant_wers = Vec::new();
+        for scenario in &mut vr.scenarios {
+            let Some(entries) = scenario.tts_entries.as_mut() else {
+                continue;
+            };
+            let mut scenario_wers = Vec::new();
+            let mut scenario_cers = Vec::new();
+            for entry in entries.iter_mut() {
+                let Some(ref audio_path) = entry.audio_path else {
+                    continue;
+                };
+                let path = std::path::Path::new(audio_path);
+                if !path.is_file() {
+                    continue;
+                }
+                for (judge_name, scorer) in &selected {
+                    match scorer.score(&entry.text, path).await {
+                        Ok(score) => {
+                            if entry.transcript.is_none() {
+                                entry.transcript = Some(score.transcript.clone());
+                            }
+                            entry.judge_scores.insert(
+                                judge_name.clone(),
+                                JudgeScore {
+                                    wer: score.wer,
+                                    cer: score.cer,
+                                    transcript: score.transcript,
+                                },
+                            );
+                        }
+                        Err(e) => warn!(
+                            entry_id = %entry.entry_id,
+                            judge = %judge_name,
+                            error = %e,
+                            "offline rescore failed"
+                        ),
+                    }
+                }
+                if let Some((wer, cer)) =
+                    crate::scoring::consensus_from_judges(&entry.judge_scores)
+                {
+                    entry.wer = Some(wer);
+                    entry.cer = Some(cer);
+                    scenario_wers.push(wer);
+                    scenario_cers.push(cer);
+                    variant_wers.push(wer);
+                }
+            }
+            if !scenario_wers.is_empty() {
+                let avg_wer = avg(&scenario_wers).unwrap_or(0.0);
+                scenario.scoring = Some(ScenarioScoring {
+                    wer: Some(avg_wer),
+                    cer: avg(&scenario_cers),
+                    quality_score: Some((1.0 - avg_wer).clamp(0.0, 1.0)),
+                    quality_reasoning: None,
+                    expectations_met: scenario.repetitions_failed.unwrap_or(0) == 0,
+                    expectation_failures: Vec::new(),
+                });
+            }
+        }
+        if !variant_wers.is_empty() {
+            vr.summary.avg_wer = avg(&variant_wers);
+        }
+    }
+
+    store.save_results(&results).await?;
+    Ok(Some(results))
 }
 
 #[cfg(test)]

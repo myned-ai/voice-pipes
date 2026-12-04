@@ -7,6 +7,7 @@
 //! In practice any [`SttProvider`] can be plugged in (Whisper Tiny is
 //! the documented default once integrated).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,6 +15,8 @@ use async_trait::async_trait;
 
 use voice_pipes::audio::wav_reader::read_wav;
 use voice_pipes::stt::SttProvider;
+
+use crate::types::JudgeScore;
 
 /// Outcome of scoring a single synthesised utterance.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,7 +34,126 @@ pub struct TtsScore {
 /// Pluggable scorer that maps `(expected_text, audio_file) -> TtsScore`.
 #[async_trait]
 pub trait TtsScorer: Send + Sync {
+    /// Human-readable identifier for this judge (e.g. `"parakeet-tdt"`).
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "implementors like SttRoundTripScorer return a borrowed provider name"
+    )]
+    fn name(&self) -> &str {
+        "default"
+    }
+
     async fn score(&self, expected: &str, audio_path: &Path) -> anyhow::Result<TtsScore>;
+}
+
+/// Registry of named [`TtsScorer`] judges for multi-judge consensus scoring
+/// and offline re-scoring of persisted TTS WAVs.
+#[derive(Default)]
+pub struct ScorerRegistry {
+    scorers: BTreeMap<String, Arc<dyn TtsScorer>>,
+}
+
+impl Clone for ScorerRegistry {
+    fn clone(&self) -> Self {
+        Self {
+            scorers: self
+                .scorers
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ScorerRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScorerRegistry")
+            .field("scorers", &self.names())
+            .finish()
+    }
+}
+
+impl ScorerRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a scorer under a unique name. If `name` already exists, a
+    /// numeric suffix (`#2`, `#3`, ...) is appended so multiple configs of the
+    /// same provider type can coexist cleanly.
+    pub fn insert(&mut self, name: impl Into<String>, scorer: Arc<dyn TtsScorer>) -> String {
+        let base = name.into();
+        if !self.scorers.contains_key(&base) {
+            self.scorers.insert(base.clone(), scorer);
+            return base;
+        }
+        let mut idx = 2usize;
+        loop {
+            let candidate = format!("{base}#{idx}");
+            if !self.scorers.contains_key(&candidate) {
+                self.scorers.insert(candidate.clone(), scorer);
+                return candidate;
+            }
+            idx += 1;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.scorers.is_empty()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.scorers.keys().cloned().collect()
+    }
+
+    /// Return the subset of `(name, scorer)` pairs matching `filter` (or all
+    /// registered scorers when `filter` is `None` or empty).
+    pub fn select(&self, filter: Option<&[String]>) -> Vec<(String, Arc<dyn TtsScorer>)> {
+        match filter {
+            Some(wanted) if !wanted.is_empty() => wanted
+                .iter()
+                .filter_map(|name| {
+                    self.scorers
+                        .get(name)
+                        .map(|s| (name.clone(), Arc::clone(s)))
+                })
+                .collect(),
+            _ => self
+                .scorers
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect(),
+        }
+    }
+}
+
+/// Compute the median of a non-empty slice of finite `f64` values.
+/// Returns `None` when the slice has no finite values.
+pub fn median_f64(values: &[f64]) -> Option<f64> {
+    let mut clean: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if clean.is_empty() {
+        return None;
+    }
+    clean.sort_by(f64::total_cmp);
+    let mid = clean.len() / 2;
+    if clean.len() % 2 == 1 {
+        clean.get(mid).copied()
+    } else {
+        match (clean.get(mid.saturating_sub(1)), clean.get(mid)) {
+            (Some(&a), Some(&b)) => Some(f64::midpoint(a, b)),
+            _ => None,
+        }
+    }
+}
+
+/// Compute consensus `(wer, cer)` as the median across all judges in `scores`.
+pub fn consensus_from_judges(scores: &BTreeMap<String, JudgeScore>) -> Option<(f64, f64)> {
+    if scores.is_empty() {
+        return None;
+    }
+    let wers: Vec<f64> = scores.values().map(|s| s.wer).collect();
+    let cers: Vec<f64> = scores.values().map(|s| s.cer).collect();
+    Some((median_f64(&wers)?, median_f64(&cers)?))
 }
 
 /// Feeds the synthesised WAV through an [`SttProvider`] and computes
@@ -61,6 +183,10 @@ impl SttRoundTripScorer {
 
 #[async_trait]
 impl TtsScorer for SttRoundTripScorer {
+    fn name(&self) -> &str {
+        self.stt.name()
+    }
+
     async fn score(&self, expected: &str, audio_path: &Path) -> anyhow::Result<TtsScore> {
         let frame = read_wav(audio_path)?;
         let result = self

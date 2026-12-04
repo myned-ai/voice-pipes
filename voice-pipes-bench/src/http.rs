@@ -19,15 +19,10 @@ use voice_pipes::api::types::{ApiResponse, OrchestratorState};
 // (see `router()`), and later lifted into a separate `voice-pipes-bench` crate
 // without touching core routing.
 
-/// Optional round-trip TTS scorer attached as a request extension so
-/// `run_experiment` can pass it into [`crate::runner::RunnerConfig`].
-pub(crate) struct BenchTtsScorer(Option<Arc<dyn crate::scoring::TtsScorer>>);
-
-impl Clone for BenchTtsScorer {
-    fn clone(&self) -> Self {
-        Self(self.0.as_ref().map(Arc::clone))
-    }
-}
+/// Multi-judge TTS scorer registry attached as a request extension so
+/// `run_experiment`, `list_scorers`, and `rescore_experiment` can access it.
+#[derive(Clone)]
+pub(crate) struct BenchTtsScorers(crate::scoring::ScorerRegistry);
 
 /// All benchmark routes as one mergeable router (state applied by the caller).
 ///
@@ -37,7 +32,7 @@ impl Clone for BenchTtsScorer {
 /// a separate crate later.
 pub(crate) fn routes(
     store: BenchmarkStore,
-    tts_scorer: Option<Arc<dyn crate::scoring::TtsScorer>>,
+    scorers: crate::scoring::ScorerRegistry,
 ) -> Router<Arc<OrchestratorState>> {
     Router::new()
         .route(
@@ -49,6 +44,10 @@ pub(crate) fn routes(
             get(get_experiment).delete(delete_experiment),
         )
         .route("/api/v1/benchmark/experiments/{id}/run", post(run_experiment))
+        .route(
+            "/api/v1/benchmark/experiments/{id}/rescore",
+            post(rescore_experiment_handler),
+        )
         .route(
             "/api/v1/benchmark/experiments/{id}/results",
             get(get_experiment_results),
@@ -67,8 +66,9 @@ pub(crate) fn routes(
             get(get_suite).put(update_suite).delete(delete_suite),
         )
         .route("/api/v1/benchmark/configs", get(list_configs))
+        .route("/api/v1/benchmark/scorers", get(list_scorers))
         .layer(Extension(store))
-        .layer(Extension(BenchTtsScorer(tts_scorer)))
+        .layer(Extension(BenchTtsScorers(scorers)))
 }
 
 // ── Types ───────────────────────────────────────────────────
@@ -469,7 +469,7 @@ pub async fn update_suite(
 /// with the experiment ID.  Poll `GET .../results` to check completion.
 pub async fn run_experiment(
     Extension(store): Extension<BenchmarkStore>,
-    Extension(tts_scorer): Extension<BenchTtsScorer>,
+    Extension(tts_scorers): Extension<BenchTtsScorers>,
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Query(q): Query<RunExperimentQuery>,
@@ -539,7 +539,7 @@ pub async fn run_experiment(
         variant_filter,
         scenario_filter,
         target_worker_id: q.worker_id.filter(|s| !s.is_empty()),
-        tts_scorer: tts_scorer.0.as_ref().map(Arc::clone),
+        tts_scorers: (!tts_scorers.0.is_empty()).then(|| tts_scorers.0.clone()),
         ..Default::default()
     };
 
@@ -802,6 +802,59 @@ pub async fn get_tts_entry_audio(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ApiResponse::<()>::internal_error(format!(
                 "failed to read audio file: {e}"
+            ))),
+        )
+            .into_response(),
+    }
+}
+
+/// `GET /api/v1/benchmark/scorers` — list configured round-trip TTS ASR judges.
+pub async fn list_scorers(Extension(tts_scorers): Extension<BenchTtsScorers>) -> Response {
+    Json(ApiResponse::ok(serde_json::json!({
+        "scorers": tts_scorers.0.names(),
+    })))
+    .into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct RescoreExperimentRequest {
+    #[serde(default)]
+    judges: Option<Vec<String>>,
+}
+
+/// `POST /api/v1/benchmark/experiments/{id}/rescore` — offline multi-judge
+/// re-scoring of persisted TTS WAVs for a completed experiment.
+pub async fn rescore_experiment_handler(
+    Extension(store): Extension<BenchmarkStore>,
+    Extension(tts_scorers): Extension<BenchTtsScorers>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Option<Json<RescoreExperimentRequest>>,
+) -> Response {
+    if tts_scorers.0.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<()>::bad_request(
+                "no TTS scorers configured on orchestrator (pass --tts-scorer-config)",
+            )),
+        )
+            .into_response();
+    }
+    let judge_filter = body.and_then(|Json(req)| req.judges);
+    match crate::runner::rescore_experiment(&store, &id, &tts_scorers.0, judge_filter.as_deref())
+        .await
+    {
+        Ok(Some(results)) => Json(ApiResponse::ok(results)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiResponse::<()>::not_found(format!(
+                "results for experiment {id} not found"
+            ))),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<()>::bad_request(format!(
+                "rescore failed: {e}"
             ))),
         )
             .into_response(),

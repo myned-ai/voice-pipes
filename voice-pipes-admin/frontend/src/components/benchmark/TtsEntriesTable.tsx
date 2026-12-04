@@ -7,10 +7,11 @@
  * orchestrator's audio endpoint.
  */
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AlertTriangle, Play, Snowflake, Flame } from 'lucide-react';
 import { API_BASE } from '../../config/api';
 import type { TtsEntryResult } from './types';
+import { diffWords } from './wordDiff';
 
 interface Props {
   experimentId: string;
@@ -57,10 +58,30 @@ export default function TtsEntriesTable({
   isDark,
 }: Props) {
   const [activeAudio, setActiveAudio] = useState<string | null>(null);
+  const [selectedJudge, setSelectedJudge] = useState<string>('__consensus__');
+
+  const judgeNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of entries) {
+      if (e.judge_scores) {
+        for (const name of Object.keys(e.judge_scores)) {
+          set.add(name);
+        }
+      }
+    }
+    return [...set].sort();
+  }, [entries]);
 
   if (!entries.length) return null;
 
-  const hasWer = entries.some((e) => e.wer != null);
+  const activeJudge =
+    selectedJudge !== '__consensus__' && judgeNames.includes(selectedJudge)
+      ? selectedJudge
+      : '__consensus__';
+
+  const hasWer = entries.some(
+    (e) => e.wer != null || (e.judge_scores && Object.keys(e.judge_scores).length > 0),
+  );
   // Workers that predate the speech stats report neither field.
   const hasSpeech = entries.some((e) => e.speech_ratio != null || e.silent);
   const hasLeadingSilence = entries.some((e) => e.leading_silence_ms != null);
@@ -68,6 +89,30 @@ export default function TtsEntriesTable({
 
   return (
     <div data-testid="tts-entries-table" className="overflow-x-auto">
+      {judgeNames.length > 0 && (
+        <div className="flex items-center justify-end gap-2 mb-2 text-xs">
+          <span className={isDark ? 'text-slate-400' : 'text-gray-500'}>ASR Judge:</span>
+          <select
+            aria-label="ASR Judge"
+            value={activeJudge}
+            onChange={(ev) => setSelectedJudge(ev.target.value)}
+            className={`px-2 py-1 rounded border text-xs ${
+              isDark
+                ? 'bg-slate-800 border-slate-700 text-slate-200'
+                : 'bg-white border-gray-300 text-gray-800'
+            }`}
+          >
+            <option value="__consensus__">
+              {judgeNames.length > 1 ? `Consensus (${judgeNames.length} judges)` : `Default (${judgeNames[0]})`}
+            </option>
+            {judgeNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <table
         className={`w-full text-xs border-collapse ${
           isDark ? 'text-slate-300' : 'text-gray-700'
@@ -97,6 +142,12 @@ export default function TtsEntriesTable({
           {entries.map((e) => {
             const failed = e.error != null;
             const rowKey = e.entry_id;
+            const judgeScore =
+              activeJudge !== '__consensus__' ? e.judge_scores?.[activeJudge] : undefined;
+            const activeWer = judgeScore != null ? judgeScore.wer : e.wer;
+            const activeTranscript =
+              judgeScore != null ? judgeScore.transcript : e.transcript;
+            const diffTokens = activeTranscript ? diffWords(e.text, activeTranscript) : null;
             return (
               <tr
                 key={rowKey}
@@ -113,21 +164,34 @@ export default function TtsEntriesTable({
                 </Td>
                 <Td>
                   <div className="max-w-md whitespace-normal break-words">{e.text}</div>
-                  {e.transcript && (
+                  {activeTranscript && (
                     <details className="mt-1 text-[11px]">
                       <summary
                         className={`cursor-pointer ${
                           isDark ? 'text-slate-500' : 'text-gray-400'
                         }`}
                       >
-                        transcript
+                        transcript{activeJudge !== '__consensus__' ? ` (${activeJudge})` : ''}
                       </summary>
                       <div
-                        className={`mt-1 italic ${
-                          isDark ? 'text-slate-400' : 'text-gray-500'
+                        className={`mt-1 leading-relaxed ${
+                          isDark ? 'text-slate-300' : 'text-gray-700'
                         }`}
                       >
-                        {e.transcript}
+                        {diffTokens?.map((tok, idx) => (
+                          <span
+                            key={idx}
+                            className={
+                              tok.kind === 'del'
+                                ? 'line-through text-red-400/80 mr-1'
+                                : tok.kind === 'ins'
+                                  ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded mr-1'
+                                  : 'mr-1'
+                            }
+                          >
+                            {tok.text}
+                          </span>
+                        ))}
                       </div>
                     </details>
                   )}
@@ -193,17 +257,17 @@ export default function TtsEntriesTable({
                 )}
                 {hasWer && (
                   <Td align="right" mono>
-                    {e.wer != null ? (
+                    {activeWer != null ? (
                       <span
                         className={
-                          e.wer > 0.25
+                          activeWer > 0.25
                             ? 'text-red-400 font-semibold'
                             : isDark
                               ? 'text-slate-200'
                               : 'text-gray-800'
                         }
                       >
-                        {fmtPct(e.wer)}
+                        {fmtPct(activeWer)}
                       </span>
                     ) : (
                       '—'
