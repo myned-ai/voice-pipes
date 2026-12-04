@@ -45,6 +45,14 @@ pub(crate) fn routes(
         )
         .route("/api/v1/benchmark/experiments/{id}/run", post(run_experiment))
         .route(
+            "/api/v1/benchmark/experiments/{id}/events",
+            get(experiment_events_sse),
+        )
+        .route(
+            "/api/v1/benchmark/experiments/{id}/cancel",
+            post(cancel_experiment_handler),
+        )
+        .route(
             "/api/v1/benchmark/experiments/{id}/rescore",
             post(rescore_experiment_handler),
         )
@@ -69,6 +77,7 @@ pub(crate) fn routes(
         .route("/api/v1/benchmark/scorers", get(list_scorers))
         .layer(Extension(store))
         .layer(Extension(BenchTtsScorers(scorers)))
+        .layer(Extension(crate::progress::ActiveRuns::new()))
 }
 
 // ── Types ───────────────────────────────────────────────────
@@ -470,6 +479,7 @@ pub async fn update_suite(
 pub async fn run_experiment(
     Extension(store): Extension<BenchmarkStore>,
     Extension(tts_scorers): Extension<BenchTtsScorers>,
+    Extension(active_runs): Extension<crate::progress::ActiveRuns>,
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Query(q): Query<RunExperimentQuery>,
@@ -533,6 +543,7 @@ pub async fn run_experiment(
             .collect()
     });
 
+    let progress_handle = active_runs.register(&id);
     let config = crate::runner::RunnerConfig {
         inject_speed: q.speed.unwrap_or(0.0),
         scenario_timeout: std::time::Duration::from_secs(q.timeout_s.unwrap_or(120)),
@@ -540,12 +551,14 @@ pub async fn run_experiment(
         scenario_filter,
         target_worker_id: q.worker_id.filter(|s| !s.is_empty()),
         tts_scorers: (!tts_scorers.0.is_empty()).then(|| tts_scorers.0.clone()),
+        progress: Some(Arc::clone(&progress_handle)),
         ..Default::default()
     };
 
     let store = store.clone();
     let workers = Arc::clone(&state.workers);
     let experiment_id = id.clone();
+    let runs_for_cleanup = active_runs.clone();
 
     // Spawn as a background task so the HTTP response returns immediately.
     //
@@ -643,6 +656,7 @@ pub async fn run_experiment(
                 }
             }
         }
+        runs_for_cleanup.remove(&experiment_id);
     });
 
     // Return 202 Accepted -- caller should poll results.
@@ -859,4 +873,101 @@ pub async fn rescore_experiment_handler(
         )
             .into_response(),
     }
+}
+
+/// `POST /api/v1/benchmark/experiments/{id}/cancel` — cooperatively cancel a
+/// currently running benchmark experiment.
+pub async fn cancel_experiment_handler(
+    Extension(active_runs): Extension<crate::progress::ActiveRuns>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if active_runs.cancel(&id) {
+        Json(ApiResponse::ok(serde_json::json!({
+            "experiment_id": id,
+            "cancelled": true,
+        })))
+        .into_response()
+    } else {
+        (
+            StatusCode::CONFLICT,
+            Json(ApiResponse::<()>::error(
+                "NOT_RUNNING",
+                format!("experiment {id} is not currently running"),
+            )),
+        )
+            .into_response()
+    }
+}
+
+/// `GET /api/v1/benchmark/experiments/{id}/events` — live SSE progress stream
+/// for a running benchmark experiment.
+pub async fn experiment_events_sse(
+    Extension(active_runs): Extension<crate::progress::ActiveRuns>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::convert::Infallible;
+    use std::time::Duration;
+
+    let Some((initial_snapshot, rx)) = active_runs.subscribe(&id) else {
+        // Not currently running: emit a single terminal snapshot so EventSource
+        // closes cleanly without triggering an infinite reconnect loop.
+        let done = crate::progress::RunProgressEvent {
+            experiment_id: id,
+            phase: crate::progress::RunPhase::Completed,
+            variant_id: None,
+            variant_name: None,
+            variant_index: 0,
+            variants_total: 0,
+            scenario_id: None,
+            rep: 0,
+            reps_total: 0,
+            entry_id: None,
+            completed_steps: 0,
+            total_steps: 0,
+            ttfb_ms: None,
+            rtf: None,
+            message: Some("Experiment is not currently running".into()),
+        };
+        let payload = serde_json::to_string(&done).unwrap_or_default();
+        let one = futures_util::stream::once(async move {
+            Ok::<Event, Infallible>(Event::default().data(payload))
+        });
+        return Sse::new(one).into_response();
+    };
+
+    let stream = futures_util::stream::unfold(
+        (initial_snapshot, rx, false),
+        |(snap, mut rx, finished)| async move {
+            if finished {
+                return None;
+            }
+            if let Some(ev) = snap {
+                let is_term = ev.is_terminal();
+                let payload = serde_json::to_string(&ev).unwrap_or_default();
+                return Some((
+                    Ok::<Event, Infallible>(Event::default().data(payload)),
+                    (None, rx, is_term),
+                ));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let is_term = ev.is_terminal();
+                        let payload = serde_json::to_string(&ev).unwrap_or_default();
+                        return Some((
+                            Ok::<Event, Infallible>(Event::default().data(payload)),
+                            (None, rx, is_term),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
 }

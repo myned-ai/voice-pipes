@@ -189,7 +189,11 @@ pub(super) async fn drive_tts_only_session(
     }
 
     let mut outcomes = Vec::with_capacity(entries.len());
-    for entry in entries {
+    let total_entries = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    for (entry_idx, entry) in entries.iter().enumerate() {
+        if config.progress.as_ref().is_some_and(|p| p.is_cancelled()) {
+            anyhow::bail!("cancelled");
+        }
         let req = serde_json::json!({
             "type": "control",
             "payload": {
@@ -207,6 +211,26 @@ pub(super) async fn drive_tts_only_session(
             config.scenario_timeout,
         )
         .await?;
+        if let Some(ref prog) = config.progress {
+            let step = u32::try_from(entry_idx + 1).unwrap_or(u32::MAX);
+            prog.emit(crate::progress::RunProgressEvent {
+                experiment_id: String::new(),
+                phase: crate::progress::RunPhase::EntryDone,
+                variant_id: None,
+                variant_name: None,
+                variant_index: 0,
+                variants_total: 0,
+                scenario_id: None,
+                rep: 0,
+                reps_total: 0,
+                entry_id: Some(entry.id.clone()),
+                completed_steps: step,
+                total_steps: total_entries,
+                ttfb_ms: outcome.metrics.as_ref().and_then(|m| m.ttfb_ms),
+                rtf: outcome.metrics.as_ref().and_then(|m| m.rtf.map(f64::from)),
+                message: Some(format!("Synthesised {} ({step}/{total_entries})", entry.id)),
+            });
+        }
         outcomes.push(outcome);
     }
 

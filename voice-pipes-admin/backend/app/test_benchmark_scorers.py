@@ -88,6 +88,51 @@ class BenchmarkScorersProxyTests(unittest.TestCase):
 
         self.assertEqual(res.status_code, 400)
 
+    def test_cancel_experiment_proxies_orchestrator(self) -> None:
+        fake_resp = MagicMock()
+        fake_resp.raise_for_status = MagicMock()
+        fake_resp.json.return_value = {
+            "data": {"experiment_id": "exp-1", "cancelled": True},
+            "error": None,
+        }
+        fake_client = AsyncMock()
+        fake_client.post.return_value = fake_resp
+        fake_cm = AsyncMock()
+        fake_cm.__aenter__.return_value = fake_client
+
+        with patch("app.routers.benchmark.orch_client", return_value=fake_cm):
+            res = self.client.post("/api/v1/benchmark/experiments/exp-1/cancel")
+
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["data"]["cancelled"])
+
+    def test_events_sse_is_not_gzipped(self) -> None:
+        frame = b'data: {"experiment_id":"exp-1","phase":"completed"}\n\n'
+
+        async def fake_iter():
+            yield frame
+
+        fake_upstream = MagicMock()
+        fake_upstream.aiter_bytes = fake_iter
+        fake_stream_cm = AsyncMock()
+        fake_stream_cm.__aenter__.return_value = fake_upstream
+
+        fake_client = MagicMock()
+        fake_client.stream.return_value = fake_stream_cm
+        fake_cm = AsyncMock()
+        fake_cm.__aenter__.return_value = fake_client
+
+        with patch("app.routers.benchmark.orch_client", return_value=fake_cm):
+            res = self.client.get(
+                "/api/v1/benchmark/experiments/exp-1/events",
+                headers={"Accept-Encoding": "gzip, deflate, br"},
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.headers["content-type"].startswith("text/event-stream"))
+        self.assertNotIn("content-encoding", res.headers)
+        self.assertEqual(res.content, frame)
+
 
 if __name__ == "__main__":
     unittest.main()

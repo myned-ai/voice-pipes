@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { FlaskConical, Play, Trash2, Eye, GitCompare, Loader2, BarChart2, Server, ChevronDown, Plus, WifiOff } from 'lucide-react';
+import { FlaskConical, Play, Trash2, Eye, GitCompare, Loader2, BarChart2, Server, ChevronDown, Plus, WifiOff, Sparkles } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { API_BASE } from '../../config/api';
 import type { Experiment, ExperimentStatus } from '../../components/benchmark/types';
+import NewAbBenchmarkModal from '../../components/benchmark/NewAbBenchmarkModal';
 
 interface WorkerInfo {
   id: string;
   status?: string;
   pipeline_name?: string | null;
+  pipeline_config_hash?: string | null;
   tags?: string[];
   capacity?: { max_concurrent?: number; active_sessions?: number };
 }
@@ -38,6 +40,7 @@ export default function BenchmarksList() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [workers, setWorkers] = useState<WorkerInfo[]>([]);
   const [runMenuFor, setRunMenuFor] = useState<string | null>(null);
+  const [showAbWizard, setShowAbWizard] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const fetchExperiments = () => {
@@ -164,13 +167,38 @@ export default function BenchmarksList() {
           <FlaskConical size={24} className="text-indigo-400" />
           <h1 className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-gray-900'}`}>Benchmarks</h1>
         </div>
-        <Link
-          to="/benchmarks/new"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-indigo-500 hover:bg-indigo-600 text-white transition-colors"
-        >
-          <Plus size={16} /> New experiment
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAbWizard(true)}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium border transition-colors ${
+              isDark
+                ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20'
+                : 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+            }`}
+          >
+            <Sparkles size={15} /> Quick A/B TTS
+          </button>
+          <Link
+            to="/benchmarks/new"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium bg-indigo-500 hover:bg-indigo-600 text-white transition-colors"
+          >
+            <Plus size={16} /> New experiment
+          </Link>
+        </div>
       </div>
+
+      {showAbWizard && (
+        <NewAbBenchmarkModal
+          workers={workers}
+          isDark={isDark}
+          onClose={() => setShowAbWizard(false)}
+          onLaunched={(expId) => {
+            setShowAbWizard(false);
+            navigate(`/benchmarks/${encodeURIComponent(expId)}#results`);
+          }}
+        />
+      )}
 
       {/* Filters */}
       <div className="flex items-center gap-2 mb-6">

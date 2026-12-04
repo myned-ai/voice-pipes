@@ -2,6 +2,7 @@ from typing import Any
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core import features as _features
@@ -164,6 +165,53 @@ async def run_experiment(experiment_id: str, request: Request):
             raise HTTPException(status_code=e.response.status_code, detail=e.response.text) from e
         except Exception as e:  # noqa: BLE001 - any upstream failure becomes the error envelope
             return {"data": None, "error": upstream_error(e)}
+
+
+@_benchmarks_router.post("/api/v1/benchmark/experiments/{experiment_id}/cancel")
+async def cancel_experiment(experiment_id: str):
+    """Proxy to orchestrator: cooperatively cancel a running benchmark experiment."""
+    async with orch_client() as client:
+        try:
+            response = await client.post(
+                ORCHESTRATOR_URL
+                + upstream_path("/api/v1/benchmark/experiments/{experiment_id}/cancel", experiment_id=experiment_id),
+                timeout=10.0,
+            )
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(status_code=e.response.status_code, detail=e.response.text) from e
+        except Exception as e:  # noqa: BLE001 - any upstream failure becomes the error envelope
+            return {"data": None, "error": upstream_error(e)}
+
+
+@_benchmarks_router.get("/api/v1/benchmark/experiments/{experiment_id}/events")
+async def experiment_events_sse(experiment_id: str):
+    """Proxy to orchestrator: live SSE progress stream for a running experiment.
+
+    Served with ``media_type="text/event-stream"`` so Starlette's GZipMiddleware
+    skips compression and EventSource frames flush immediately.
+    """
+    url = ORCHESTRATOR_URL + upstream_path(
+        "/api/v1/benchmark/experiments/{experiment_id}/events",
+        experiment_id=experiment_id,
+    )
+
+    async def event_stream():
+        async with orch_client() as client:
+            async with client.stream("GET", url, timeout=None) as upstream:
+                async for chunk in upstream.aiter_bytes():
+                    if chunk:
+                        yield chunk
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @_benchmarks_router.post("/api/v1/benchmark/experiments/{experiment_id}/rescore")

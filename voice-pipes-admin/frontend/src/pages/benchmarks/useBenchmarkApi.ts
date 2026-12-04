@@ -105,6 +105,68 @@ export async function rescoreExperimentApi(
   return unwrap<ExperimentResults>(res.data);
 }
 
+// ── Live SSE progress & cancel ──────────────────────────
+
+export interface RunProgressEvent {
+  experiment_id: string;
+  phase: 'started' | 'variant_started' | 'entry_done' | 'rep_done' | 'completed' | 'cancelled' | 'failed';
+  variant_id?: string | null;
+  variant_name?: string | null;
+  variant_index: number;
+  variants_total: number;
+  scenario_id?: string | null;
+  rep: number;
+  reps_total: number;
+  entry_id?: string | null;
+  completed_steps: number;
+  total_steps: number;
+  ttfb_ms?: number | null;
+  rtf?: number | null;
+  message?: string | null;
+}
+
+export async function cancelExperimentApi(id: string): Promise<void> {
+  await axios.post(`${API}/experiments/${encodeURIComponent(id)}/cancel`);
+}
+
+export function useExperimentProgress(
+  id: string | undefined,
+  active: boolean,
+  onTerminal?: () => void,
+): RunProgressEvent | null {
+  const [progress, setProgress] = useState<RunProgressEvent | null>(null);
+
+  useEffect(() => {
+    if (!id || !active || typeof EventSource === 'undefined') return;
+    const url = `${API}/experiments/${encodeURIComponent(id)}/events`;
+    const es = new EventSource(url);
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data) as RunProgressEvent;
+        setProgress(parsed);
+        if (
+          parsed.phase === 'completed' ||
+          parsed.phase === 'cancelled' ||
+          parsed.phase === 'failed'
+        ) {
+          es.close();
+          onTerminal?.();
+        }
+      } catch {
+        // Ignore malformed SSE frames.
+      }
+    };
+    es.onerror = () => {
+      es.close();
+    };
+    return () => {
+      es.close();
+    };
+  }, [id, active, onTerminal]);
+
+  return active ? progress : null;
+}
+
 // ── useExperiments ──────────────────────────────────────
 
 export function useExperiments() {

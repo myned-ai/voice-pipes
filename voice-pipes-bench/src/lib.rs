@@ -19,6 +19,7 @@
 
 pub mod audio_perturb;
 pub mod audio_verify;
+pub mod progress;
 pub mod runner;
 pub mod scoring;
 pub mod store;
