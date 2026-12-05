@@ -41,6 +41,7 @@ synthetic-caller = ["voice-pipes-bench/synthetic-caller", "s2s-openai", "s2s-gem
 ort-cuda = [
     "voice-pipes-stt-parakeet?/ort-cuda",
     "voice-pipes-stt-moonshine?/ort-cuda",
+    "voice-pipes-stt-whisper?/ort-cuda",
     "voice-pipes-tts-piper?/ort-cuda",
     "voice-pipes-stt-nemotron?/ort-cuda",
     "voice-pipes-stt-nemotron35?/ort-cuda",
@@ -75,6 +76,9 @@ stt-parakeet = ["dep:voice-pipes-stt-parakeet"]
 stt-nemotron35 = ["dep:voice-pipes-stt-nemotron35"]
 # Useful Sensors Moonshine (English), local ONNX.
 stt-moonshine = ["dep:voice-pipes-stt-moonshine"]
+# OpenAI Whisper (multilingual, batch & TTS benchmark judge), local ONNX (CPU & CUDA).
+stt-whisper = ["dep:voice-pipes-stt-whisper"]
+stt-whisper-cuda = ["stt-whisper", "ort-cuda"]
 # NVIDIA Nemotron-Speech-Streaming (English), from a one-time ONNX export.
 stt-nemotron = ["dep:voice-pipes-stt-nemotron"]
 stt-nemotron-cuda = ["stt-nemotron", "ort-cuda"]
@@ -163,6 +167,7 @@ voice-pipes-stt-parakeet = { workspace = true, optional = true }
 voice-pipes-tts-piper = { workspace = true, optional = true }
 voice-pipes-vad-silero = { workspace = true, optional = true }
 voice-pipes-stt-moonshine = { workspace = true, optional = true }
+voice-pipes-stt-whisper = { workspace = true, optional = true }
 voice-pipes-stt-nemotron35 = { workspace = true, optional = true }
 voice-pipes-stt-nemotron = { workspace = true, optional = true }
 voice-pipes-stt-google = { workspace = true, optional = true }

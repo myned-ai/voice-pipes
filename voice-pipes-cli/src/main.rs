@@ -388,7 +388,7 @@ const BUILD_HINTS: &[(voice_pipes::plugins::Stage, &str)] = {
     &[
         (
             Stage::Stt,
-            "stt-parakeet, stt-moonshine, stt-nemotron35, stt-assemblyai or stt-google",
+            "stt-parakeet, stt-moonshine, stt-whisper, stt-nemotron35, stt-assemblyai or stt-google",
         ),
         (Stage::Llm, "llm-gguf or llm-openai-compat"),
         (
@@ -426,6 +426,7 @@ fn register_each_plugin() -> Result<(), voice_pipes::plugins::RegistrationError>
     }
     plugin!("stt-parakeet", Stt, voice_pipes_stt_parakeet);
     plugin!("stt-moonshine", Stt, voice_pipes_stt_moonshine);
+    plugin!("stt-whisper", Stt, voice_pipes_stt_whisper);
     plugin!("stt-google", Stt, voice_pipes_stt_google);
     plugin!("stt-nemotron", Stt, voice_pipes_stt_nemotron);
     plugin!("stt-nemotron35", Stt, voice_pipes_stt_nemotron35);
