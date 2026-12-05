@@ -25,7 +25,11 @@ import VariantSetupCard from '../../components/benchmark/VariantSetupCard';
 import ScenariosTable from '../../components/benchmark/ScenariosTable';
 import TtsEntriesTable from '../../components/benchmark/TtsEntriesTable';
 import TtsCompareTable from '../../components/benchmark/TtsCompareTable';
-import { buildCompareVariants } from '../../components/benchmark/ttsCompareHelpers';
+import ComparisonSummaryBanner from '../../components/benchmark/ComparisonSummaryBanner';
+import {
+  buildCompareVariants,
+  computeSummaryComparison,
+} from '../../components/benchmark/ttsCompareHelpers';
 
 const STATUS_BADGE: Record<string, { bg: string; text: string; label: string }> = {
   draft:    { bg: 'bg-slate-500/20', text: 'text-slate-400', label: 'Draft' },
@@ -37,6 +41,11 @@ const STATUS_BADGE: Record<string, { bg: string; text: string; label: string }> 
 type TabId = 'setup' | 'results';
 
 function findBestVariant(results: VariantResults[]): string | null {
+  if (results.length < 2) return null;
+  const { verdict } = computeSummaryComparison(results);
+  if (verdict.winnerVariantId) return verdict.winnerVariantId;
+
+  // Fallback for experiments with only P50 E2E latency populated.
   let bestId: string | null = null;
   let bestP50 = Infinity;
   for (const vr of results) {
@@ -67,6 +76,7 @@ export default function BenchmarkDetail() {
   const [rescoreError, setRescoreError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [exportingHtml, setExportingHtml] = useState<string | null>(null);
+  const [ttsViewMode, setTtsViewMode] = useState<'compare' | 'individual'>('compare');
 
   const handleRunFinished = useCallback(() => {
     refetchExperiment();
@@ -436,9 +446,11 @@ export default function BenchmarkDetail() {
             </div>
           )}
 
-          {/* Variant summary cards */}
+          {/* Head-to-head comparison banner (shown when >= 2 variants) */}
           {variantResults.length > 0 && (
             <>
+              <ComparisonSummaryBanner variantResults={variantResults} isDark={isDark} />
+
               <div className={`grid gap-4 mb-8 ${variantResults.length === 1 ? 'grid-cols-1 max-w-md' : variantResults.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
                 {variantResults.map(vr => (
                   <VariantCard
@@ -511,46 +523,95 @@ export default function BenchmarkDetail() {
                       <div className="mt-4">
                         <LatencySamplesChart variantResults={variantResults} scenarioId={activeScenario} />
                       </div>
-                      {/* Per-entry TTS table — one block per variant that
-                          recorded entries for this scenario. */}
-                      {id && variantResults.map((vr) => {
-                        const sc = vr.scenarios.find((s) => s.scenario_id === activeScenario);
-                        if (!sc?.tts_entries?.length) return null;
-                        return (
-                          <div key={vr.variant_id} className="mt-6">
-                            <h4 className={`text-xs font-semibold uppercase tracking-wide mb-2 ${
-                              isDark ? 'text-slate-400' : 'text-gray-500'
-                            }`}>
-                              TTS entries — {vr.variant_name}
-                            </h4>
-                            <TtsEntriesTable
-                              experimentId={id}
-                              variantId={vr.variant_id}
-                              scenarioId={activeScenario}
-                              entries={sc.tts_entries}
-                              isDark={isDark}
-                            />
-                          </div>
-                        );
-                      })}
-                      {/* Side-by-side TTS audio compare. Only renders
-                          when ≥2 variants produced entries. */}
+                      {/* TTS entries: side-by-side comparison by default when >= 2 variants,
+                          with a toggle to inspect individual per-variant tables. */}
                       {id && (() => {
                         const compareVariants = buildCompareVariants(variantResults, activeScenario);
-                        if (compareVariants.length < 2) return null;
+                        const hasAnyEntries = compareVariants.length > 0;
+                        if (!hasAnyEntries) return null;
+                        const canCompare = compareVariants.length >= 2;
+                        const effectiveMode = canCompare ? ttsViewMode : 'individual';
                         return (
-                          <div className="mt-8">
-                            <h4 className={`text-xs font-semibold uppercase tracking-wide mb-2 ${
-                              isDark ? 'text-slate-400' : 'text-gray-500'
-                            }`}>
-                              Side-by-side audio
-                            </h4>
-                            <TtsCompareTable
-                              experimentId={id}
-                              scenarioId={activeScenario}
-                              variants={compareVariants}
-                              isDark={isDark}
-                            />
+                          <div className="mt-6">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                              <h4 className={`text-xs font-semibold uppercase tracking-wide ${
+                                isDark ? 'text-slate-400' : 'text-gray-500'
+                              }`}>
+                                {effectiveMode === 'compare'
+                                  ? 'Side-by-Side Utterance Comparison'
+                                  : 'TTS Entries by Variant'}
+                              </h4>
+                              {canCompare && (
+                                <div
+                                  className={`inline-flex rounded-lg p-0.5 border text-xs ${
+                                    isDark
+                                      ? 'bg-slate-900/60 border-slate-700'
+                                      : 'bg-gray-100 border-gray-200'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setTtsViewMode('compare')}
+                                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                                      effectiveMode === 'compare'
+                                        ? isDark
+                                          ? 'bg-indigo-500/25 text-indigo-200'
+                                          : 'bg-white text-indigo-700 shadow-sm'
+                                        : isDark
+                                          ? 'text-slate-400 hover:text-slate-200'
+                                          : 'text-gray-600 hover:text-gray-900'
+                                    }`}
+                                  >
+                                    Side-by-Side Comparison
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setTtsViewMode('individual')}
+                                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                                      effectiveMode === 'individual'
+                                        ? isDark
+                                          ? 'bg-indigo-500/25 text-indigo-200'
+                                          : 'bg-white text-indigo-700 shadow-sm'
+                                        : isDark
+                                          ? 'text-slate-400 hover:text-slate-200'
+                                          : 'text-gray-600 hover:text-gray-900'
+                                    }`}
+                                  >
+                                    Individual Tables
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {effectiveMode === 'compare' ? (
+                              <TtsCompareTable
+                                experimentId={id}
+                                scenarioId={activeScenario}
+                                variants={compareVariants}
+                                isDark={isDark}
+                              />
+                            ) : (
+                              variantResults.map((vr) => {
+                                const sc = vr.scenarios.find((s) => s.scenario_id === activeScenario);
+                                if (!sc?.tts_entries?.length) return null;
+                                return (
+                                  <div key={vr.variant_id} className="mt-4 first:mt-0">
+                                    <h5 className={`text-xs font-semibold uppercase tracking-wide mb-2 ${
+                                      isDark ? 'text-slate-400' : 'text-gray-500'
+                                    }`}>
+                                      TTS entries — {vr.variant_name}
+                                    </h5>
+                                    <TtsEntriesTable
+                                      experimentId={id}
+                                      variantId={vr.variant_id}
+                                      scenarioId={activeScenario}
+                                      entries={sc.tts_entries}
+                                      isDark={isDark}
+                                    />
+                                  </div>
+                                );
+                              })
+                            )}
                           </div>
                         );
                       })()}
