@@ -29,6 +29,13 @@ cargo build --release -p voice-pipes-cli \
   --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro
 ```
 
+If you haven't downloaded the Whisper ONNX model yet:
+
+```sh
+uv run --no-project --with huggingface_hub python scripts/download_whisper.py \
+  --out voice-pipes/models/whisper
+```
+
 ---
 
 ## 2. Start the Orchestrator with ASR Judges

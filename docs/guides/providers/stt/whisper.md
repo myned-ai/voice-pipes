@@ -56,8 +56,19 @@ max_new_tokens = 224     # max generated tokens per 30-second window
 
 ### Model files
 
-Place `tokenizer.json`, `encoder_model.onnx`, and `decoder_model_merged.onnx`
-(or their `_fp16` / `_quantized` / `_int8` variants) in `model_dir` or
+Download a ready-to-use ONNX export with the helper script:
+
+```sh
+# Default: whisper-large-v3-turbo (quantized, ~1.0 GB) into models/whisper
+uv run --no-project --with huggingface_hub python scripts/download_whisper.py
+
+# Or specify model size / precision (e.g. fp16 for CUDA GPUs)
+uv run --no-project --with huggingface_hub python scripts/download_whisper.py \
+  --model large-v3-turbo --precision fp16 --out voice-pipes/models/whisper
+```
+
+Or place `tokenizer.json`, `encoder_model.onnx`, and `decoder_model_merged.onnx`
+(or their `_fp16` / `_quantized` / `_int8` variants) manually in `model_dir` or
 `model_dir/onnx/`. Standard Hugging Face Optimum / `onnx-community` exports work
 directly:
 
