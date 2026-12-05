@@ -244,6 +244,17 @@ impl WhisperDecoder {
         matches!(self.mode, DecodeMode::Cached { .. })
     }
 
+    /// Infer Whisper mel bin count from tokenizer vocabulary size:
+    /// Whisper v3 / `large-v3-turbo` uses 51,866 tokens (128 mel bins),
+    /// whereas v1/v2 (`tiny`/`base`/`small`/`medium`/`large-v2`) uses <= 51,865 (80 mel bins).
+    pub(crate) fn inferred_n_mels(&self) -> usize {
+        if self.tokenizer.get_vocab_size(true) >= 51_866 {
+            128
+        } else {
+            80
+        }
+    }
+
     /// Autoregressively decode token IDs given encoder hidden states.
     pub(crate) fn decode(
         &mut self,

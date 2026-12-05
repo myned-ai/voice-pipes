@@ -8,9 +8,6 @@ use voice_pipes_sdk::SttError;
 
 use crate::mel::N_FRAMES;
 
-/// Default mel bin count when the ONNX graph leaves the mel dimension dynamic.
-const DEFAULT_N_MELS: usize = 128;
-
 /// ONNX-backed encoder wrapper for `OpenAI` Whisper STT.
 #[derive(Debug)]
 pub(crate) struct WhisperEncoder {
@@ -22,10 +19,14 @@ pub(crate) struct WhisperEncoder {
 impl WhisperEncoder {
     /// Load the encoder session from `model_path` and infer its mel bin count
     /// (80 for Whisper v1/v2, 128 for Whisper v3 / turbo).
-    pub(crate) fn new(model_path: &Path, threads: usize) -> Result<Self, SttError> {
+    pub(crate) fn new(
+        model_path: &Path,
+        threads: usize,
+        fallback_n_mels: usize,
+    ) -> Result<Self, SttError> {
         let session = crate::open_session(model_path, threads, "encoder")?;
 
-        let (input_name, n_mels) = inspect_encoder_input(&session);
+        let (input_name, n_mels) = inspect_encoder_input(&session, fallback_n_mels);
         tracing::info!(
             model = %model_path.display(),
             tensor_name = %input_name,
@@ -83,9 +84,9 @@ impl WhisperEncoder {
 }
 
 /// Read the encoder's input tensor name (`input_features`) and static mel dim if present.
-fn inspect_encoder_input(session: &Session) -> (String, usize) {
+fn inspect_encoder_input(session: &Session, fallback_n_mels: usize) -> (String, usize) {
     let Some(first) = session.inputs().first() else {
-        return ("input_features".into(), DEFAULT_N_MELS);
+        return ("input_features".into(), fallback_n_mels);
     };
     let name = first.name().to_string();
     let n_mels = if let ort::value::ValueType::Tensor { shape, .. } = first.dtype()
@@ -95,7 +96,7 @@ fn inspect_encoder_input(session: &Session) -> (String, usize) {
     {
         m
     } else {
-        DEFAULT_N_MELS
+        fallback_n_mels
     };
     (name, n_mels)
 }

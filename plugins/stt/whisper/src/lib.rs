@@ -143,8 +143,6 @@ impl SessionSet {
             ))
         })?;
 
-        let encoder = Box::new(WhisperEncoder::new(&encoder_path, threads)?);
-        let mel = MelExtractor::new(encoder.n_mels());
         let decoder = Box::new(WhisperDecoder::new(
             &decoder_path,
             &tokenizer_path,
@@ -152,6 +150,13 @@ impl SessionSet {
             language,
             task,
         )?);
+        let fallback_n_mels = decoder.inferred_n_mels();
+        let encoder = Box::new(WhisperEncoder::new(
+            &encoder_path,
+            threads,
+            fallback_n_mels,
+        )?);
+        let mel = MelExtractor::new(encoder.n_mels());
 
         Ok(Self::Onnx {
             mel,
