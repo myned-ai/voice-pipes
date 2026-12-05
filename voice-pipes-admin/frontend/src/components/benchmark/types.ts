@@ -372,6 +372,8 @@ export interface VariantSummary {
   avg_ttft_ms: number | null;
   avg_ttfb_ms: number | null;
   avg_wer?: number | null;
+  avg_human_adjusted_wer?: number | null;
+  human_reviewed_count?: number | null;
   avg_quality_score?: number | null;
   total_cost_estimate?: number | null;
   avg_stt_latency_ms?: number | null;

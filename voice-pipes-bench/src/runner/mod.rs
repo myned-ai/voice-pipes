@@ -33,6 +33,7 @@ mod gym;
 mod summary;
 mod synthetic_caller;
 mod tts_only;
+pub(crate) use tts_only::recompute_human_adjusted_wer;
 
 use self::barge_in::*;
 use self::collect::*;

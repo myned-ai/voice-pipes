@@ -1040,6 +1040,10 @@ pub async fn review_tts_entry(
                 updated_entry = Some(entry.clone());
             }
         }
+        if updated_entry.is_some() {
+            crate::runner::recompute_human_adjusted_wer(vr);
+            break;
+        }
     }
 
     let Some(entry) = updated_entry else {

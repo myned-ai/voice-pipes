@@ -589,6 +589,7 @@ export default function BenchmarkDetail() {
                                 scenarioId={activeScenario}
                                 variants={compareVariants}
                                 isDark={isDark}
+                                onReviewUpdated={refetchResults}
                               />
                             ) : (
                               variantResults.map((vr) => {
@@ -607,6 +608,7 @@ export default function BenchmarkDetail() {
                                       scenarioId={activeScenario}
                                       entries={sc.tts_entries}
                                       isDark={isDark}
+                                      onReviewUpdated={refetchResults}
                                     />
                                   </div>
                                 );

@@ -709,10 +709,47 @@ pub async fn rescore_experiment(
         if !variant_wers.is_empty() {
             vr.summary.avg_wer = avg(&variant_wers);
         }
+        recompute_human_adjusted_wer(vr);
     }
 
     store.save_results(&results).await?;
     Ok(Some(results))
+}
+
+/// Recompute `avg_human_adjusted_wer` and `human_reviewed_count` on `vr.summary`
+/// from its `tts_entries` (`Pass` -> `0.0`, `Fail` -> `1.0`, unreviewed -> automated `wer`).
+pub(crate) fn recompute_human_adjusted_wer(vr: &mut VariantResults) {
+    let mut adjusted = Vec::new();
+    let mut reviewed: u32 = 0;
+    for sc in &vr.scenarios {
+        let Some(entries) = sc.tts_entries.as_deref() else {
+            continue;
+        };
+        for e in entries {
+            match e.human_verdict {
+                Some(HumanVerdict::Pass) => {
+                    reviewed = reviewed.saturating_add(1);
+                    adjusted.push(0.0);
+                }
+                Some(HumanVerdict::Fail) => {
+                    reviewed = reviewed.saturating_add(1);
+                    adjusted.push(1.0);
+                }
+                None => {
+                    if let Some(w) = e.wer {
+                        adjusted.push(w);
+                    }
+                }
+            }
+        }
+    }
+    if reviewed == 0 {
+        vr.summary.avg_human_adjusted_wer = None;
+        vr.summary.human_reviewed_count = None;
+    } else {
+        vr.summary.avg_human_adjusted_wer = avg(&adjusted);
+        vr.summary.human_reviewed_count = Some(reviewed);
+    }
 }
 
 #[cfg(test)]

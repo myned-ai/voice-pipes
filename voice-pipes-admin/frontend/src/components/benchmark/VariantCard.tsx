@@ -132,6 +132,15 @@ export default function VariantCard({ variantName, summary, configSummary, isBes
           {summary.avg_wer > 0.25 && ' (regression)'}
         </div>
       )}
+      {summary.avg_human_adjusted_wer != null && (
+        <div
+          data-testid="human-adjusted-wer-badge"
+          className={`mt-1 text-xs ${isDark ? 'text-emerald-300' : 'text-emerald-700'}`}
+        >
+          Human-Adjusted WER: {(summary.avg_human_adjusted_wer * 100).toFixed(1)}%
+          {summary.human_reviewed_count != null && ` (${summary.human_reviewed_count} reviewed)`}
+        </div>
+      )}
     </div>
   );
 }

@@ -56,6 +56,7 @@ interface Props {
   scenarioId: string;
   entries: TtsEntryResult[];
   isDark: boolean;
+  onReviewUpdated?: () => void;
 }
 
 function fmtMs(ms: number | null | undefined): string {
@@ -93,6 +94,7 @@ export default function TtsEntriesTable({
   scenarioId,
   entries,
   isDark,
+  onReviewUpdated,
 }: Props) {
   const [activeAudio, setActiveAudio] = useState<string | null>(null);
   const [selectedJudge, setSelectedJudge] = useState<string>('__consensus__');
@@ -111,6 +113,7 @@ export default function TtsEntriesTable({
         )}/entries/${encodeURIComponent(entryId)}/review`,
         { verdict: nextVerdict },
       );
+      onReviewUpdated?.();
     } catch {
       // Revert optimistic update on failure.
       setVerdictOverrides((prev) => {

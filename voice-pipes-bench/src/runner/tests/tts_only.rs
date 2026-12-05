@@ -685,3 +685,103 @@ async fn rescore_experiment_merges_multiple_judges_and_updates_rollups() {
     assert!((entry2.wer.unwrap() - 0.20).abs() < 1e-9);
     assert!((vr2.summary.avg_wer.unwrap() - 0.20).abs() < 1e-9);
 }
+
+#[test]
+fn recompute_human_adjusted_wer_overrides_pass_and_fail_entries() {
+    let mut vr = VariantResults {
+        variant_id: "v1".into(),
+        variant_name: "v1".into(),
+        scenarios: vec![ScenarioResult {
+            scenario_id: "s1".into(),
+            scenario_name: "s1".into(),
+            session_ids: vec![],
+            status: ScenarioRunStatus::Passed,
+            metrics: ScenarioMetrics::default(),
+            latency_samples: vec![],
+            scoring: None,
+            error_message: None,
+            repetitions_failed: None,
+            tts_entries: Some(vec![
+                TtsEntryResult {
+                    entry_id: "e1".into(),
+                    text: "a".into(),
+                    bucket: TtsLengthBucket::Short,
+                    class: TtsContentClass::Plain,
+                    ttfb_ms: None,
+                    leading_silence_ms: None,
+                    audible_ttfb_ms: None,
+                    synthesis_ms: None,
+                    audio_duration_ms: None,
+                    sample_rate: None,
+                    chars: Some(1),
+                    rtf: None,
+                    cold_start: false,
+                    provider: None,
+                    audio_path: None,
+                    audio_available: false,
+                    error: None,
+                    peak_amplitude: None,
+                    speech_ratio: None,
+                    silent: false,
+                    transcript: None,
+                    wer: Some(0.5),
+                    cer: None,
+                    judge_scores: std::collections::BTreeMap::new(),
+                    human_verdict: None,
+                    human_note: None,
+                },
+                TtsEntryResult {
+                    entry_id: "e2".into(),
+                    text: "b".into(),
+                    bucket: TtsLengthBucket::Short,
+                    class: TtsContentClass::Plain,
+                    ttfb_ms: None,
+                    leading_silence_ms: None,
+                    audible_ttfb_ms: None,
+                    synthesis_ms: None,
+                    audio_duration_ms: None,
+                    sample_rate: None,
+                    chars: Some(1),
+                    rtf: None,
+                    cold_start: false,
+                    provider: None,
+                    audio_path: None,
+                    audio_available: false,
+                    error: None,
+                    peak_amplitude: None,
+                    speech_ratio: None,
+                    silent: false,
+                    transcript: None,
+                    wer: Some(0.4),
+                    cer: None,
+                    judge_scores: std::collections::BTreeMap::new(),
+                    human_verdict: None,
+                    human_note: None,
+                },
+            ]),
+            turns: None,
+            barge_in: None,
+            synthetic_caller: None,
+            gym: None,
+        }],
+        summary: VariantSummary::default(),
+        config_summary: None,
+        error_reason: None,
+    };
+
+    recompute_human_adjusted_wer(&mut vr);
+    assert_eq!(vr.summary.avg_human_adjusted_wer, None);
+    assert_eq!(vr.summary.human_reviewed_count, None);
+
+    // Mark e1 Pass -> (0.0 + 0.4) / 2 = 0.2
+    vr.scenarios[0].tts_entries.as_mut().unwrap()[0].human_verdict = Some(HumanVerdict::Pass);
+    recompute_human_adjusted_wer(&mut vr);
+    assert!((vr.summary.avg_human_adjusted_wer.unwrap() - 0.2).abs() < 1e-9);
+    assert_eq!(vr.summary.human_reviewed_count, Some(1));
+
+    // Mark e2 Fail -> (0.0 + 1.0) / 2 = 0.5
+    vr.scenarios[0].tts_entries.as_mut().unwrap()[1].human_verdict = Some(HumanVerdict::Fail);
+    recompute_human_adjusted_wer(&mut vr);
+    assert!((vr.summary.avg_human_adjusted_wer.unwrap() - 0.5).abs() < 1e-9);
+    assert_eq!(vr.summary.human_reviewed_count, Some(2));
+}

@@ -33,6 +33,7 @@ interface Props {
   /** Already filtered to the active scenario. */
   variants: CompareVariantSlice[];
   isDark: boolean;
+  onReviewUpdated?: () => void;
 }
 
 function fmtMs(ms: number | null | undefined): string {
@@ -107,6 +108,7 @@ export default function TtsCompareTable({
   scenarioId,
   variants,
   isDark,
+  onReviewUpdated,
 }: Props) {
   // Active audio key per cell (`${entryId}::${variantId}`).
   const [active, setActive] = useState<Set<string>>(new Set());
@@ -241,6 +243,7 @@ export default function TtsCompareTable({
         )}/entries/${encodeURIComponent(entryId)}/review`,
         { verdict: nextVerdict },
       );
+      onReviewUpdated?.();
     } catch {
       setVerdictOverrides((prev) => {
         const copy = { ...prev };

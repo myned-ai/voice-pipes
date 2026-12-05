@@ -57,6 +57,8 @@ function getSummaryMetric(s: VariantSummary, key: string): number | null {
   switch (key) {
     case 'avg_wer':
       return s.avg_wer ?? null;
+    case 'avg_human_adjusted_wer':
+      return s.avg_human_adjusted_wer ?? null;
     case 'p50_e2e_latency_ms':
       return s.p50_e2e_latency_ms ?? null;
     case 'p95_e2e_latency_ms':
@@ -89,6 +91,7 @@ interface MetricSpec {
 }
 
 const METRIC_SPECS: MetricSpec[] = [
+  { key: 'avg_human_adjusted_wer', label: 'Human-Adjusted WER', format: 'pct', lowerIsBetter: true, tieEpsilon: 0.002, priority: 4 },
   { key: 'avg_wer', label: 'WER (Accuracy)', format: 'pct', lowerIsBetter: true, tieEpsilon: 0.002, priority: 3 },
   { key: 'p50_e2e_latency_ms', label: 'P50 E2E Latency', format: 'ms', lowerIsBetter: true, tieEpsilon: 5, priority: 3 },
   { key: 'p95_e2e_latency_ms', label: 'P95 E2E Latency', format: 'ms', lowerIsBetter: true, tieEpsilon: 10, priority: 2 },

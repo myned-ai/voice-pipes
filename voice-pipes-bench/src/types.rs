@@ -579,6 +579,14 @@ pub struct VariantSummary {
     pub avg_ttfb_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_wer: Option<f64>,
+    /// Mean WER taking human review verdicts into account (`pass` -> `0.0`,
+    /// `fail` -> `1.0`, unreviewed -> automated `wer`). `None` until at least
+    /// one entry in the variant has a `human_verdict`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_human_adjusted_wer: Option<f64>,
+    /// Number of TTS entries in this variant with a `human_verdict`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_reviewed_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_quality_score: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
