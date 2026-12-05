@@ -604,7 +604,8 @@ def _compute_session_rollup(
         cost_events.append([tp, "tts", tts_cost_usd(tp, int(t_d.get("chars") or 0))])
 
     session_total_errors = sum(session_errors.values())
-    is_failed = session_total_errors > 0 or session_turn_count == 0
+    is_tts_only = "tts_only" in (meta.get("tags") or []) or (session_dir / "tts-only").is_dir()
+    is_failed = session_total_errors > 0 or (session_turn_count == 0 and not is_tts_only)
     failed_session = None
     if is_failed:
         failed_session = {
