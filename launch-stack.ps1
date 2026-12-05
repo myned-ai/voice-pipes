@@ -36,6 +36,10 @@ already include all providers.
 Also build and start the opt-in WebRTC-to-WS Edge Gateway (port 8815) and
 enable the WebRTC transport option in the Admin UI Playground.
 
+.PARAMETER Bench
+Enable TTS round-trip WER/CER judges (Whisper + Parakeet, whichever models
+are present under voice-pipes/models/) on the orchestrator for benchmarking.
+
 .PARAMETER Help
 Print this help message and exit.
 
@@ -61,6 +65,7 @@ param(
     [switch]$Rebuild,
     [switch]$Full,
     [switch]$WebRtc,
+    [switch]$Bench,
     [switch]$Help
 )
 
@@ -73,6 +78,19 @@ if ($Help) {
 
 # Enable UTF-8 encoding
 $OutputEncoding = [System.Text.Encoding]::UTF8
+
+if ($Bench -and -not $env:VP_BENCH_TTS_SCORER_CONFIG) {
+    $scorers = @()
+    if (Test-Path (Join-Path $PSScriptRoot "voice-pipes/models/whisper")) { $scorers += "/app/examples/stt/whisper.toml" }
+    if (Test-Path (Join-Path $PSScriptRoot "voice-pipes/models/parakeet-tdt")) { $scorers += "/app/examples/stt/parakeet.toml" }
+    if (Test-Path (Join-Path $PSScriptRoot "voice-pipes/models/moonshine")) { $scorers += "/app/examples/live/moonshine.toml" }
+    if ($scorers.Count -gt 0) {
+        $env:VP_BENCH_TTS_SCORER_CONFIG = ($scorers -join ",")
+        Write-Host "Benchmarking WER judges enabled: $($env:VP_BENCH_TTS_SCORER_CONFIG)" -ForegroundColor Cyan
+    } else {
+        Write-Host "[!] -Bench requested, but no local STT models found under voice-pipes/models/." -ForegroundColor Yellow
+    }
+}
 
 # Shared port-conflict preflight (stops our own stale containers; names
 # foreign holders instead of failing with a bare "port is already allocated").

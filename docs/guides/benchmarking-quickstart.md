@@ -4,9 +4,9 @@
 **Last verified:** 2026-12-05
 **Owner:** Docs
 
-Run a head-to-head A/B TTS or voice-pipeline benchmark with automated
-multi-judge round-trip WER/CER scoring, live progress streaming, side-by-side
-audio/diff review, and offline HTML/Markdown reports in under 5 minutes.
+Drop in two models, checkpoints, or endpoints and run a head-to-head A/B TTS
+benchmark with automated multi-judge round-trip WER/CER scoring, side-by-side
+audio/diff review, and offline HTML/Markdown reports.
 
 > For the full REST API schema, E2E / barge-in / synthetic-caller scenarios, and
 > storage layout, see [Benchmarking and Evals](benchmarking-and-evals.md) and
@@ -14,110 +14,91 @@ audio/diff review, and offline HTML/Markdown reports in under 5 minutes.
 
 ---
 
-## 1. Build Voice Pipes with your TTS & ASR Judge plugins
+## Fastest Way: One Command (`scripts/bench_ab.py`)
 
-Enable the TTS providers you want to compare plus one or more local STT plugins
-to act as automated round-trip WER/CER judges:
+No manual worker TOMLs, no port juggling, and no 5 separate terminals.
+`scripts/bench_ab.py` auto-allocates free ports, starts any needed sidecars,
+workers, and the orchestrator (or reuses a running one), runs your corpus, and
+prints the comparison table + Admin UI link.
+
+### 1. Build `voice-pipes` once (with your TTS & ASR judge plugins)
 
 ```sh
-# CPU build (Parakeet + Whisper judges, Piper + Kokoro TTS)
+# CPU build (Parakeet + Whisper judges, Piper + Kokoro + Pocket-TTS)
 cargo build --release -p voice-pipes-cli \
-  --features stt-parakeet,stt-whisper,tts-piper,tts-kokoro
+  --features stt-parakeet,stt-whisper,tts-piper,tts-kokoro,tts-pocket
 
-# With NVIDIA CUDA for fast Whisper large-v3 / large-v3-turbo judging
+# With NVIDIA CUDA for Whisper large-v3 / large-v3-turbo judging
 cargo build --release -p voice-pipes-cli \
-  --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro
+  --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro,tts-pocket
 ```
 
-If you haven't downloaded the Whisper ONNX model yet:
+Optional — fetch the Whisper ONNX judge model (~1 GB quantized):
 
 ```sh
 uv run --no-project --with huggingface_hub python scripts/download_whisper.py \
   --out voice-pipes/models/whisper
 ```
 
----
-
-## 2. Start the Orchestrator with ASR Judges
-
-Pass one or more `--tts-scorer-config` flags to `voice-pipes orchestrate`.
-Repeating the flag enables **multi-judge consensus** (median WER/CER across all
-configured judges, preventing a single ASR model's formatting quirks from
-skewing TTS rankings).
+### 2. Run an A/B benchmark in one command
 
 ```sh
-# Single judge (Parakeet TDT on CPU)
-./target/release/voice-pipes orchestrate \
-  --tts-scorer-config voice-pipes/examples/stt/parakeet.toml
+# Compare a base Pocket-TTS model vs. your fine-tuned YAML checkpoint:
+python scripts/bench_ab.py \
+  --a pocket:english_2026-10 \
+  --b pocket:./my-finetuned.yaml \
+  --ui
 
-# Multi-judge consensus (Whisper on GPU + Parakeet on CPU)
-VP_ORT_EP=cuda ./target/release/voice-pipes orchestrate \
-  --tts-scorer-config voice-pipes/examples/stt/whisper.toml \
-  --tts-scorer-config voice-pipes/examples/stt/parakeet.toml
+# Compare two local Piper voices:
+python scripts/bench_ab.py \
+  --a piper:models/piper/en_US-lessac-medium.onnx \
+  --b piper:models/piper/en_US-amy-medium.onnx \
+  --ui
+
+# Compare two existing pipeline TOMLs with a custom corpus & judges:
+python scripts/bench_ab.py \
+  --a variant-a.toml \
+  --b variant-b.toml \
+  --corpus my-corpus.toml \
+  --judges whisper,parakeet \
+  --reps 3 \
+  --ui
 ```
 
-You can also configure judges via the comma-separated environment variable
-`VP_BENCH_TTS_SCORER_CONFIG`.
+Supported `--a` / `--b` specs:
+- `pocket:<language|config.yaml|http://url>` — auto-launches `uvx pocket-tts serve` on a free port (or connects to an already-running endpoint).
+- `piper:<model.onnx>` — local Piper VITS voice.
+- `kokoro:<model_dir>` — local Kokoro-82M voice.
+- `openai:<http://url>` — any OpenAI-compatible TTS endpoint.
+- `<path.toml>` — any full Voice Pipes pipeline TOML (its `[transport]` port is automatically reassigned so A and B never collide).
 
-The orchestrator listens on `http://127.0.0.1:9090` by default.
+Pass `--ui` to launch the Admin Console and open the live results link printed at the end (`http://127.0.0.1:5173/benchmarks/<experiment_id>`).
 
 ---
 
-## 3. Register Two Workers (Variant A vs. Variant B)
+## Docker Fleet Mode (`launch-stack`)
 
-Start one worker per model/configuration you want to compare, each with its own
-pipeline config and worker tags:
+If you run the Docker fleet, pass `-Bench` (Windows) or `--bench` (Linux/macOS)
+to automatically wire `VP_BENCH_TTS_SCORER_CONFIG` on the orchestrator from the
+local models under `voice-pipes/models/`:
+
+```powershell
+.\launch-stack.ps1 -Bench -SkipWizard
+```
 
 ```sh
-# Variant A (e.g. Piper)
-./target/release/voice-pipes --config variant-a.toml serve \
-  --worker-config variant-a.worker.toml
-
-# Variant B (e.g. Kokoro)
-./target/release/voice-pipes --config variant-b.toml serve \
-  --worker-config variant-b.worker.toml
+./launch-stack.sh --bench --skip-wizard
 ```
 
-Each worker registers with the orchestrator (`http://127.0.0.1:9090`) and
-advertises its tags so the benchmark runner can route Variant A and Variant B
-cleanly.
+Then open **http://localhost:3000/benchmarks** and click **New A/B TTS Test**.
 
 ---
 
-## 4. Start the Admin Console
+## Custom Corpus Format (`--corpus`)
 
-```sh
-# Terminal 1 — FastAPI backend (proxies orchestrator + non-gzipped SSE)
-cd voice-pipes-admin/backend
-ORCHESTRATOR_URL=http://127.0.0.1:9090 ADMIN_UI_AUTH_REQUIRED=false \
-  uvicorn app.main:app --host 127.0.0.1 --port 8000
-
-# Terminal 2 — React frontend
-cd voice-pipes-admin/frontend
-npm run dev -- --host 127.0.0.1 --port 5173
-```
-
-Open **http://127.0.0.1:5173/benchmarks**.
-
----
-
-## 5. Run a Quick A/B TTS Benchmark
-
-### Option A — From the Admin UI (Zero scripts)
-
-1. Click **New A/B TTS Test** on the Benchmarks page.
-2. Pick **Variant A** and **Variant B** from the live registered workers.
-3. Choose a corpus preset (or paste custom utterances, one per line) and
-   repetitions count.
-4. Click **Create & Run**.
-
-A live progress bar streams per-utterance completion, TTFB, and RTF over Server-Sent
-Events (`GET /api/v1/benchmark/experiments/{id}/events`), with a **Cancel Run**
-button (`POST .../cancel`) if you need to abort early.
-
-### Option B — From a TOML Corpus File (CLI / Automation)
-
-Create a corpus TOML file (`schema_version = 1`):
+By default `scripts/bench_ab.py` uses a built-in 8-utterance suite (plain prose,
+numbers, dates, currencies, phone numbers, and codes). To pass your own corpus,
+create a TOML file (`schema_version = 1`):
 
 ```toml
 schema_version = 1
@@ -136,29 +117,26 @@ class = "numerics"
 text = "Your order number is 4 8 2 1 9 7."
 ```
 
-Submit the suite and experiment to the orchestrator's `/api/v1/benchmark/suites`
-and `/api/v1/benchmark/experiments` endpoints (see
-[Benchmarking and Evals](benchmarking-and-evals.md#rest-api-reference)).
-
 ---
 
-## 6. Interpret & Share Results
+## Interpret & Share Results
 
 When the run completes, the **Results** tab opens with:
 
 - **Head-to-Head Comparison Banner:** Overall winner verdict, per-metric win
-  counts, exact deltas (WER, P50/P95 TTFB, P50 Audible TTFB, Avg RTF, Failures),
-  and per-metric **Better** badges.
+  counts, exact deltas (WER, Human-Adjusted WER, P50/P95 TTFB, P50 Audible
+  TTFB, Avg RTF, Failures), and per-metric **Better** badges.
 - **Side-by-Side Utterance Comparison (default for 2+ variants):**
   - Every utterance is pivoted side by side with **WER %**, **TTFB / Audible TTFB**,
     **RTF**, inline **Play `<audio>`** players, and a **Better** badge per row.
   - **Filter pills:** `All`, `Differences`, and per-variant win counts, plus
     automatic client-side pagination (`10 / 25 / 50 / All` rows per page).
   - **ASR Judge selector:** Switch between `Consensus` (median across judges)
-    and any individual judge.
+    and any individual judge (`whisper`, `parakeet-tdt`, `moonshine`).
   - **Human Review (`👍` / `👎`):** Override any utterance after listening
-    (`PATCH .../entries/{entry_id}/review`). Human verdicts are persisted and
-    reflected in the row winner and HTML export.
+    (`PATCH .../entries/{entry_id}/review`). Updates **Human-Adjusted WER**
+    (`pass` → `0%`, `fail` → `100%`) immediately while keeping automated WER
+    reproducible.
   - **Single-source-of-truth word diffs:** Word-level diffs are computed in
     `voice-pipes-bench` over the exact normalized token stream used by
     `compute_wer` (case-insensitive, punctuation-stripped, UK→US spelling table,
@@ -173,3 +151,28 @@ When the run completes, the **Results** tab opens with:
   - **Export HTML:** Self-contained offline `.html` report with base64-embedded
     WAV `<audio>` players so anyone can listen and review without running Voice
     Pipes.
+
+---
+
+## Manual Multi-Terminal Setup (Advanced)
+
+If you want to run each process manually instead of using `scripts/bench_ab.py`:
+
+```sh
+# 1. Orchestrator with Whisper + Parakeet judges
+VP_ORT_EP=cuda ./target/release/voice-pipes orchestrate \
+  --tts-scorer-config voice-pipes/examples/stt/whisper.toml \
+  --tts-scorer-config voice-pipes/examples/stt/parakeet.toml
+
+# 2. Variant A & B workers
+./target/release/voice-pipes --config variant-a.toml serve --worker-config variant-a.worker.toml
+./target/release/voice-pipes --config variant-b.toml serve --worker-config variant-b.worker.toml
+
+# 3. Admin Console backend & frontend
+cd voice-pipes-admin/backend
+ORCHESTRATOR_URL=http://127.0.0.1:9090 ADMIN_UI_AUTH_REQUIRED=false \
+  uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+cd ../frontend
+npm run dev -- --host 127.0.0.1 --port 5173
+```

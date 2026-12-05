@@ -32,6 +32,8 @@ services:
       - VP_ADMIN_TOKEN
       - VP_CLIENT_JWT_SECRET
       - VP_INTERNAL_TOKEN
+      - VP_BENCH_TTS_SCORER_CONFIG=${VP_BENCH_TTS_SCORER_CONFIG:-}
+      - VP_ORT_EP=${VP_ORT_EP:-cpu}
     # The image's own check probes a worker's port; the orchestrator
     # answers on 9090. Workers wait for this before they start, so their
     # first registration finds it.
