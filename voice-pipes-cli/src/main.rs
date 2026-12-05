@@ -21,6 +21,7 @@ use tracing::error;
 use audit::AuditSink;
 use config::PipelineConfig;
 
+mod bench_ab;
 mod verify_audio;
 
 /// Voice Pipes -- local voice pipeline
@@ -135,6 +136,9 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         tts_scorer_config: Vec<PathBuf>,
     },
+
+    /// One-command A/B TTS benchmark comparing two models, checkpoints, or TOMLs
+    BenchAb(bench_ab::BenchAbArgs),
 
     /// Live mic->STT->TTS->speaker loop (Ctrl+C to stop)
     #[cfg(feature = "audio-device")]
@@ -655,6 +659,7 @@ async fn run(cli: Cli) -> Result<(), anyhow::Error> {
             })
             .await
         }
+        Command::BenchAb(args) => bench_ab::run_bench_ab(args).await,
         #[cfg(feature = "audio-device")]
         Command::Live {
             silence_ms,

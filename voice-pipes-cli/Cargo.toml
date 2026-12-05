@@ -193,8 +193,11 @@ voice-pipes-codec-opus = { workspace = true, optional = true }
 mimalloc.workspace = true
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive"] }
+reqwest = { workspace = true, features = ["json"] }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["full"] }
 

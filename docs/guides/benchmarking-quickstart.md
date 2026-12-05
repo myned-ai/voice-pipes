@@ -14,12 +14,13 @@ audio/diff review, and offline HTML/Markdown reports.
 
 ---
 
-## Fastest Way: One Command (`scripts/bench_ab.py`)
+## Fastest Way: One Command (`voice-pipes bench-ab`)
 
-No manual worker TOMLs, no port juggling, and no 5 separate terminals.
-`scripts/bench_ab.py` auto-allocates free ports, starts any needed sidecars,
-workers, and the orchestrator (or reuses a running one), runs your corpus, and
-prints the comparison table + Admin UI link.
+No Python wrapper, no manual worker TOMLs, no port juggling, and no 5 separate
+terminals. `voice-pipes bench-ab` is built right into the `voice-pipes` binary:
+it auto-allocates free ports, starts any needed sidecars, workers, and the
+orchestrator (or reuses a running one), runs your corpus, and prints the
+comparison table + Admin UI link.
 
 ### 1. Build `voice-pipes` once (with your TTS & ASR judge plugins)
 
@@ -44,19 +45,19 @@ uv run --no-project --with huggingface_hub python scripts/download_whisper.py \
 
 ```sh
 # Compare a base Pocket-TTS model vs. your fine-tuned YAML checkpoint:
-python scripts/bench_ab.py \
+./target/release/voice-pipes bench-ab \
   --a pocket:english_2026-10 \
   --b pocket:./my-finetuned.yaml \
   --ui
 
 # Compare two local Piper voices:
-python scripts/bench_ab.py \
+./target/release/voice-pipes bench-ab \
   --a piper:models/piper/en_US-lessac-medium.onnx \
   --b piper:models/piper/en_US-amy-medium.onnx \
   --ui
 
 # Compare two existing pipeline TOMLs with a custom corpus & judges:
-python scripts/bench_ab.py \
+./target/release/voice-pipes bench-ab \
   --a variant-a.toml \
   --b variant-b.toml \
   --corpus my-corpus.toml \
@@ -96,7 +97,7 @@ Then open **http://localhost:3000/benchmarks** and click **New A/B TTS Test**.
 
 ## Custom Corpus Format (`--corpus`)
 
-By default `scripts/bench_ab.py` uses a built-in 8-utterance suite (plain prose,
+By default `voice-pipes bench-ab` uses a built-in 8-utterance suite (plain prose,
 numbers, dates, currencies, phone numbers, and codes). To pass your own corpus,
 create a TOML file (`schema_version = 1`):
 
@@ -156,7 +157,7 @@ When the run completes, the **Results** tab opens with:
 
 ## Manual Multi-Terminal Setup (Advanced)
 
-If you want to run each process manually instead of using `scripts/bench_ab.py`:
+If you want to run each process manually instead of using `voice-pipes bench-ab`:
 
 ```sh
 # 1. Orchestrator with Whisper + Parakeet judges

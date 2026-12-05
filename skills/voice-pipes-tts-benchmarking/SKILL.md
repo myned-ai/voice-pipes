@@ -36,25 +36,25 @@ uv run --no-project --with huggingface_hub python scripts/download_whisper.py \
 
 ---
 
-## 2. Fastest Way: One-Command A/B Runner (`scripts/bench_ab.py`)
+## 2. Fastest Way: One-Command Native Runner (`voice-pipes bench-ab`)
 
-Use `scripts/bench_ab.py` whenever the user wants to drop in two models/endpoints and compare them immediately without writing worker TOMLs or managing ports:
+Use `voice-pipes bench-ab` (built directly into the Rust CLI, no Python wrapper required) whenever the user wants to drop in two models/endpoints and compare them immediately without writing worker TOMLs or managing ports:
 
 ```sh
 # Pocket-TTS base vs. a fine-tuned YAML checkpoint
-python scripts/bench_ab.py \
+./target/release/voice-pipes bench-ab \
   --a pocket:english_2026-10 \
   --b pocket:./my-finetuned.yaml \
   --ui
 
 # Two local Piper voices
-python scripts/bench_ab.py \
+./target/release/voice-pipes bench-ab \
   --a piper:models/piper/en_US-lessac-medium.onnx \
   --b piper:models/piper/en_US-amy-medium.onnx \
   --ui
 
 # Two existing pipeline TOMLs with custom corpus, judges, and repetitions
-python scripts/bench_ab.py \
+./target/release/voice-pipes bench-ab \
   --a variant-a.toml \
   --b variant-b.toml \
   --corpus my-corpus.toml \
@@ -64,13 +64,13 @@ python scripts/bench_ab.py \
 ```
 
 ### Supported `--a` / `--b` specs
-- `pocket:<language|config.yaml|http://url>`: auto-launches `uvx pocket-tts serve` on a free port (or connects to an existing sidecar). For HF YAML checkpoints with `weights_path: hf://...`, `bench_ab.py` automatically derives the matching `embeddings/alba.safetensors` voice URL.
+- `pocket:<language|config.yaml|http://url>`: auto-launches `uvx pocket-tts serve` on a free port (or connects to an existing sidecar). For HF YAML checkpoints with `weights_path: hf://...`, `bench-ab` automatically derives the matching `embeddings/alba.safetensors` voice URL.
 - `piper:<model.onnx>`: local Piper VITS voice.
 - `kokoro:<model_dir>`: local Kokoro-82M model directory.
 - `openai:<http://url>`: any OpenAI-compatible TTS endpoint.
 - `<path.toml>`: any full Voice Pipes pipeline TOML (its `[transport].port` is automatically reassigned to avoid port collisions).
 
-### What `scripts/bench_ab.py` handles automatically
+### What `voice-pipes bench-ab` handles automatically
 1. Allocates free ephemeral ports for sidecars, workers, and debug servers.
 2. Starts `voice-pipes orchestrate` with `--tts-scorer-config` for the requested `--judges` (`whisper`, `parakeet`, `moonshine`, or `none`) — or reuses an already-running orchestrator on `--orchestrator-url`.
 3. Generates temporary pipeline + worker TOMLs and starts both workers.
@@ -132,7 +132,7 @@ Keep model-specific corpora and configs (e.g. a particular vendor's checkpoints)
 
 ## 6. Common Pitfalls & Environment Gotchas
 
-- **Localhost proxy interception (Windows / corporate proxies):** Always set `NO_PROXY=127.0.0.1,localhost` and `no_proxy=127.0.0.1,localhost` so worker registration and Admin API calls don't route through `http_proxy` (which causes HTTP 400 / 502). `scripts/bench_ab.py` sets this automatically.
+- **Localhost proxy interception (Windows / corporate proxies):** Always set `NO_PROXY=127.0.0.1,localhost` and `no_proxy=127.0.0.1,localhost` so worker registration and Admin API calls don't route through `http_proxy` (which causes HTTP 400 / 502). `voice-pipes bench-ab` sets this automatically.
 - **Hugging Face Xet CAS failures over proxies:** Set `HF_HUB_DISABLE_XET=1` when downloading models (`download_whisper.py`, `pocket-tts serve`).
 - **SSE progress stream buffering:** Keep `media_type="text/event-stream"` on FastAPI SSE routes so Starlette's `GZipMiddleware` does not buffer progress events.
 - **Session audit (`no_turns`):** `TtsOnlyCorpus` sessions carry tag `tts_only` and 0 conversational turns; they are excluded from `failed_sessions` unless `errors_total > 0`.
