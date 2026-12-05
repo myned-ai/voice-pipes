@@ -168,4 +168,39 @@ describe('TtsCompareTable & determineEntryWinner', () => {
     expect(screen.getByText('utt-1')).toBeTruthy();
     expect(screen.queryByText('utt-2')).toBeNull();
   });
+
+  it('paginates long entry lists and supports switching pages and page size', () => {
+    const entriesA = Array.from({ length: 15 }, (_, i) =>
+      makeEntry({ entry_id: `utt-${i + 1}`, text: `Utterance ${i + 1}`, wer: 0.0 }),
+    );
+    const entriesB = Array.from({ length: 15 }, (_, i) =>
+      makeEntry({ entry_id: `utt-${i + 1}`, text: `Utterance ${i + 1}`, wer: 0.0 }),
+    );
+
+    render(
+      <TtsCompareTable
+        experimentId="exp-1"
+        scenarioId="sc-1"
+        variants={[
+          { variantId: 'a', variantName: 'Model A', entries: entriesA },
+          { variantId: 'b', variantName: 'Model B', entries: entriesB },
+        ]}
+        isDark
+      />,
+    );
+
+    expect(screen.getByText('Showing 1–10 of 15')).toBeTruthy();
+    expect(screen.getByText('utt-1')).toBeTruthy();
+    expect(screen.queryByText('utt-11')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Next page/i }));
+    expect(screen.getByText('Showing 11–15 of 15')).toBeTruthy();
+    expect(screen.getByText('utt-11')).toBeTruthy();
+    expect(screen.queryByText('utt-1')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Rows per page'), { target: { value: '0' } });
+    expect(screen.getByText('Showing 1–15 of 15')).toBeTruthy();
+    expect(screen.getByText('utt-1')).toBeTruthy();
+    expect(screen.getByText('utt-15')).toBeTruthy();
+  });
 });

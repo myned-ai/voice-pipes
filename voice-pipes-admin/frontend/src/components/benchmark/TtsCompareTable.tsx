@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { API_BASE } from '../../config/api';
 import type { DiffToken, TtsEntryResult } from './types';
+import TablePagination from './TablePagination';
 import {
   determineEntryWinner,
   effectiveEntryWer,
@@ -111,6 +112,8 @@ export default function TtsCompareTable({
   const [active, setActive] = useState<Set<string>>(new Set());
   const [selectedJudge, setSelectedJudge] = useState<string>('__consensus__');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   // Optimistic human verdict overrides keyed by `${entryId}::${variantId}`.
   const [verdictOverrides, setVerdictOverrides] = useState<
     Record<string, 'pass' | 'fail' | null>
@@ -200,6 +203,19 @@ export default function TtsCompareTable({
     return r.winner.winnerVariantId === filterMode;
   });
 
+  const effectiveSize = pageSize === 0 ? Math.max(1, filteredRows.length) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / effectiveSize));
+  const safePage = Math.min(page, totalPages);
+  const pagedRows =
+    pageSize === 0
+      ? filteredRows
+      : filteredRows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const selectFilter = (next: FilterMode) => {
+    setFilterMode(next);
+    setPage(1);
+  };
+
   const toggleAudio = (key: string) => {
     setActive((prev) => {
       const next = new Set(prev);
@@ -241,14 +257,14 @@ export default function TtsCompareTable({
         <div className="flex flex-wrap items-center gap-1.5">
           <FilterPill
             active={filterMode === 'all'}
-            onClick={() => setFilterMode('all')}
+            onClick={() => selectFilter('all')}
             isDark={isDark}
           >
             All ({rowsWithWinners.length})
           </FilterPill>
           <FilterPill
             active={filterMode === 'diffs'}
-            onClick={() => setFilterMode('diffs')}
+            onClick={() => selectFilter('diffs')}
             isDark={isDark}
           >
             Differences ({diffCount})
@@ -257,7 +273,7 @@ export default function TtsCompareTable({
             <FilterPill
               key={v.variantId}
               active={filterMode === v.variantId}
-              onClick={() => setFilterMode(v.variantId)}
+              onClick={() => selectFilter(v.variantId)}
               isDark={isDark}
             >
               <Trophy size={10} className="inline mr-1 text-emerald-400" />
@@ -327,7 +343,7 @@ export default function TtsCompareTable({
             </tr>
           </thead>
           <tbody>
-            {filteredRows.map((row) => (
+            {pagedRows.map((row) => (
               <tr
                 key={row.entryId}
                 className={`align-top border-b ${
@@ -653,6 +669,14 @@ export default function TtsCompareTable({
           </tbody>
         </table>
       </div>
+      <TablePagination
+        totalItems={filteredRows.length}
+        page={safePage}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        isDark={isDark}
+      />
     </div>
   );
 }

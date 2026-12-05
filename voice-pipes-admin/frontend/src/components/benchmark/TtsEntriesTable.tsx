@@ -12,6 +12,7 @@ import axios from 'axios';
 import { AlertTriangle, Play, Snowflake, Flame, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { API_BASE } from '../../config/api';
 import type { DiffToken, TtsEntryResult } from './types';
+import TablePagination from './TablePagination';
 
 function renderDiffOrText(
   diff: DiffToken[] | undefined,
@@ -96,6 +97,8 @@ export default function TtsEntriesTable({
   const [activeAudio, setActiveAudio] = useState<string | null>(null);
   const [selectedJudge, setSelectedJudge] = useState<string>('__consensus__');
   const [verdictOverrides, setVerdictOverrides] = useState<Record<string, 'pass' | 'fail' | null>>({});
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const setReview = async (entryId: string, nextVerdict: 'pass' | 'fail' | null) => {
     setVerdictOverrides((prev) => ({ ...prev, [entryId]: nextVerdict }));
@@ -198,7 +201,16 @@ export default function TtsEntriesTable({
           </tr>
         </thead>
         <tbody>
-          {entries.map((e) => {
+          {(() => {
+            const effectiveSize = pageSize === 0 ? Math.max(1, entries.length) : pageSize;
+            const totalPages = Math.max(1, Math.ceil(entries.length / effectiveSize));
+            const safePage = Math.min(page, totalPages);
+            const pagedEntries =
+              pageSize === 0
+                ? entries
+                : entries.slice((safePage - 1) * pageSize, safePage * pageSize);
+            return pagedEntries;
+          })().map((e) => {
             const failed = e.error != null;
             const rowKey = e.entry_id;
             const judgeScore =
@@ -425,6 +437,14 @@ export default function TtsEntriesTable({
           })}
         </tbody>
       </table>
+      <TablePagination
+        totalItems={entries.length}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        isDark={isDark}
+      />
     </div>
   );
 }

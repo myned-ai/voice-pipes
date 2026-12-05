@@ -3,6 +3,7 @@ import { List, ChevronsDown, ChevronsUp } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { TestScenario } from './types';
 import ScenarioRow from './ScenarioRow';
+import TablePagination from './TablePagination';
 
 interface Props {
   scenarios: TestScenario[];
@@ -13,6 +14,8 @@ export default function ScenariosTable({ scenarios }: Props) {
   const [allExpanded, setAllExpanded] = useState(false);
   // Force re-render of ScenarioRow components with new defaultExpanded
   const [expandKey, setExpandKey] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const toggleAll = () => {
     setAllExpanded(!allExpanded);
@@ -58,9 +61,31 @@ export default function ScenariosTable({ scenarios }: Props) {
         <span className="w-[200px]">Expected</span>
       </div>
 
-      {scenarios.map(s => (
-        <ScenarioRow key={`${s.id}-${expandKey}`} scenario={s} defaultExpanded={allExpanded} />
-      ))}
+      {(() => {
+        const effectiveSize = pageSize === 0 ? Math.max(1, scenarios.length) : pageSize;
+        const totalPages = Math.max(1, Math.ceil(scenarios.length / effectiveSize));
+        const safePage = Math.min(page, totalPages);
+        const paged =
+          pageSize === 0
+            ? scenarios
+            : scenarios.slice((safePage - 1) * pageSize, safePage * pageSize);
+        return paged.map(s => (
+          <ScenarioRow key={`${s.id}-${expandKey}`} scenario={s} defaultExpanded={allExpanded} />
+        ));
+      })()}
+
+      {scenarios.length > 10 && (
+        <div className="px-4 pb-3">
+          <TablePagination
+            totalItems={scenarios.length}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+            isDark={isDark}
+          />
+        </div>
+      )}
     </div>
   );
 }
