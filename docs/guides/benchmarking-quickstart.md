@@ -24,6 +24,20 @@ comparison table + Admin UI link.
 
 ### 1. Build `voice-pipes` once (with your TTS & ASR judge plugins)
 
+**PowerShell (Windows):**
+
+```powershell
+# CPU build (Parakeet + Whisper judges, Piper + Kokoro + Pocket-TTS)
+cargo build --release -p voice-pipes-cli `
+  --features stt-parakeet,stt-whisper,tts-piper,tts-kokoro,tts-pocket
+
+# With NVIDIA CUDA for Whisper large-v3 / large-v3-turbo judging
+cargo build --release -p voice-pipes-cli `
+  --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro,tts-pocket
+```
+
+**Bash / `sh` (Linux / macOS):**
+
 ```sh
 # CPU build (Parakeet + Whisper judges, Piper + Kokoro + Pocket-TTS)
 cargo build --release -p voice-pipes-cli \
@@ -34,14 +48,52 @@ cargo build --release -p voice-pipes-cli \
   --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro,tts-pocket
 ```
 
-Optional — fetch the Whisper ONNX judge model (~1 GB quantized):
+Optional — fetch the Whisper ONNX judge model (`whisper-large-v3-turbo` quantized, ~1 GB):
+
+**PowerShell (Windows):**
+
+```powershell
+.\scripts\download-whisper.ps1 -OutDir voice-pipes\models\whisper
+```
+
+**Bash / `sh` (Linux / macOS):**
 
 ```sh
-uv run --no-project --with huggingface_hub python scripts/download_whisper.py \
-  --out voice-pipes/models/whisper
+mkdir -p voice-pipes/models/whisper/onnx
+BASE="https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/main"
+curl -fL "$BASE/tokenizer.json" -o voice-pipes/models/whisper/tokenizer.json
+curl -fL "$BASE/onnx/encoder_model_quantized.onnx" -o voice-pipes/models/whisper/onnx/encoder_model_quantized.onnx
+curl -fL "$BASE/onnx/decoder_model_merged_quantized.onnx" -o voice-pipes/models/whisper/onnx/decoder_model_merged_quantized.onnx
 ```
 
 ### 2. Run an A/B benchmark in one command
+
+**PowerShell (Windows):**
+
+```powershell
+# Compare a base Pocket-TTS model vs. your fine-tuned YAML checkpoint:
+.\target\release\voice-pipes.exe bench-ab `
+  --a pocket:english_2026-10 `
+  --b pocket:.\my-finetuned.yaml `
+  --ui
+
+# Compare two local Piper voices:
+.\target\release\voice-pipes.exe bench-ab `
+  --a piper:models/piper/en_US-lessac-medium.onnx `
+  --b piper:models/piper/en_US-amy-medium.onnx `
+  --ui
+
+# Compare two existing pipeline TOMLs with a custom corpus & judges:
+.\target\release\voice-pipes.exe bench-ab `
+  --a variant-a.toml `
+  --b variant-b.toml `
+  --corpus my-corpus.toml `
+  --judges whisper,parakeet `
+  --reps 3 `
+  --ui
+```
+
+**Bash / `sh` (Linux / macOS):**
 
 ```sh
 # Compare a base Pocket-TTS model vs. your fine-tuned YAML checkpoint:
@@ -73,19 +125,23 @@ Supported `--a` / `--b` specs:
 - `openai:<http://url>` — any OpenAI-compatible TTS endpoint.
 - `<path.toml>` — any full Voice Pipes pipeline TOML (its `[transport]` port is automatically reassigned so A and B never collide).
 
-Pass `--ui` to launch the Admin Console and open the live results link printed at the end (`http://127.0.0.1:5173/benchmarks/<experiment_id>`).
+Pass `--ui` to keep the orchestrator/workers alive and open the live results link printed at the end (`http://127.0.0.1:5173/benchmarks/<experiment_id>`).
 
 ---
 
 ## Docker Fleet Mode (`launch-stack`)
 
-If you run the Docker fleet, pass `-Bench` (Windows) or `--bench` (Linux/macOS)
+If you run the Docker fleet, pass `-Bench` (PowerShell) or `--bench` (`sh`)
 to automatically wire `VP_BENCH_TTS_SCORER_CONFIG` on the orchestrator from the
 local models under `voice-pipes/models/`:
+
+**PowerShell (Windows):**
 
 ```powershell
 .\launch-stack.ps1 -Bench -SkipWizard
 ```
+
+**Bash / `sh` (Linux / macOS):**
 
 ```sh
 ./launch-stack.sh --bench --skip-wizard
@@ -158,6 +214,31 @@ When the run completes, the **Results** tab opens with:
 ## Manual Multi-Terminal Setup (Advanced)
 
 If you want to run each process manually instead of using `voice-pipes bench-ab`:
+
+**PowerShell (Windows):**
+
+```powershell
+# 1. Orchestrator with Whisper + Parakeet judges
+$env:VP_ORT_EP = "cuda"
+.\target\release\voice-pipes.exe orchestrate `
+  --tts-scorer-config voice-pipes\examples\stt\whisper.toml `
+  --tts-scorer-config voice-pipes\examples\stt\parakeet.toml
+
+# 2. Variant A & B workers
+.\target\release\voice-pipes.exe --config variant-a.toml serve --worker-config variant-a.worker.toml
+.\target\release\voice-pipes.exe --config variant-b.toml serve --worker-config variant-b.worker.toml
+
+# 3. Admin Console backend & frontend
+cd voice-pipes-admin\backend
+$env:ORCHESTRATOR_URL = "http://127.0.0.1:9090"
+$env:ADMIN_UI_AUTH_REQUIRED = "false"
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+cd ..\frontend
+npm run dev -- --host 127.0.0.1 --port 5173
+```
+
+**Bash / `sh` (Linux / macOS):**
 
 ```sh
 # 1. Orchestrator with Whisper + Parakeet judges
