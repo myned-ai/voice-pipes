@@ -356,6 +356,21 @@ Other kinds (`vad`, `text_post`, `translator`, and custom kinds) carry their met
 with a descriptor; non-canonical vendor-specific metrics MUST use vendor-prefixed keys
 (`x_<vendor>_...`).
 
+### 5.6 Worker runtime resources (optional, Linux)
+For performance auditing and density planning, workers MAY attach per-turn and per-session process
+resource telemetry (`src/telemetry/resources.rs`). On platforms without `/proc` or Linux cgroups v2
+(e.g. Windows/macOS), these fields MUST be omitted (`null`), never zeroed.
+
+| Key | Scope | Unit | Definition |
+|---|---|---|---|
+| `rss_bytes` | turn | bytes | Worker physical resident memory (RSS) at turn completion (`/proc/self/statm`). |
+| `rss_delta_bytes` | turn | bytes | Net change in worker physical RSS across the turn (`turn_end − turn_start`). |
+| `cpu_percent` | turn | percent | Effective multi-core CPU utilization consumed by the worker during the turn. |
+| `cpu_time_ms` | turn | ms | Total CPU time (user + system, cgroups v2 `cpu.stat` or `/proc/self/stat`) consumed during the turn. |
+| `peak_rss_bytes` | session | bytes | Maximum worker physical RSS observed across the session. |
+| `container_peak_memory_bytes` | session | bytes | Container peak memory from Linux cgroups v2 (`/sys/fs/cgroup/memory.peak`). |
+| `avg_turn_cpu_ms` | session | ms | Mean CPU time consumed per turn across the session. |
+
 ---
 
 ## 6. Derived KPIs (normative formulas)
@@ -399,6 +414,9 @@ A server MUST emit a session summary at session close (`ServerControl::SessionSu
 | `avg_ttfb_ms` | u64? | Mean TTFB over turns that produced one. |
 | `avg_total_ms` | u64? | Mean end-to-end turn duration over completed turns. |
 | `total_audio_duration_ms` | u64 | Total audio produced. |
+| `peak_rss_bytes` | u64? | Optional peak worker physical RSS across the session (§5.6). |
+| `container_peak_memory_bytes` | u64? | Optional Linux cgroups v2 container peak memory (§5.6). |
+| `avg_turn_cpu_ms` | f32? | Optional mean per-turn CPU time across the session (§5.6). |
 
 Aggregations over many sessions (p50/p95/p99 latency, error rate, cost) are defined in Layer 2
 (VPO-Telemetry) but MUST be computed from the per-turn and per-session fields defined here, never

@@ -156,10 +156,14 @@ backfill missing finish times. Partial turns are first-class for interruption an
 ## 4. Aggregation & rollups (normative)
 
 ### 4.1 Reduction levels
-- **Turn** → per-component spans + derived KPIs (Layer 1).
-- **Session** → a *rollup*: flattened per-turn rows, per-component aggregates, ordered cost
+- **Turn** → per-component spans (including LLM `text_aggregation_ms`, `input_tokens`, `cached_tokens`;
+  TTS `tts_leading_silence_ms`, `tts_audible_ttfb_ms`), optional worker resource telemetry
+  (`rss_bytes`, `rss_delta_bytes`, `cpu_percent`, `cpu_time_ms`), and derived KPIs (Layer 1).
+- **Session** → a *rollup*: flattened per-turn rows, per-component aggregates, session resource
+  summaries (`peak_rss_bytes`, `container_peak_memory_bytes`, `avg_turn_cpu_ms`), ordered cost
   events, error counts, anomalies, and a health verdict.
-- **Window / fleet** → statistics over many sessions, optionally filtered by `pipeline_name`.
+- **Window / fleet** → statistics over many sessions (including `avg_peak_rss_bytes` /
+  `p95_peak_rss_bytes`), optionally filtered by `pipeline_name`.
 
 ### 4.2 Freshness-keyed rollup contract
 A session rollup MUST be reusable without re-parsing when, and only when, the session is
