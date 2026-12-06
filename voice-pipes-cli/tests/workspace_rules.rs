@@ -2813,3 +2813,58 @@ required-features = ["server"]
     );
     assert_holds(&feature_gated_bin_problems("dummy", &opted_out));
 }
+
+// ── VPO Semantic Conventions Drift Rule ──────────────────────
+
+/// Map a `(component_kind, field.key)` pair from `default_descriptors()` to its
+/// canonical OpenTelemetry attribute ID in `docs/reference/vpo-semconv.yaml`.
+///
+/// Keys prefixed with `<kind>_` (e.g. `tts_leading_silence_ms`, `llm_wait_ms`,
+/// `stt_rtfx`) strip the redundant prefix in dot-notation (`vpo.tts.leading_silence_ms`).
+fn semconv_attr_id(kind: &str, key: &str) -> String {
+    let prefix = format!("{kind}_");
+    let suffix = key.strip_prefix(&prefix).unwrap_or(key);
+    format!("vpo.{kind}.{suffix}")
+}
+
+fn vpo_semconv_problems(
+    descriptors: &[voice_pipes::pipeline::metrics::ComponentMetricDescriptor],
+    semconv_yaml: &str,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for desc in descriptors {
+        for field in &desc.fields {
+            let attr_id = semconv_attr_id(&desc.kind, &field.key);
+            let needle = format!("id: {attr_id}");
+            if !semconv_yaml.contains(&needle) {
+                problems.push(format!(
+                    "docs/reference/vpo-semconv.yaml is missing `{attr_id}` (for {}.{})",
+                    desc.kind, field.key
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Every field in `voice_pipes::pipeline::metrics::default_descriptors()` must
+/// have a matching attribute entry in `docs/reference/vpo-semconv.yaml` so the
+/// OpenTelemetry semantic conventions never drift behind the engine.
+#[test]
+fn every_canonical_metric_descriptor_key_is_in_vpo_semconv() {
+    let semconv = read(&root().join("docs/reference/vpo-semconv.yaml"));
+    let descriptors = voice_pipes::pipeline::metrics::default_descriptors();
+    assert!(
+        !descriptors.is_empty(),
+        "default_descriptors() must not be empty"
+    );
+    assert_holds(&vpo_semconv_problems(&descriptors, &semconv));
+}
+
+#[test]
+fn the_vpo_semconv_rule_catches_a_missing_attribute() {
+    let descriptors = voice_pipes::pipeline::metrics::default_descriptors();
+    let problems = vpo_semconv_problems(&descriptors, "groups: []\n");
+    assert_reports(&problems, "vpo.tts.leading_silence_ms");
+    assert_reports(&problems, "vpo.llm.text_aggregation_ms");
+}

@@ -50,6 +50,7 @@ _ANOMALY_COMPONENT: dict[str, str] = {
     "llm.ttft_high": "llm",
     "llm.throughput_low": "llm",
     "tts.ttfb_high": "tts",
+    "tts.leading_silence_high": "tts",
     "tts.rtf_high": "tts",
     "tts.audio_truncated": "tts",
     "stt.processing_high": "stt",

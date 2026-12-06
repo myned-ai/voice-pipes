@@ -224,6 +224,7 @@ Kinds use the form `<component>.<signal>` and are normative:
 | `llm.ttft_high` | `llm` (`transport` when connect-dominated) | warn¹ | LLM time-to-first-token over target. |
 | `llm.throughput_low` | `llm` | warn | tokens/sec under target (only when not cold, ≥30 completion tokens, generation > 200 ms; `on_critical_path = false` unless TTS starved). |
 | `tts.ttfb_high` | `tts` (or `s2s` in S2S mode) | warn / error | TTS time-to-first-byte over target (only when synthesis completed). |
+| `tts.leading_silence_high` | `tts` | warn (info on cold start) | Leading digital silence (`< −42 dBFS`) before first audible speech frame over target (`on_critical_path = true`). |
 | `tts.rtf_high` | `tts` | warn / error | TTS realtime factor over target (synthesis slower than playback). |
 | `tts.audio_truncated` | `tts` | error | Chars present but ≈no audio (`<100 ms`) — synthesis failure on a non-interrupted turn. |
 | `stt.processing_high` | `stt` | warn | STT transcription latency over target (batch STT only; `on_critical_path` only when post-speech tail > 0). |
@@ -254,7 +255,7 @@ default level and severity bands, (c) specify the exact condition and the target
 ### 5.3 Target rubric & provider-aware resolution
 Anomalies are evaluated against a resolved target set. Resolution order (last wins):
 **baseline defaults → provider/model overrides → caller overrides.** Reference baseline
-(`_DEFAULT_TARGETS`): `ttft_ms 300`, `ttfb_ms 400`, `endpointing_ms 500`, `stt_processing_ms 800`,
+(`_DEFAULT_TARGETS`): `ttft_ms 300`, `ttfb_ms 400`, `tts_leading_silence_ms 200`, `endpointing_ms 500`, `stt_processing_ms 800`,
 `rtf_max 0.6`, `tokens_per_sec_min 30`, `barge_in_rtt_ms 400`, `self_barge_played_ms_max 200`,
 `outlier_total_ms_factor 2.0`.
 
@@ -479,6 +480,7 @@ llm.ttft_high          -> llm        (transport if connect-dominant; info if est
 llm.throughput_low     -> llm        (off critical path unless TTS starved)
 tts.ttfb_high          -> tts        (skipped on interrupted turns; S2S: -> s2s, needs an honest
                                       ttfb_anchor_source, error from 2.5x target — §5.6)
+tts.leading_silence_high -> tts      (warn on warm turns, info on cold start; leading silence before speech onset)
 tts.rtf_high           -> tts
 tts.audio_truncated    -> tts        (error; chars present but <100 ms audio)
 stt.processing_high    -> stt        (skipped for streaming STT)

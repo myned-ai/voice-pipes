@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_TARGETS: dict[str, float] = {
     "ttft_ms": 300,
     "ttfb_ms": 400,
+    "tts_leading_silence_ms": 200,
     "endpointing_ms": 500,
     "stt_processing_ms": 800,
     "draining_handshake_ms": 1500,
@@ -94,6 +95,7 @@ _S2S_TARGETS: dict[str, float] = {
 _DESCRIPTOR_BUDGET_TO_TARGET: dict[str, str] = {
     "ttft_ms": "ttft_ms",
     "ttfb_ms": "ttfb_ms",
+    "tts_leading_silence_ms": "tts_leading_silence_ms",
     "endpointing_ms": "endpointing_ms",
     "processing_ms": "stt_processing_ms",
     "rtf": "rtf_max",

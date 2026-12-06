@@ -530,5 +530,46 @@ class ColdStartTtsGreetingGradingTests(unittest.TestCase):
         self.assertNotIn("tts", verdict["unstable_components"])
 
 
+class TtsLeadingSilenceAnomalyTests(unittest.TestCase):
+    def test_silence_padded_tts_stream_flags_warn_and_blames_tts(self):
+        """A TTS stream with fast raw ttfb_ms (120ms) but 450ms of leading
+        digital silence must emit `tts.leading_silence_high` on the critical path."""
+        t = _turn(1, ttft_ms=150, ttfb_ms=120, completion_tokens=30,
+                  tokens_per_sec=45.0, generation_ms=650)
+        t["tts"]["leading_silence_ms"] = 450.0
+        t["tts"]["audible_ttfb_ms"] = 570.0
+        targets = {**TARGETS, "tts_leading_silence_ms": 200}
+        anoms = _detect_anomalies([t], targets)
+        sil = [a for a in anoms if a["kind"] == "tts.leading_silence_high"]
+        self.assertEqual(len(sil), 1)
+        self.assertEqual(sil[0]["level"], "warn")
+        self.assertIs(sil[0]["on_critical_path"], True)
+        self.assertEqual(sil[0]["observed"], 450.0)
+        self.assertIn("570ms", sil[0]["detail"])
+
+        verdict = _compute_verdict([t], [], anoms, providers={})
+        self.assertEqual(verdict.get("primary_culprit"), "tts")
+
+    def test_cold_start_tts_leading_silence_demoted_to_info(self):
+        t = _turn(1, ttft_ms=150, ttfb_ms=120, completion_tokens=30,
+                  tokens_per_sec=45.0, generation_ms=650)
+        t["tts"]["cold_start"] = True
+        t["tts"]["leading_silence_ms"] = 450.0
+        targets = {**TARGETS, "tts_leading_silence_ms": 200}
+        anoms = _detect_anomalies([t], targets)
+        sil = [a for a in anoms if a["kind"] == "tts.leading_silence_high"]
+        self.assertEqual(len(sil), 1)
+        self.assertEqual(sil[0]["level"], "info")
+
+    def test_normal_leading_silence_does_not_flag(self):
+        t = _turn(1, ttft_ms=150, ttfb_ms=120, completion_tokens=30,
+                  tokens_per_sec=45.0, generation_ms=650)
+        t["tts"]["leading_silence_ms"] = 60.0
+        t["tts"]["audible_ttfb_ms"] = 180.0
+        targets = {**TARGETS, "tts_leading_silence_ms": 200}
+        anoms = _detect_anomalies([t], targets)
+        self.assertEqual([a for a in anoms if a["kind"] == "tts.leading_silence_high"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

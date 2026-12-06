@@ -710,6 +710,7 @@ fn default_output_chunk_frame_ms() -> u32 {
 pub const GRADING_TARGET_KEYS: &[&str] = &[
     "ttft_ms",
     "ttfb_ms",
+    "tts_leading_silence_ms",
     "endpointing_ms",
     "stt_processing_ms",
     "draining_handshake_ms",

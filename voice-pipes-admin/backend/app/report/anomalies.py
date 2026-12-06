@@ -606,6 +606,44 @@ def _detect_anomalies(
                 else:
                     add("tts.ttfb_high", ttfb_ms, targets["ttfb_ms"],
                         "TTS time-to-first-byte above target")
+            # Leading digital silence before first audible speech frame (>= -42 dBFS):
+            # catches silence-padded TTS streams whose raw `ttfb_ms` looks fast
+            # while the caller still waits in dead air before speech onset.
+            lead_sil = tts.get("leading_silence_ms")
+            lead_sil_target = targets.get("tts_leading_silence_ms")
+            if (
+                tts_synthesis_complete
+                and not t.get("interrupted")
+                and isinstance(lead_sil, (int, float))
+                and isinstance(lead_sil_target, (int, float))
+                and lead_sil > lead_sil_target
+            ):
+                audible_ttfb = tts.get("audible_ttfb_ms")
+                audible_clause = (
+                    f" (perceived audible TTFB {audible_ttfb:.0f}ms)"
+                    if isinstance(audible_ttfb, (int, float))
+                    else ""
+                )
+                if tts_is_cold:
+                    add(
+                        "tts.leading_silence_high",
+                        lead_sil,
+                        lead_sil_target,
+                        f"TTS leading silence {lead_sil:.0f}ms above target on cold-start turn"
+                        f"{audible_clause}",
+                        level="info",
+                        on_critical_path=True,
+                    )
+                else:
+                    add(
+                        "tts.leading_silence_high",
+                        lead_sil,
+                        lead_sil_target,
+                        f"TTS emitted {lead_sil:.0f}ms of leading digital silence before speech onset"
+                        f"{audible_clause}",
+                        level="warn",
+                        on_critical_path=True,
+                    )
         # The recogniser's own rules, gated on the recogniser's own warm-up.
         # Nested under the model's `is_cold` they were unreachable whenever
         # the model was cold, which is most first turns.
