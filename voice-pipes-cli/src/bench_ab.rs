@@ -1,29 +1,41 @@
-//! Native `voice-pipes bench-ab` subcommand: one-command A/B TTS benchmarking.
+//! Native `voice-pipes bench-ab` subcommand: provider-agnostic one-command A/B TTS benchmarking.
 //!
 //! Spawns (or reuses) the orchestrator with configured ASR judges, spins up
-//! ephemeral Variant A and Variant B workers (and `pocket-tts` sidecars when
-//! `pocket:...` is given), runs the corpus, prints a head-to-head comparison
-//! table, and optionally opens/keeps the Admin Console alive.
+//! lightweight TTS-only Variant A and Variant B workers (zero unused STT/VAD
+//! models), runs a preset or custom corpus, prints live progress and a
+//! head-to-head winner table, and optionally writes a self-contained offline
+//! HTML report (`--report`) with embedded playable WAV audio.
 
 use std::fmt::Write as _;
+use std::fs::File;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+#[derive(ValueEnum, Clone, Copy, Debug)]
+pub(crate) enum CorpusPreset {
+    /// Clean conversational baseline across short, medium, and long lengths (4 utterances)
+    Plain,
+    /// Numbers, phone numbers, currencies, SEPA IBANs, routing/PIN & flight codes (6 utterances)
+    HardNumerics,
+    /// Plain control + hard numerics + multilingual names + acronyms + punctuation (10 utterances)
+    FullStress,
+}
+
 #[derive(Args, Debug)]
 pub(crate) struct BenchAbArgs {
-    /// Variant A spec: pocket:<lang|yaml|url>, piper:<onnx>, kokoro:<dir>, openai:<url>, or <path.toml>
+    /// Variant A spec: piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
     #[arg(long)]
     pub(crate) a: String,
 
-    /// Variant B spec: pocket:<lang|yaml|url>, piper:<onnx>, kokoro:<dir>, openai:<url>, or <path.toml>
+    /// Variant B spec: piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
     #[arg(long)]
     pub(crate) b: String,
 
@@ -35,15 +47,19 @@ pub(crate) struct BenchAbArgs {
     #[arg(long, default_value = "")]
     pub(crate) name_b: String,
 
-    /// Voice name for Variant A
-    #[arg(long, default_value = "alba")]
-    pub(crate) voice_a: String,
+    /// Optional voice override for Variant A (provider-specific default when omitted)
+    #[arg(long)]
+    pub(crate) voice_a: Option<String>,
 
-    /// Voice name for Variant B
-    #[arg(long, default_value = "alba")]
-    pub(crate) voice_b: String,
+    /// Optional voice override for Variant B (provider-specific default when omitted)
+    #[arg(long)]
+    pub(crate) voice_b: Option<String>,
 
-    /// Path to a corpus TOML file (defaults to built-in 8-utterance suite)
+    /// Built-in corpus preset (used when --corpus is not specified)
+    #[arg(long, value_enum, default_value_t = CorpusPreset::HardNumerics)]
+    pub(crate) preset: CorpusPreset,
+
+    /// Path to a custom corpus TOML file (overrides --preset)
     #[arg(long)]
     pub(crate) corpus: Option<PathBuf>,
 
@@ -59,16 +75,16 @@ pub(crate) struct BenchAbArgs {
     #[arg(long, default_value = "http://127.0.0.1:9090")]
     pub(crate) orchestrator_url: String,
 
-    /// Keep running with the Admin Console (:8000 / :5173) until Ctrl+C
-    #[arg(long)]
-    pub(crate) ui: bool,
+    /// Write a self-contained offline HTML report (with embedded WAV players) to this path
+    #[arg(long, value_name = "PATH")]
+    pub(crate) report: Option<PathBuf>,
 }
 
-struct ChildGuard(Vec<Child>);
+struct ChildGuard(Vec<(String, Child, PathBuf)>);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        for child in &mut self.0 {
+        for (_, child, _) in &mut self.0 {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -109,33 +125,82 @@ async fn url_reachable(client: &reqwest::Client, url: &str) -> bool {
     )
 }
 
-async fn wait_for_url(client: &reqwest::Client, url: &str, label: &str, timeout: Duration) -> Result<()> {
+fn tail_log(path: &Path) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(15);
+    lines.get(start..).unwrap_or(&[]).join("\n")
+}
+
+async fn wait_for_url(
+    client: &reqwest::Client,
+    url: &str,
+    label: &str,
+    timeout: Duration,
+    children: &mut ChildGuard,
+) -> Result<()> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         if url_reachable(client, url).await {
             return Ok(());
+        }
+        for (name, child, log_path) in &mut children.0 {
+            if let Ok(Some(status)) = child.try_wait() {
+                let tail = tail_log(log_path);
+                bail!("{name} exited early ({status}):\n{tail}");
+            }
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
     bail!("timed out waiting for {label} at {url}");
 }
 
-fn default_entries() -> Vec<Value> {
-    vec![
-        json!({"id": "plain-01", "bucket": "short", "class": "plain", "text": "Hello there, how can I help you today?"}),
-        json!({"id": "plain-02", "bucket": "medium", "class": "plain", "text": "I checked the weather forecast for the weekend, and it looks mild with light winds."}),
-        json!({"id": "num-order-01", "bucket": "short", "class": "numerics", "text": "Your order number is 4 8 2 1 9 7."}),
-        json!({"id": "num-price-01", "bucket": "short", "class": "numerics", "text": "Your total comes to $149.95, including tax."}),
-        json!({"id": "num-date-01", "bucket": "short", "class": "numerics", "text": "Your appointment is confirmed for March 14, 2026 at 3:30 PM."}),
-        json!({"id": "num-phone-01", "bucket": "short", "class": "numerics", "text": "Please call us back at 415-890-2314."}),
-        json!({"id": "mixed-code-01", "bucket": "medium", "class": "mixed", "text": "Flight LH 402 departs at gate B12; your confirmation code is XK9-4M2."}),
-        json!({"id": "punct-01", "bucket": "short", "class": "punctuation", "text": "Wait — did you say fifteen, or fifty?"}),
-    ]
+fn preset_entries(preset: CorpusPreset) -> (&'static str, Vec<Value>) {
+    match preset {
+        CorpusPreset::Plain => (
+            "Plain Conversational (4)",
+            vec![
+                json!({"id": "plain-short-01", "bucket": "short", "class": "plain", "text": "Hello there, how can I help you today?"}),
+                json!({"id": "plain-short-02", "bucket": "short", "class": "plain", "text": "Sure, give me just a moment to check that."}),
+                json!({"id": "plain-medium-01", "bucket": "medium", "class": "plain", "text": "I checked the latest weather forecast for the weekend, and it looks like mild temperatures, light winds, and a small chance of rain on Saturday afternoon."}),
+                json!({"id": "plain-long-01", "bucket": "long", "class": "plain", "text": "Voice technology has come a long way over the past decade. What used to require expensive cloud infrastructure can now run entirely on a laptop, with latency low enough to feel like a natural conversation. Done well, the user forgets that they are talking to a machine at all."}),
+            ],
+        ),
+        CorpusPreset::HardNumerics => (
+            "Hard Numerics & Codes (6)",
+            vec![
+                json!({"id": "num-order-01", "bucket": "short", "class": "numerics", "text": "Your order number is 4 8 2 1 9 7."}),
+                json!({"id": "num-phone-01", "bucket": "medium", "class": "numerics", "text": "You can reach our support desk at +1 415 890 2743 between 8:30 AM and 6:00 PM."}),
+                json!({"id": "num-currency-01", "bucket": "medium", "class": "numerics", "text": "Your account ending in 7421 was charged $129.95 on April 30th, 2026; the new monthly rate is $14.99, a 12.5% discount."}),
+                json!({"id": "num-iban-01", "bucket": "short", "class": "numerics", "text": "Please confirm the destination IBAN: DE89 3704 0044 0532 0130 00."}),
+                json!({"id": "num-routing-01", "bucket": "short", "class": "numerics", "text": "The routing number is 021000021 and the verification PIN is 904812."}),
+                json!({"id": "mixed-flight-01", "bucket": "medium", "class": "mixed", "text": "I booked the 9:30 AM flight UA-882 from SFO to JFK on June 12th. Confirmation code: A4K-7H2. Total cost was $478.20."}),
+            ],
+        ),
+        CorpusPreset::FullStress => (
+            "Full Mixed Stress Test (10)",
+            vec![
+                json!({"id": "plain-short-01", "bucket": "short", "class": "plain", "text": "Hello there, how can I help you today?"}),
+                json!({"id": "plain-medium-01", "bucket": "medium", "class": "plain", "text": "I checked the latest weather forecast for the weekend, and it looks like mild temperatures and light winds."}),
+                json!({"id": "num-order-01", "bucket": "short", "class": "numerics", "text": "Your order number is 4 8 2 1 9 7."}),
+                json!({"id": "num-currency-01", "bucket": "medium", "class": "numerics", "text": "Your account ending in 7421 was charged $129.95 on April 30th, 2026; the new monthly rate is $14.99, a 12.5% discount."}),
+                json!({"id": "num-iban-01", "bucket": "short", "class": "numerics", "text": "Please confirm the destination IBAN: DE89 3704 0044 0532 0130 00."}),
+                json!({"id": "num-routing-01", "bucket": "short", "class": "numerics", "text": "The routing number is 021000021 and the verification PIN is 904812."}),
+                json!({"id": "mixed-flight-01", "bucket": "medium", "class": "mixed", "text": "I booked the 9:30 AM flight UA-882 from SFO to JFK on June 12th. Confirmation code: A4K-7H2."}),
+                json!({"id": "mixed-names-01", "bucket": "medium", "class": "mixed", "text": "Dr. Wojciech Zielinski and Sofia Lindqvist are scheduled to meet Jean-Luc Moreau in Zurich at 2:15 PM."}),
+                json!({"id": "mixed-acronyms-01", "bucket": "medium", "class": "mixed", "text": "The voice pipeline runs over gRPC or WebSockets alongside ONNX VAD and SQLite telemetry on CPU."}),
+                json!({"id": "punct-short-01", "bucket": "short", "class": "punctuation", "text": "Wait — really? That's... interesting!"}),
+            ],
+        ),
+    }
 }
 
-fn load_corpus(path: Option<&Path>) -> Result<(String, Vec<Value>)> {
+fn load_corpus(path: Option<&Path>, preset: CorpusPreset) -> Result<(String, Vec<Value>)> {
     let Some(path) = path else {
-        return Ok(("Quick A/B Corpus (8 utterances)".into(), default_entries()));
+        let (name, entries) = preset_entries(preset);
+        return Ok((name.to_string(), entries));
     };
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("read corpus {}", path.display()))?;
@@ -172,9 +237,11 @@ fn judge_config_path(workdir: &Path, judge: &str) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
-fn build_pipeline_toml(name: &str, ws_port: u16, tts_block: &str) -> String {
+/// Minimal TTS-only worker TOML: energy VAD (zero ONNX) and no `[stt]` block
+/// so workers start in milliseconds without loading unused recognisers.
+fn build_tts_only_pipeline_toml(name: &str, ws_port: u16, tts_block: &str) -> String {
     format!(
-        "[pipeline]\nname = \"{name}\"\n\n[pipeline.audit]\nenabled = true\ncaptures_dir = \"captures\"\n\n[transport]\nenabled = true\nport = {ws_port}\n\n[vad]\nmode = \"silero\"\nmodel = \"models/silero_vad.onnx\"\n\n[stt]\nprovider = \"parakeet-tdt\"\nmodel_dir = \"models/parakeet-tdt\"\n\n[turn_detection]\nmode = \"layered\"\nsilence_timeout_ms = 1000\n\n{tts_block}\n\n[[text_processor]]\ntype = \"echo\"\n"
+        "[pipeline]\nname = \"{name}\"\n\n[pipeline.audit]\nenabled = true\ncaptures_dir = \"captures\"\n\n[transport]\nenabled = true\nport = {ws_port}\n\n[vad]\nmode = \"energy\"\n\n[turn_detection]\nmode = \"layered\"\nsilence_timeout_ms = 1000\n\n{tts_block}\n\n[[text_processor]]\ntype = \"echo\"\n"
     )
 }
 
@@ -201,65 +268,13 @@ fn rewrite_transport_port(raw: &str, ws_port: u16) -> String {
     out
 }
 
-fn derive_pocket_voice(yaml_path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(yaml_path).ok()?;
-    for line in text.lines() {
-        if let Some(pos) = line.find("hf://") {
-            let rest = line.get(pos..)?;
-            let token = rest.split_whitespace().next()?;
-            if let Some(slash) = token.rfind('/') {
-                let prefix = token.get(..=slash)?;
-                return Some(format!("{prefix}embeddings/alba.safetensors"));
-            }
-        }
-    }
-    None
-}
-
-async fn start_pocket_sidecar(
-    value: &str,
-    label: &str,
-    voice: &str,
-    client: &reqwest::Client,
-    children: &mut ChildGuard,
-) -> Result<String> {
-    if value.starts_with("http://") || value.starts_with("https://") {
-        return Ok(value.trim_end_matches('/').to_string());
-    }
-    let port = free_port()?;
-    let endpoint = format!("http://127.0.0.1:{port}");
-    let mut cmd = Command::new("uvx");
-    cmd.args(["pocket-tts", "serve", "--host", "127.0.0.1", "--port", &port.to_string()]);
-    let is_yaml = Path::new(value)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"));
-    if is_yaml {
-        let yaml = Path::new(value).canonicalize().with_context(|| format!("find {value}"))?;
-        let def_voice = derive_pocket_voice(&yaml).unwrap_or_else(|| voice.to_string());
-        cmd.arg("--config").arg(&yaml).arg("--default-voice").arg(def_voice);
-    } else {
-        cmd.args(["--language", value, "--default-voice", voice]);
-    }
-    cmd.env("NO_PROXY", "127.0.0.1,localhost")
-        .env("no_proxy", "127.0.0.1,localhost")
-        .env("HF_HUB_DISABLE_XET", "1")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    println!("  Starting pocket-tts sidecar ({value}) on {endpoint} ...");
-    children.0.push(cmd.spawn().context("spawn `uvx pocket-tts serve`")?);
-    wait_for_url(client, &format!("{endpoint}/health"), label, Duration::from_secs(180)).await?;
-    Ok(endpoint)
-}
-
-async fn prepare_variant(
+fn prepare_variant(
     spec: &str,
     label: &str,
     custom_name: &str,
-    voice: &str,
+    voice: Option<&str>,
     tmp_dir: &Path,
     orch_url: &str,
-    client: &reqwest::Client,
-    children: &mut ChildGuard,
 ) -> Result<PreparedVariant> {
     let ws_port = free_port()?;
     let dbg_port = free_port()?;
@@ -289,48 +304,46 @@ async fn prepare_variant(
             };
             (name, rewrite_transport_port(&raw, ws_port))
         }
-        "pocket" => {
-            let endpoint = start_pocket_sidecar(value, label, voice, client, children).await?;
-            let tts = format!(
-                "[tts]\nprovider = \"pocket-http\"\nendpoint = \"{endpoint}\"\nvoice = \"{voice}\"\n\n[tts.options]\nmax_concurrent = 1"
-            );
-            let name = if custom_name.is_empty() {
-                format!("Pocket ({value})")
-            } else {
-                custom_name.to_string()
-            };
-            (name, build_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
-        }
         "piper" => {
             let posix = value.replace('\\', "/");
             let tts = format!("[tts]\nprovider = \"piper\"\nmodel_path = \"{posix}\"");
-            let name = if custom_name.is_empty() {
-                format!("Piper ({value})")
-            } else {
-                custom_name.to_string()
-            };
-            (name, build_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
+            let name = if custom_name.is_empty() { format!("Piper ({value})") } else { custom_name.to_string() };
+            (name, build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
         }
         "kokoro" => {
             let posix = value.replace('\\', "/");
-            let tts = format!("[tts]\nprovider = \"kokoro\"\nmodel_dir = \"{posix}\"\nvoice = \"{voice}\"");
-            let name = if custom_name.is_empty() {
-                format!("Kokoro ({voice})")
-            } else {
-                custom_name.to_string()
-            };
-            (name, build_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
+            let v = voice.unwrap_or("af_heart");
+            let tts = format!("[tts]\nprovider = \"kokoro\"\nmodel_dir = \"{posix}\"\nvoice = \"{v}\"");
+            let name = if custom_name.is_empty() { format!("Kokoro ({v})") } else { custom_name.to_string() };
+            (name, build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
         }
         "openai" | "http" => {
-            let tts = format!("[tts]\nprovider = \"openai\"\nendpoint = \"{value}\"\nvoice = \"{voice}\"");
-            let name = if custom_name.is_empty() {
-                format!("OpenAI-Compat ({value})")
-            } else {
-                custom_name.to_string()
-            };
-            (name, build_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
+            let v = voice.unwrap_or("alloy");
+            let tts = format!("[tts]\nprovider = \"openai\"\nendpoint = \"{value}\"\nvoice = \"{v}\"");
+            let name = if custom_name.is_empty() { format!("OpenAI-Compat ({value})") } else { custom_name.to_string() };
+            (name, build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
         }
-        _ => bail!("unsupported spec {spec:?}; expected pocket:, piper:, kokoro:, openai:, or <path.toml>"),
+        "pocket-http" => {
+            let voice_line = voice.map_or_else(String::new, |v| format!("\nvoice = \"{v}\""));
+            let tts = format!("[tts]\nprovider = \"pocket-http\"\nendpoint = \"{value}\"{voice_line}\n\n[tts.options]\nmax_concurrent = 1");
+            let name = if custom_name.is_empty() { format!("Pocket-HTTP ({value})") } else { custom_name.to_string() };
+            (name, build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
+        }
+        "elevenlabs" => {
+            let v = voice.unwrap_or(value);
+            let tts = format!("[tts]\nprovider = \"elevenlabs\"\nvoice = \"{v}\"");
+            let name = if custom_name.is_empty() { format!("ElevenLabs ({v})") } else { custom_name.to_string() };
+            (name, build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
+        }
+        "gemini" => {
+            let v = voice.unwrap_or(value);
+            let tts = format!("[tts]\nprovider = \"gemini\"\nvoice = \"{v}\"");
+            let name = if custom_name.is_empty() { format!("Gemini TTS ({v})") } else { custom_name.to_string() };
+            (name, build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts))
+        }
+        _ => bail!(
+            "unsupported spec {spec:?}; expected piper:, kokoro:, openai:, pocket-http:, elevenlabs:, gemini:, or <path.toml>"
+        ),
     };
 
     std::fs::write(&pipeline_toml, pipeline_body)?;
@@ -349,14 +362,20 @@ async fn prepare_variant(
     })
 }
 
-fn spawn_vp(exe: &Path, workdir: &Path, args: &[&str]) -> Result<Child> {
+fn spawn_vp_logged(
+    exe: &Path,
+    workdir: &Path,
+    args: &[&str],
+    log_path: &Path,
+) -> Result<Child> {
+    let stderr_file = File::create(log_path)?;
     Command::new(exe)
         .args(args)
         .current_dir(workdir)
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .with_context(|| format!("spawn {} {}", exe.display(), args.join(" ")))
 }
@@ -367,12 +386,15 @@ async fn ensure_orchestrator(
     workdir: &Path,
     orch_url: &str,
     judges: &str,
+    tmp_dir: &Path,
     children: &mut ChildGuard,
 ) -> Result<()> {
     if url_reachable(client, &format!("{orch_url}/api/v1/workers")).await {
         println!("[1/4] Reusing running orchestrator at {orch_url}");
         return Ok(());
     }
+    let log_path = tmp_dir.join("orchestrator.log");
+    let stderr_file = File::create(&log_path)?;
     let mut cmd = Command::new(exe);
     cmd.arg("orchestrate");
     if !judges.eq_ignore_ascii_case("none") {
@@ -388,10 +410,10 @@ async fn ensure_orchestrator(
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::from(stderr_file));
     println!("[1/4] Starting orchestrator at {orch_url} ...");
-    children.0.push(cmd.spawn().context("spawn orchestrator")?);
-    wait_for_url(client, &format!("{orch_url}/api/v1/workers"), "orchestrator", Duration::from_secs(60)).await
+    children.0.push(("orchestrator".into(), cmd.spawn().context("spawn orchestrator")?, log_path));
+    wait_for_url(client, &format!("{orch_url}/api/v1/workers"), "orchestrator", Duration::from_secs(60), children).await
 }
 
 async fn wait_for_workers(
@@ -399,9 +421,15 @@ async fn wait_for_workers(
     orch_url: &str,
     tag_a: &str,
     tag_b: &str,
+    children: &mut ChildGuard,
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(90);
     while Instant::now() < deadline {
+        for (name, child, log_path) in &mut children.0 {
+            if let Ok(Some(status)) = child.try_wait() {
+                bail!("{name} exited early ({status}):\n{}", tail_log(log_path));
+            }
+        }
         if let Ok(resp) = client.get(format!("{orch_url}/api/v1/workers")).send().await
             && let Ok(body) = resp.json::<Value>().await
             && let Some(arr) = body.get("data").and_then(Value::as_array)
@@ -423,12 +451,55 @@ async fn wait_for_workers(
                 return Ok(());
             }
         }
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    bail!("timed out waiting for Variant A and Variant B workers to register");
+    let logs: String = children
+        .0
+        .iter()
+        .map(|(n, _, p)| format!("--- {n} ---\n{}", tail_log(p)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    bail!("timed out waiting for Variant A and Variant B workers to register:\n{logs}");
 }
 
-fn print_summary(results: &Value, exp_id: &str, orch_url: &str) {
+fn compute_winner_line(results: &Value) -> String {
+    let Some(variants) = results.get("variant_results").and_then(Value::as_array) else {
+        return "Benchmark complete".into();
+    };
+    let (Some(a), Some(b)) = (variants.first(), variants.get(1)) else {
+        return "Benchmark complete".into();
+    };
+    let name_a = a.get("variant_name").and_then(Value::as_str).unwrap_or("Variant A");
+    let name_b = b.get("variant_name").and_then(Value::as_str).unwrap_or("Variant B");
+    let sa = a.get("summary").unwrap_or(&Value::Null);
+    let sb = b.get("summary").unwrap_or(&Value::Null);
+
+    if let (Some(wa), Some(wb)) = (
+        sa.get("avg_wer").and_then(Value::as_f64),
+        sb.get("avg_wer").and_then(Value::as_f64),
+    ) && (wa - wb).abs() > 0.002
+    {
+        return if wb < wa {
+            format!("Winner: {name_b} ({:.1} pp lower WER)", (wa - wb) * 100.0)
+        } else {
+            format!("Winner: {name_a} ({:.1} pp lower WER)", (wb - wa) * 100.0)
+        };
+    }
+    if let (Some(la), Some(lb)) = (
+        sa.get("p50_tts_audible_ttfb_ms").or_else(|| sa.get("p50_tts_ttfb_ms")).and_then(Value::as_f64),
+        sb.get("p50_tts_audible_ttfb_ms").or_else(|| sb.get("p50_tts_ttfb_ms")).and_then(Value::as_f64),
+    ) && (la - lb).abs() >= 5.0
+    {
+        return if lb < la {
+            format!("Winner: {name_b} ({:.0} ms faster P50 TTFB)", la - lb)
+        } else {
+            format!("Winner: {name_a} ({:.0} ms faster P50 TTFB)", lb - la)
+        };
+    }
+    format!("Close tie between {name_a} and {name_b}")
+}
+
+fn print_summary(results: &Value, winner_line: &str) {
     println!("\n[4/4] Results:");
     println!("{:<34} {:>8} {:>8} {:>7} {:>9} {:>6}", "Variant", "TTFB ms", "Audible", "RTF", "Avg WER", "Fail%");
     println!("{}", "-".repeat(78));
@@ -444,8 +515,7 @@ fn print_summary(results: &Value, exp_id: &str, orch_url: &str) {
             println!("{name:<34} {ttfb:>8} {aud:>8} {rtf:>7} {wer:>9} {fail:>6}");
         }
     }
-    println!("\nAdmin UI: http://127.0.0.1:5173/benchmarks/{exp_id}");
-    println!("JSON API: {orch_url}/api/v1/benchmark/experiments/{exp_id}/results");
+    println!("\n=> {winner_line}");
 }
 
 pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
@@ -453,24 +523,26 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
     let exe = std::env::current_exe().context("resolve current voice-pipes executable")?;
     let workdir = find_vp_workdir();
     let orch_url = args.orchestrator_url.trim_end_matches('/').to_string();
-    let (corpus_name, entries) = load_corpus(args.corpus.as_deref())?;
+    let (corpus_name, entries) = load_corpus(args.corpus.as_deref(), args.preset)?;
 
     let tmp = TempDir::new().context("create temp dir for bench-ab configs")?;
     let mut children = ChildGuard(Vec::new());
 
-    ensure_orchestrator(&client, &exe, &workdir, &orch_url, &args.judges, &mut children).await?;
+    ensure_orchestrator(&client, &exe, &workdir, &orch_url, &args.judges, tmp.path(), &mut children).await?;
 
-    println!("[2/4] Preparing & starting Variant A and Variant B workers ...");
-    let va = prepare_variant(&args.a, "A", &args.name_a, &args.voice_a, tmp.path(), &orch_url, &client, &mut children).await?;
-    let vb = prepare_variant(&args.b, "B", &args.name_b, &args.voice_b, tmp.path(), &orch_url, &client, &mut children).await?;
+    println!("[2/4] Starting lightweight TTS-only Variant A and Variant B workers ...");
+    let va = prepare_variant(&args.a, "A", &args.name_a, args.voice_a.as_deref(), tmp.path(), &orch_url)?;
+    let vb = prepare_variant(&args.b, "B", &args.name_b, args.voice_b.as_deref(), tmp.path(), &orch_url)?;
 
     let va_cfg = va.pipeline_toml.to_string_lossy().into_owned();
     let va_wcfg = va.worker_toml.to_string_lossy().into_owned();
     let vb_cfg = vb.pipeline_toml.to_string_lossy().into_owned();
     let vb_wcfg = vb.worker_toml.to_string_lossy().into_owned();
-    children.0.push(spawn_vp(&exe, &workdir, &["--config", &va_cfg, "serve", "--worker-config", &va_wcfg])?);
-    children.0.push(spawn_vp(&exe, &workdir, &["--config", &vb_cfg, "serve", "--worker-config", &vb_wcfg])?);
-    wait_for_workers(&client, &orch_url, &va.tag, &vb.tag).await?;
+    let log_a = tmp.path().join("worker-A.log");
+    let log_b = tmp.path().join("worker-B.log");
+    children.0.push(("worker-A".into(), spawn_vp_logged(&exe, &workdir, &["--config", &va_cfg, "serve", "--worker-config", &va_wcfg], &log_a)?, log_a));
+    children.0.push(("worker-B".into(), spawn_vp_logged(&exe, &workdir, &["--config", &vb_cfg, "serve", "--worker-config", &vb_wcfg], &log_b)?, log_b));
+    wait_for_workers(&client, &orch_url, &va.tag, &vb.tag, &mut children).await?;
 
     println!("[3/4] Running '{corpus_name}' ({} utterances x {} reps) ...", entries.len(), args.reps);
     let suite_resp: Value = client
@@ -483,10 +555,11 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         .send().await?.error_for_status()?.json().await?;
     let suite_id = suite_resp.pointer("/data/id").and_then(Value::as_str).context("missing suite id")?.to_string();
 
+    let title = format!("{} vs {}", va.display_name, vb.display_name);
     let exp_resp: Value = client
         .post(format!("{orch_url}/api/v1/benchmark/experiments"))
         .json(&json!({
-            "name": format!("{} vs {}", va.display_name, vb.display_name),
+            "name": title,
             "description": format!("Quick A/B: {} vs {}", args.a, args.b),
             "test_suite_id": suite_id,
             "repetitions": args.reps,
@@ -500,21 +573,35 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
 
     client.post(format!("{orch_url}/api/v1/benchmark/experiments/{exp_id}/run")).json(&json!({})).send().await?.error_for_status()?;
 
+    let mut ticks: u32 = 0;
     loop {
         let st_resp: Value = client.get(format!("{orch_url}/api/v1/benchmark/experiments/{exp_id}")).send().await?.json().await?;
-        match st_resp.pointer("/data/status").and_then(Value::as_str) {
-            Some("complete" | "failed") => break,
-            _ => tokio::time::sleep(Duration::from_secs(2)).await,
+        if matches!(
+            st_resp.pointer("/data/status").and_then(Value::as_str),
+            Some("complete" | "failed")
+        ) {
+            break;
         }
+        ticks = ticks.saturating_add(1);
+        if ticks.is_multiple_of(3) {
+            println!("      still running ({}s) ...", ticks * 2);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
     let res_resp: Value = client.get(format!("{orch_url}/api/v1/benchmark/experiments/{exp_id}/results")).send().await?.json().await?;
     let results = res_resp.get("data").context("missing results data")?;
-    print_summary(results, &exp_id, &orch_url);
+    let winner_line = compute_winner_line(results);
+    print_summary(results, &winner_line);
 
-    if args.ui {
-        println!("\nPress Ctrl+C to stop the orchestrator & workers ...");
-        let _ = tokio::signal::ctrl_c().await;
+    if let Some(report_path) = &args.report {
+        crate::bench_ab_report::write_html_report(report_path, &title, &winner_line, results)?;
+        println!("HTML Report: {}", report_path.display());
+    }
+    if url_reachable(&client, "http://127.0.0.1:5173").await {
+        println!("Admin UI   : http://127.0.0.1:5173/benchmarks/{exp_id}");
+    } else if url_reachable(&client, "http://127.0.0.1:3000").await {
+        println!("Admin UI   : http://localhost:3000/benchmarks/{exp_id}");
     }
     Ok(())
 }

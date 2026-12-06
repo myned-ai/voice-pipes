@@ -1,12 +1,13 @@
 # Benchmarking Quickstart (A/B TTS & Multi-Judge WER)
 
 **Status:** active
-**Last verified:** 2026-12-05
+**Last verified:** 2026-12-06
 **Owner:** Docs
 
-Drop in two models, checkpoints, or endpoints and run a head-to-head A/B TTS
-benchmark with automated multi-judge round-trip WER/CER scoring, side-by-side
-audio/diff review, and offline HTML/Markdown reports.
+Drop in any two TTS models, voices, HTTP endpoints, or pipeline TOMLs and run a
+head-to-head A/B benchmark with automated multi-judge round-trip WER/CER
+scoring, side-by-side audio/diff review, and a self-contained offline HTML
+report — all from one native `voice-pipes` command.
 
 > For the full REST API schema, E2E / barge-in / synthetic-caller scenarios, and
 > storage layout, see [Benchmarking and Evals](benchmarking-and-evals.md) and
@@ -16,54 +17,42 @@ audio/diff review, and offline HTML/Markdown reports.
 
 ## Fastest Way: One Command (`voice-pipes bench-ab`)
 
-No Python wrapper, no manual worker TOMLs, no port juggling, and no 5 separate
-terminals. `voice-pipes bench-ab` is built right into the `voice-pipes` binary:
-it auto-allocates free ports, starts any needed sidecars, workers, and the
-orchestrator (or reuses a running one), runs your corpus, and prints the
-comparison table + Admin UI link.
+No Python, no manual worker TOMLs, no port juggling, and no Admin Console
+required to listen to A/B audio. `voice-pipes bench-ab` starts lightweight
+TTS-only workers (zero unused STT/VAD model loading), runs a curated or custom
+corpus, scores with Whisper + Parakeet judges, prints the winner table, and
+writes a standalone `--report report.html` with embedded playable WAVs.
 
 ### 1. Build `voice-pipes` once (with your TTS & ASR judge plugins)
 
 **PowerShell (Windows):**
 
 ```powershell
-# CPU build (Parakeet + Whisper judges, Piper + Kokoro + Pocket-TTS)
+# CPU build (Parakeet + Whisper judges, Piper + Kokoro TTS)
 cargo build --release -p voice-pipes-cli `
-  --features stt-parakeet,stt-whisper,tts-piper,tts-kokoro,tts-pocket
+  --features stt-parakeet,stt-whisper,tts-piper,tts-kokoro
 
-# With NVIDIA CUDA for Whisper large-v3 / large-v3-turbo judging
+# With NVIDIA CUDA for fast Whisper large-v3 / large-v3-turbo judging
 cargo build --release -p voice-pipes-cli `
-  --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro,tts-pocket
+  --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro
 ```
 
 **Bash / `sh` (Linux / macOS):**
 
 ```sh
-# CPU build (Parakeet + Whisper judges, Piper + Kokoro + Pocket-TTS)
+# CPU build (Parakeet + Whisper judges, Piper + Kokoro TTS)
 cargo build --release -p voice-pipes-cli \
-  --features stt-parakeet,stt-whisper,tts-piper,tts-kokoro,tts-pocket
+  --features stt-parakeet,stt-whisper,tts-piper,tts-kokoro
 
-# With NVIDIA CUDA for Whisper large-v3 / large-v3-turbo judging
+# With NVIDIA CUDA for fast Whisper large-v3 / large-v3-turbo judging
 cargo build --release -p voice-pipes-cli \
-  --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro,tts-pocket
+  --features stt-parakeet,stt-whisper-cuda,tts-piper,tts-kokoro
 ```
 
-Optional — fetch the Whisper ONNX judge model (`whisper-large-v3-turbo` quantized, ~1 GB):
-
-**PowerShell (Windows):**
-
-```powershell
-.\scripts\download-whisper.ps1 -OutDir voice-pipes\models\whisper
-```
-
-**Bash / `sh` (Linux / macOS):**
+Optional — fetch the Whisper ONNX judge model (`whisper-large-v3-turbo` quantized, ~1 GB) on any OS:
 
 ```sh
-mkdir -p voice-pipes/models/whisper/onnx
-BASE="https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/main"
-curl -fL "$BASE/tokenizer.json" -o voice-pipes/models/whisper/tokenizer.json
-curl -fL "$BASE/onnx/encoder_model_quantized.onnx" -o voice-pipes/models/whisper/onnx/encoder_model_quantized.onnx
-curl -fL "$BASE/onnx/decoder_model_merged_quantized.onnx" -o voice-pipes/models/whisper/onnx/decoder_model_merged_quantized.onnx
+voice-pipes models fetch whisper
 ```
 
 ### 2. Run an A/B benchmark in one command
@@ -71,61 +60,73 @@ curl -fL "$BASE/onnx/decoder_model_merged_quantized.onnx" -o voice-pipes/models/
 **PowerShell (Windows):**
 
 ```powershell
-# Compare a base Pocket-TTS model vs. your fine-tuned YAML checkpoint:
+# Compare two local Piper voices (built-in hard-numerics preset + offline HTML report):
 .\target\release\voice-pipes.exe bench-ab `
-  --a pocket:english_2026-10 `
-  --b pocket:.\my-finetuned.yaml `
-  --ui
+  --a piper:models/en_US-lessac-medium.onnx `
+  --b piper:models/en_US-amy-medium.onnx `
+  --preset hard-numerics `
+  --report report.html
 
-# Compare two local Piper voices:
+# Compare Piper vs. Kokoro on the full stress-test preset:
 .\target\release\voice-pipes.exe bench-ab `
-  --a piper:models/piper/en_US-lessac-medium.onnx `
-  --b piper:models/piper/en_US-amy-medium.onnx `
-  --ui
+  --a piper:models/en_US-lessac-medium.onnx `
+  --b kokoro:models/kokoro --voice-b af_heart `
+  --preset full-stress `
+  --report report.html
 
-# Compare two existing pipeline TOMLs with a custom corpus & judges:
+# Compare two HTTP / sidecar endpoints (e.g. OpenAI-compatible or Pocket-HTTP) or TOMLs:
 .\target\release\voice-pipes.exe bench-ab `
-  --a variant-a.toml `
-  --b variant-b.toml `
+  --a openai:http://127.0.0.1:8001 `
+  --b openai:http://127.0.0.1:8002 `
   --corpus my-corpus.toml `
   --judges whisper,parakeet `
   --reps 3 `
-  --ui
+  --report report.html
 ```
 
 **Bash / `sh` (Linux / macOS):**
 
 ```sh
-# Compare a base Pocket-TTS model vs. your fine-tuned YAML checkpoint:
+# Compare two local Piper voices (built-in hard-numerics preset + offline HTML report):
 ./target/release/voice-pipes bench-ab \
-  --a pocket:english_2026-10 \
-  --b pocket:./my-finetuned.yaml \
-  --ui
+  --a piper:models/en_US-lessac-medium.onnx \
+  --b piper:models/en_US-amy-medium.onnx \
+  --preset hard-numerics \
+  --report report.html
 
-# Compare two local Piper voices:
+# Compare Piper vs. Kokoro on the full stress-test preset:
 ./target/release/voice-pipes bench-ab \
-  --a piper:models/piper/en_US-lessac-medium.onnx \
-  --b piper:models/piper/en_US-amy-medium.onnx \
-  --ui
+  --a piper:models/en_US-lessac-medium.onnx \
+  --b kokoro:models/kokoro --voice-b af_heart \
+  --preset full-stress \
+  --report report.html
 
-# Compare two existing pipeline TOMLs with a custom corpus & judges:
+# Compare two HTTP / sidecar endpoints (e.g. OpenAI-compatible or Pocket-HTTP) or TOMLs:
 ./target/release/voice-pipes bench-ab \
-  --a variant-a.toml \
-  --b variant-b.toml \
+  --a openai:http://127.0.0.1:8001 \
+  --b openai:http://127.0.0.1:8002 \
   --corpus my-corpus.toml \
   --judges whisper,parakeet \
   --reps 3 \
-  --ui
+  --report report.html
 ```
 
 Supported `--a` / `--b` specs:
-- `pocket:<language|config.yaml|http://url>` — auto-launches `uvx pocket-tts serve` on a free port (or connects to an already-running endpoint).
 - `piper:<model.onnx>` — local Piper VITS voice.
-- `kokoro:<model_dir>` — local Kokoro-82M voice.
-- `openai:<http://url>` — any OpenAI-compatible TTS endpoint.
-- `<path.toml>` — any full Voice Pipes pipeline TOML (its `[transport]` port is automatically reassigned so A and B never collide).
+- `kokoro:<model_dir>` — local Kokoro-82M voice (default voice `af_heart`, override with `--voice-a`/`--voice-b`).
+- `openai:<http://url>` — any OpenAI-compatible TTS endpoint (default voice `alloy`).
+- `pocket-http:<http://url>` — any running Pocket-TTS HTTP sidecar endpoint.
+- `elevenlabs:<voice>` / `gemini:<voice>` — hosted TTS providers.
+- `<path.toml>` — any full Voice Pipes pipeline TOML (its `[transport].port` is automatically reassigned so A and B never collide).
 
-Pass `--ui` to keep the orchestrator/workers alive and open the live results link printed at the end (`http://127.0.0.1:5173/benchmarks/<experiment_id>`).
+Built-in `--preset` options (matching the Admin UI wizard):
+- `plain` (4 utterances: short/medium/long conversational baseline)
+- `hard-numerics` (6 utterances: order IDs, phone numbers, currencies, IBANs, routing/PINs, flight codes — default)
+- `full-stress` (10 utterances: plain + hard numerics + multilingual names + acronyms + punctuation)
+
+Double-click `report.html` to listen to every utterance side by side with inline
+diffs — or open the Admin Console URL printed automatically if the Admin UI is
+running.
 
 ---
 
@@ -153,9 +154,7 @@ Then open **http://localhost:3000/benchmarks** and click **New A/B TTS Test**.
 
 ## Custom Corpus Format (`--corpus`)
 
-By default `voice-pipes bench-ab` uses a built-in 8-utterance suite (plain prose,
-numbers, dates, currencies, phone numbers, and codes). To pass your own corpus,
-create a TOML file (`schema_version = 1`):
+To pass your own corpus instead of `--preset`, create a TOML file (`schema_version = 1`):
 
 ```toml
 schema_version = 1
@@ -178,7 +177,7 @@ text = "Your order number is 4 8 2 1 9 7."
 
 ## Interpret & Share Results
 
-When the run completes, the **Results** tab opens with:
+In the Admin Console **Results** tab (and in `--report report.html`):
 
 - **Head-to-Head Comparison Banner:** Overall winner verdict, per-metric win
   counts, exact deltas (WER, Human-Adjusted WER, P50/P95 TTFB, P50 Audible
@@ -205,9 +204,8 @@ When the run completes, the **Results** tab opens with:
   `--tts-scorer-config` judges to re-score the persisted WAVs directly.
 - **Shareable Exports:**
   - **Copy Markdown:** GitHub-flavored summary table ready for PRs and issues.
-  - **Export HTML:** Self-contained offline `.html` report with base64-embedded
-    WAV `<audio>` players so anyone can listen and review without running Voice
-    Pipes.
+  - **Export HTML** (or `--report report.html` from CLI): Self-contained offline
+    `.html` report with base64-embedded WAV `<audio>` players.
 
 ---
 

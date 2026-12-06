@@ -10,13 +10,15 @@ pub fn wizard_choices() -> Vec<WizardChoice> {
     vec![
         WizardChoice::new(
             "Whisper (Local ONNX, Batch / Benchmark)",
-            WizardDeploy::LocalManual,
+            WizardDeploy::Registry {
+                key: "whisper".into(),
+            },
         )
         .with_feature(Some(FEATURE.into()))
         .with_fields(vec![WizardField::path(
             "model_dir",
             "Whisper ONNX model directory path",
-            "models/whisper-large-v3",
+            "models/whisper",
         )])
         .with_menu_rank(5),
     ]

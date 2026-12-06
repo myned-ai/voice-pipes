@@ -5600,10 +5600,12 @@ name = "voice-pipes-cli"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "mimalloc",
  "parking_lot",
  "proc-macro2",
+ "reqwest",
  "serde",
  "serde_json",
  "syn 2.0.118",
@@ -5629,6 +5631,7 @@ dependencies = [
  "voice-pipes-stt-nemotron",
  "voice-pipes-stt-nemotron35",
  "voice-pipes-stt-parakeet",
+ "voice-pipes-stt-whisper",
  "voice-pipes-transport-twilio",
  "voice-pipes-tts-elevenlabs",
  "voice-pipes-tts-gemini",
@@ -5903,6 +5906,23 @@ dependencies = [
  "hound",
  "ort",
  "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "voice-pipes-onnx",
+ "voice-pipes-sdk",
+]
+
+[[package]]
+name = "voice-pipes-stt-whisper"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "hound",
+ "ort",
+ "rustfft",
+ "serde_json",
+ "tokenizers",
  "tokio",
  "tokio-util",
  "tracing",

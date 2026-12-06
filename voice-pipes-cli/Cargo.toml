@@ -192,6 +192,7 @@ voice-pipes-codec-opus = { workspace = true, optional = true }
 
 mimalloc.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 clap = { workspace = true, features = ["derive"] }
 reqwest = { workspace = true, features = ["json"] }
 serde.workspace = true

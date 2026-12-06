@@ -22,6 +22,7 @@ use audit::AuditSink;
 use config::PipelineConfig;
 
 mod bench_ab;
+mod bench_ab_report;
 mod verify_audio;
 
 /// Voice Pipes -- local voice pipeline

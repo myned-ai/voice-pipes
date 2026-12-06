@@ -18,10 +18,10 @@ class TestTtsOnlyNotFailed(unittest.TestCase):
             (sdir / "events.jsonl").write_text("", encoding="utf-8")
             meta = {
                 "id": "sess-tts-only",
-                "pipeline_name": "bench-pocket-base",
+                "pipeline_name": "bench-tts-a",
                 "start_time": "2026-12-05T00:36:23+00:00",
                 "tags": ["benchmark", "tts_only"],
-                "tts_provider": "pocket-http",
+                "tts_provider": "piper",
             }
 
             res = _compute_session_rollup(sdir, meta, lite=True)
