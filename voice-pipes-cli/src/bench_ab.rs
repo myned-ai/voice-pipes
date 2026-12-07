@@ -586,7 +586,10 @@ async fn wait_for_workers(
         .send()
         .await
             && let Ok(body) = resp.json::<Value>().await
-            && let Some(arr) = body.get("data").and_then(Value::as_array)
+            && let Some(arr) = body
+                .pointer("/data/items")
+                .or_else(|| body.get("data"))
+                .and_then(Value::as_array)
         {
             let mut has_a = false;
             let mut has_b = false;
