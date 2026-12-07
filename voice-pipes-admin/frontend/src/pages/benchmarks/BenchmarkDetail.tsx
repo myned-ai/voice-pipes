@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useParams, Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, Loader2, FlaskConical, Settings, BarChart3, BarChart2, Copy, Check, RefreshCw, Square, Download } from 'lucide-react';
+import { ArrowLeft, Loader2, FlaskConical, Settings, BarChart3, BarChart2, Copy, Check, RefreshCw, Square, Download, Sparkles } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import { API_BASE } from '../../config/api';
 import type { VariantResults } from '../../components/benchmark/types';
@@ -13,7 +13,7 @@ import {
   rescoreExperimentApi,
   cancelExperimentApi,
 } from './useBenchmarkApi';
-import { buildExperimentMarkdown } from '../../components/benchmark/exportMarkdown';
+import { buildExperimentMarkdown, buildExperimentLlmReport } from '../../components/benchmark/exportMarkdown';
 import { buildStandaloneHtmlReport, fetchEmbeddedAudio } from '../../components/benchmark/exportHtml';
 import VariantCard from '../../components/benchmark/VariantCard';
 import ConfigComparisonTable from '../../components/benchmark/ConfigComparisonTable';
@@ -72,6 +72,7 @@ export default function BenchmarkDetail() {
   const [selectedScenario, setSelectedScenario] = useState<string | null>(null);
   const [drawerVariant, setDrawerVariant] = useState<{ id: string; name: string } | null>(null);
   const [copiedMd, setCopiedMd] = useState(false);
+  const [copiedLlm, setCopiedLlm] = useState(false);
   const [rescoring, setRescoring] = useState(false);
   const [rescoreError, setRescoreError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -149,6 +150,18 @@ export default function BenchmarkDetail() {
       await navigator.clipboard.writeText(md);
       setCopiedMd(true);
       setTimeout(() => setCopiedMd(false), 2000);
+    } catch {
+      // Clipboard unavailable in insecure context — ignore silently.
+    }
+  };
+
+  const handleCopyForLlm = async () => {
+    if (!results) return;
+    const report = buildExperimentLlmReport(experiment, results);
+    try {
+      await navigator.clipboard.writeText(report);
+      setCopiedLlm(true);
+      setTimeout(() => setCopiedLlm(false), 2000);
     } catch {
       // Clipboard unavailable in insecure context — ignore silently.
     }
@@ -255,6 +268,19 @@ export default function BenchmarkDetail() {
             >
               {copiedMd ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
               {copiedMd ? 'Copied Markdown' : 'Copy Markdown'}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyForLlm}
+              title="Copy full per-utterance transcripts, per-judge WER/CER, latencies, and human reviews formatted for LLM analysis"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                isDark
+                  ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/20'
+                  : 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+              }`}
+            >
+              {copiedLlm ? <Check size={12} className="text-emerald-400" /> : <Sparkles size={12} />}
+              {copiedLlm ? 'Copied for LLM' : 'Copy for LLM'}
             </button>
             <button
               type="button"
