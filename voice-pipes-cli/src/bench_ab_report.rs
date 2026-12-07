@@ -41,20 +41,35 @@ fn render_diff_html(entry: &Value) -> String {
         let mut out = String::new();
         for (j_name, j_val) in judges {
             let wer = fmt_opt_pct(j_val.get("wer").and_then(Value::as_f64));
-            let _ = write!(out, "<div class='tx'><span class='j'>{}: ({wer})</span> ", esc_html(j_name));
+            let _ = write!(
+                out,
+                "<div class='tx'><span class='j'>{}: ({wer})</span> ",
+                esc_html(j_name)
+            );
             if let Some(tokens) = j_val.get("diff").and_then(Value::as_array)
                 && !tokens.is_empty()
             {
                 for tok in tokens {
                     let txt = esc_html(tok.get("text").and_then(Value::as_str).unwrap_or(""));
                     match tok.get("kind").and_then(Value::as_str) {
-                        Some("del") => { let _ = write!(out, "<del>{txt}</del> "); }
-                        Some("ins") => { let _ = write!(out, "<mark>{txt}</mark> "); }
-                        _ => { let _ = write!(out, "{txt} "); }
+                        Some("del") => {
+                            let _ = write!(out, "<del>{txt}</del> ");
+                        }
+                        Some("ins") => {
+                            let _ = write!(out, "<mark>{txt}</mark> ");
+                        }
+                        _ => {
+                            let _ = write!(out, "{txt} ");
+                        }
                     }
                 }
             } else {
-                let tx = esc_html(j_val.get("transcript").and_then(Value::as_str).unwrap_or(""));
+                let tx = esc_html(
+                    j_val
+                        .get("transcript")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                );
                 let _ = write!(out, "<em>{tx}</em>");
             }
             out.push_str("</div>");
@@ -97,13 +112,21 @@ fn render_cell_html(entry: Option<&Value>) -> String {
 fn write_summary_table(html: &mut String, variants: &[Value]) {
     html.push_str("<table><thead><tr><th>Variant</th><th>P50 TTFB</th><th>P50 Audible</th><th>Avg RTF</th><th>Avg WER</th><th>Failures</th></tr></thead><tbody>");
     for vr in variants {
-        let name = esc_html(vr.get("variant_name").and_then(Value::as_str).unwrap_or("—"));
+        let name = esc_html(
+            vr.get("variant_name")
+                .and_then(Value::as_str)
+                .unwrap_or("—"),
+        );
         let s = vr.get("summary").unwrap_or(&Value::Null);
         let ttfb = fmt_opt_ms(s.get("p50_tts_ttfb_ms").and_then(Value::as_f64));
         let aud = fmt_opt_ms(s.get("p50_tts_audible_ttfb_ms").and_then(Value::as_f64));
         let rtf = fmt_opt_rtf(s.get("avg_tts_rtf").and_then(Value::as_f64));
         let wer = fmt_opt_pct(s.get("avg_wer").and_then(Value::as_f64));
-        let fail = fmt_opt_pct(s.get("tts_failure_rate").and_then(Value::as_f64).or(Some(0.0)));
+        let fail = fmt_opt_pct(
+            s.get("tts_failure_rate")
+                .and_then(Value::as_f64)
+                .or(Some(0.0)),
+        );
         let _ = write!(
             html,
             "<tr><td><b>{name}</b></td><td>{ttfb}</td><td>{aud}</td><td>{rtf}</td><td><b>{wer}</b></td><td>{fail}</td></tr>"
@@ -139,13 +162,21 @@ fn write_utterance_table(html: &mut String, variants: &[Value]) {
 
     html.push_str("<h2>Side-by-Side Utterances</h2><table><thead><tr><th>Utterance</th>");
     for vr in variants {
-        let name = esc_html(vr.get("variant_name").and_then(Value::as_str).unwrap_or("—"));
+        let name = esc_html(
+            vr.get("variant_name")
+                .and_then(Value::as_str)
+                .unwrap_or("—"),
+        );
         let _ = write!(html, "<th>{name}</th>");
     }
     html.push_str("</tr></thead><tbody>");
     for id in &ordered_ids {
         let txt = esc_html(texts.get(id).map_or("", String::as_str));
-        let _ = write!(html, "<tr><td><code>{}</code><div class='ref'>{txt}</div></td>", esc_html(id));
+        let _ = write!(
+            html,
+            "<tr><td><code>{}</code><div class='ref'>{txt}</div></td>",
+            esc_html(id)
+        );
         for vmap in &by_variant {
             html.push_str(&render_cell_html(vmap.get(id).copied()));
         }
@@ -155,7 +186,12 @@ fn write_utterance_table(html: &mut String, variants: &[Value]) {
 }
 
 /// Render a standalone offline HTML report with embedded WAV audio players.
-pub(crate) fn write_html_report(path: &Path, title: &str, winner_line: &str, results: &Value) -> Result<()> {
+pub(crate) fn write_html_report(
+    path: &Path,
+    title: &str,
+    winner_line: &str,
+    results: &Value,
+) -> Result<()> {
     let variants = results
         .get("variant_results")
         .and_then(Value::as_array)

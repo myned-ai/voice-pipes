@@ -684,8 +684,7 @@ pub async fn rescore_experiment(
                         ),
                     }
                 }
-                if let Some((wer, cer)) =
-                    crate::scoring::consensus_from_judges(&entry.judge_scores)
+                if let Some((wer, cer)) = crate::scoring::consensus_from_judges(&entry.judge_scores)
                 {
                     entry.wer = Some(wer);
                     entry.cer = Some(cer);

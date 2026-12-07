@@ -96,16 +96,14 @@ enum SessionSet {
         decoder: Box<WhisperDecoder>,
     },
     #[cfg(test)]
-    Fake { delay: Duration, reply_words: String },
+    Fake {
+        delay: Duration,
+        reply_words: String,
+    },
 }
 
 impl SessionSet {
-    fn new(
-        model_dir: &Path,
-        threads: usize,
-        language: &str,
-        task: &str,
-    ) -> Result<Self, SttError> {
+    fn new(model_dir: &Path, threads: usize, language: &str, task: &str) -> Result<Self, SttError> {
         let encoder_candidates = [
             "encoder_model.onnx",
             "encoder_model_fp16.onnx",
@@ -359,9 +357,13 @@ impl SttProvider for WhisperStt {
 
         let (_pooled, result) = tokio::task::spawn_blocking(move || {
             let result = (|| -> Result<TranscriptionResult, SttError> {
-                let samples =
-                    voice_pipes_sdk::audio::mono_f32_at(&raw_samples, channels, sample_rate, 16_000)
-                        .map_err(|e| SttError::InvalidAudio(e.to_string()))?;
+                let samples = voice_pipes_sdk::audio::mono_f32_at(
+                    &raw_samples,
+                    channels,
+                    sample_rate,
+                    16_000,
+                )
+                .map_err(|e| SttError::InvalidAudio(e.to_string()))?;
 
                 let text = pooled.transcribe(&samples, max_new_tokens)?;
 

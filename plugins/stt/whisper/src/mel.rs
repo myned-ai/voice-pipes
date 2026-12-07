@@ -69,7 +69,8 @@ impl MelExtractor {
         // 1. Pad or truncate to exactly CHUNK_SAMPLES (480,000).
         let mut padded_chunk = vec![0.0_f32; CHUNK_SAMPLES];
         let copy_len = samples.len().min(CHUNK_SAMPLES);
-        if let (Some(dst), Some(src)) = (padded_chunk.get_mut(..copy_len), samples.get(..copy_len)) {
+        if let (Some(dst), Some(src)) = (padded_chunk.get_mut(..copy_len), samples.get(..copy_len))
+        {
             dst.copy_from_slice(src);
         }
 

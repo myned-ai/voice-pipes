@@ -190,9 +190,18 @@ fn scorer_registry_disambiguates_duplicate_names_and_selects_subset() {
 
     let mut reg = ScorerRegistry::new();
     assert!(reg.is_empty());
-    assert_eq!(reg.insert("parakeet", Arc::new(DummyScorer("parakeet"))), "parakeet");
-    assert_eq!(reg.insert("parakeet", Arc::new(DummyScorer("parakeet"))), "parakeet#2");
-    assert_eq!(reg.insert("moonshine", Arc::new(DummyScorer("moonshine"))), "moonshine");
+    assert_eq!(
+        reg.insert("parakeet", Arc::new(DummyScorer("parakeet"))),
+        "parakeet"
+    );
+    assert_eq!(
+        reg.insert("parakeet", Arc::new(DummyScorer("parakeet"))),
+        "parakeet#2"
+    );
+    assert_eq!(
+        reg.insert("moonshine", Arc::new(DummyScorer("moonshine"))),
+        "moonshine"
+    );
 
     assert_eq!(
         reg.names(),
@@ -283,7 +292,10 @@ fn wer_normalizes_spoken_cardinals_and_digit_spacing() {
     assert_eq!(compute_wer("100 dollars", "a hundred dollars"), 0.0);
     assert_eq!(compute_wer("100 dollars", "hundred dollars"), 0.0);
     assert_eq!(
-        compute_wer("250 euros in 2026", "two hundred and fifty euros in twenty twenty six"),
+        compute_wer(
+            "250 euros in 2026",
+            "two hundred and fifty euros in twenty twenty six"
+        ),
         0.0
     );
 }

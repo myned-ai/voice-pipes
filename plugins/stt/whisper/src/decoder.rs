@@ -375,15 +375,13 @@ impl WhisperDecoder {
             encoder_out.hidden_states.clone(),
         ))
         .map_err(|e| {
-            SttError::InferenceFailed(format!(
-                "Whisper decoder encoder_hidden_states tensor: {e}"
-            ))
+            SttError::InferenceFailed(format!("Whisper decoder encoder_hidden_states tensor: {e}"))
         })?;
 
         for _ in 0..max_new_tokens {
             let seq_len = tokens.len();
-            let input_ids_tensor =
-                Tensor::from_array(([1usize, seq_len], tokens.clone())).map_err(|e| {
+            let input_ids_tensor = Tensor::from_array(([1usize, seq_len], tokens.clone()))
+                .map_err(|e| {
                     SttError::InferenceFailed(format!("Whisper decoder input_ids tensor: {e}"))
                 })?;
 

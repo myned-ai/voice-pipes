@@ -103,7 +103,12 @@ impl ActiveRunHandle {
 
     /// Subscribe to live events and return the latest snapshot (if any) so
     /// late-joining UI tabs immediately see current progress.
-    pub fn subscribe(&self) -> (Option<RunProgressEvent>, broadcast::Receiver<RunProgressEvent>) {
+    pub fn subscribe(
+        &self,
+    ) -> (
+        Option<RunProgressEvent>,
+        broadcast::Receiver<RunProgressEvent>,
+    ) {
         let rx = self.tx.subscribe();
         let snap = self.latest.lock().ok().and_then(|g| g.clone());
         (snap, rx)
@@ -152,7 +157,10 @@ impl ActiveRuns {
     pub fn subscribe(
         &self,
         experiment_id: &str,
-    ) -> Option<(Option<RunProgressEvent>, broadcast::Receiver<RunProgressEvent>)> {
+    ) -> Option<(
+        Option<RunProgressEvent>,
+        broadcast::Receiver<RunProgressEvent>,
+    )> {
         self.runs
             .get(experiment_id)
             .map(|entry| entry.value().subscribe())
@@ -200,7 +208,10 @@ mod tests {
         handle.emit(ev);
 
         let (snap, mut rx) = runs.subscribe("exp-1").expect("subscribed");
-        assert_eq!(snap.as_ref().and_then(|s| s.entry_id.as_deref()), Some("e1"));
+        assert_eq!(
+            snap.as_ref().and_then(|s| s.entry_id.as_deref()),
+            Some("e1")
+        );
         assert_eq!(snap.as_ref().map(|s| s.completed_steps), Some(1));
 
         let ev2 = RunProgressEvent {

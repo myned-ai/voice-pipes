@@ -59,7 +59,9 @@ impl WhisperEncoder {
 
         let input_tensor =
             Tensor::from_array(([1usize, self.n_mels, N_FRAMES], mel_features.to_vec())).map_err(
-                |e| SttError::InferenceFailed(format!("Whisper encoder input_features tensor: {e}")),
+                |e| {
+                    SttError::InferenceFailed(format!("Whisper encoder input_features tensor: {e}"))
+                },
             )?;
 
         let outputs = self
