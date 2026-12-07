@@ -381,7 +381,11 @@ fn prepare_variant(
             let posix = resolve_abs_posix(Path::new(value));
             let tts = format!("[tts]\nprovider = \"piper\"\nmodel = \"{posix}\"");
             let name = if custom_name.is_empty() {
-                format!("Piper ({value})")
+                let stem = Path::new(value)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(value);
+                format!("Piper ({stem})")
             } else {
                 custom_name.to_string()
             };
@@ -707,58 +711,68 @@ fn compute_winner_line(results: &Value) -> String {
 }
 
 fn print_summary(results: &Value, winner_line: &str) {
+    let variants = results
+        .get("variant_results")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let name_w = variants
+        .iter()
+        .filter_map(|vr| vr.get("variant_name").and_then(Value::as_str))
+        .map(str::len)
+        .max()
+        .unwrap_or(20)
+        .max(20);
+    let divider = "-".repeat(name_w + 45);
     println!("\n[4/4] Results:");
     println!(
-        "{:<34} {:>8} {:>8} {:>7} {:>9} {:>6}",
+        "{:<name_w$} {:>8} {:>8} {:>7} {:>9} {:>6}",
         "Variant", "TTFB ms", "Audible", "RTF", "Avg WER", "Fail%"
     );
-    println!("{}", "-".repeat(78));
-    if let Some(variants) = results.get("variant_results").and_then(Value::as_array) {
-        for vr in variants {
-            let name = vr
-                .get("variant_name")
-                .and_then(Value::as_str)
-                .unwrap_or("—");
-            let s = vr.get("summary").unwrap_or(&Value::Null);
-            let ttfb = s
-                .get("p50_tts_ttfb_ms")
-                .and_then(Value::as_f64)
-                .map_or("—".into(), |v| format!("{v:.0}"));
-            let aud = s
-                .get("p50_tts_audible_ttfb_ms")
-                .and_then(Value::as_f64)
-                .map_or("—".into(), |v| format!("{v:.0}"));
-            let rtf = s
-                .get("avg_tts_rtf")
-                .and_then(Value::as_f64)
-                .map_or("—".into(), |v| format!("{v:.3}"));
-            let wer = s
-                .get("avg_wer")
-                .and_then(Value::as_f64)
-                .map_or("—".into(), |v| format!("{:.1}%", v * 100.0));
-            let scenarios_run = s.get("scenarios_run").and_then(Value::as_u64).unwrap_or(0);
-            let scenarios_failed = s
-                .get("scenarios_failed")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let fail_rate = s
-                .get("tts_failure_rate")
-                .and_then(Value::as_f64)
-                .filter(|&r| r > 0.0)
-                .unwrap_or_else(|| {
-                    if scenarios_run > 0 && scenarios_failed > 0 {
-                        scenarios_failed as f64 / scenarios_run as f64
-                    } else {
-                        0.0
-                    }
-                });
-            let fail = format!("{:.0}%", fail_rate * 100.0);
-            println!("{name:<34} {ttfb:>8} {aud:>8} {rtf:>7} {wer:>9} {fail:>6}");
-            if let Some(scenarios) = vr.get("scenarios").and_then(Value::as_array) {
-                for sc in scenarios {
-                    if let Some(err) = sc.get("error_message").and_then(Value::as_str) {
-                        println!("   [error] {err}");
-                    }
+    println!("{divider}");
+    for vr in variants {
+        let name = vr
+            .get("variant_name")
+            .and_then(Value::as_str)
+            .unwrap_or("—");
+        let s = vr.get("summary").unwrap_or(&Value::Null);
+        let ttfb = s
+            .get("p50_tts_ttfb_ms")
+            .and_then(Value::as_f64)
+            .map_or("—".into(), |v| format!("{v:.0}"));
+        let aud = s
+            .get("p50_tts_audible_ttfb_ms")
+            .and_then(Value::as_f64)
+            .map_or("—".into(), |v| format!("{v:.0}"));
+        let rtf = s
+            .get("avg_tts_rtf")
+            .and_then(Value::as_f64)
+            .map_or("—".into(), |v| format!("{v:.3}"));
+        let wer = s
+            .get("avg_wer")
+            .and_then(Value::as_f64)
+            .map_or("—".into(), |v| format!("{:.1}%", v * 100.0));
+        let scenarios_run = s.get("scenarios_run").and_then(Value::as_u64).unwrap_or(0);
+        let scenarios_failed = s
+            .get("scenarios_failed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let fail_rate = s
+            .get("tts_failure_rate")
+            .and_then(Value::as_f64)
+            .filter(|&r| r > 0.0)
+            .unwrap_or_else(|| {
+                if scenarios_run > 0 && scenarios_failed > 0 {
+                    scenarios_failed as f64 / scenarios_run as f64
+                } else {
+                    0.0
+                }
+            });
+        let fail = format!("{:.0}%", fail_rate * 100.0);
+        println!("{name:<name_w$} {ttfb:>8} {aud:>8} {rtf:>7} {wer:>9} {fail:>6}");
+        if let Some(scenarios) = vr.get("scenarios").and_then(Value::as_array) {
+            for sc in scenarios {
+                if let Some(err) = sc.get("error_message").and_then(Value::as_str) {
+                    println!("   [error] {err}");
                 }
             }
         }
