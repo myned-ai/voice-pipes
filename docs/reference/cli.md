@@ -34,7 +34,7 @@ Commands:
   run              Run pipeline from a config file (WAV -> STT -> TTS -> WAV)
   serve            Start as a worker node (serves the pipeline + debug API)
   orchestrate      Start as the orchestrator (admin API + internal API)
-  bench-ab         One-command A/B TTS benchmark comparing two models, checkpoints, or TOMLs
+  bench-ab         One-command TTS benchmark for a single model (`--a`) or A/B comparison (`--a` + `--b`)
   live             Live mic->STT->TTS->speaker loop (Ctrl+C to stop)
   listen           Listen: mic->STT only -- prints transcriptions (no LLM/TTS)
   interactive      Interactive real-time S2S voice loop client
@@ -203,16 +203,16 @@ Options:
 ### `bench-ab`
 
 ```text
-One-command A/B TTS benchmark comparing two models, checkpoints, or TOMLs
+One-command TTS benchmark for a single model (`--a`) or A/B comparison (`--a` + `--b`)
 
-Usage: voice-pipes bench-ab [OPTIONS] --a <A> --b <B>
+Usage: voice-pipes bench-ab [OPTIONS] --a <A>
 
 Options:
       --a <A>
           Variant A spec: piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
 
       --b <B>
-          Variant B spec: piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
+          Optional Variant B spec (omit to benchmark a single model): piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
 
       --name-a <NAME_A>
           Display name for Variant A
@@ -260,6 +260,9 @@ Options:
 
       --report <PATH>
           Write a self-contained offline HTML report (with embedded WAV players) to this path
+
+      --advertise-host <HOST>
+          Hostname/IP the spawned Variant A/B workers advertise to the orchestrator (defaults to `host.docker.internal` when reusing an authenticated stack orchestrator, or `127.0.0.1` for a local host orchestrator)
 
       --log-format <LOG_FORMAT>
           Log format. Without it, `[pipeline] log_format` in the config decides, and compact lines when that is unset

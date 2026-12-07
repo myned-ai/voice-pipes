@@ -1,10 +1,10 @@
-//! Native `voice-pipes bench-ab` subcommand: provider-agnostic one-command A/B TTS benchmarking.
+//! Native `voice-pipes bench-ab` subcommand: provider-agnostic one-command TTS benchmarking.
 //!
 //! Spawns (or reuses) the orchestrator with configured ASR judges, spins up
-//! lightweight TTS-only Variant A and Variant B workers (zero unused STT/VAD
-//! models), runs a preset or custom corpus, prints live progress and a
-//! head-to-head winner table, and optionally writes a self-contained offline
-//! HTML report (`--report`) with embedded playable WAV audio.
+//! lightweight TTS-only Variant A (and optional Variant B) workers (zero unused
+//! STT/VAD models), runs a preset or custom corpus, prints live progress and a
+//! summary / head-to-head winner table, and optionally writes a self-contained
+//! offline HTML report (`--report`) with embedded playable WAV audio.
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -31,13 +31,13 @@ pub(crate) enum CorpusPreset {
 
 #[derive(Args, Debug)]
 pub(crate) struct BenchAbArgs {
-    /// Variant A spec: piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
+    /// Variant A spec: piper:<onnx>, kokoro:<dir>, pocket-candle:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
     #[arg(long)]
     pub(crate) a: String,
 
-    /// Variant B spec: piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
+    /// Optional Variant B spec (omit to benchmark a single model): piper:<onnx>, kokoro:<dir>, pocket-candle:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
     #[arg(long)]
-    pub(crate) b: String,
+    pub(crate) b: Option<String>,
 
     /// Display name for Variant A
     #[arg(long, default_value = "")]
@@ -338,61 +338,47 @@ fn resolve_abs_posix(p: &Path) -> String {
     abs.to_string_lossy().replace('\\', "/")
 }
 
-fn prepare_variant(
-    spec: &str,
+fn resolve_display_name(custom_name: &str, default_name: String) -> String {
+    if custom_name.is_empty() {
+        default_name
+    } else {
+        custom_name.to_string()
+    }
+}
+
+fn build_local_tts_variant(
+    kind: &str,
+    value: &str,
     label: &str,
     custom_name: &str,
     voice: Option<&str>,
-    tmp_dir: &Path,
-    orch_url: &str,
-    advertise_host: Option<&str>,
-) -> Result<PreparedVariant> {
-    let ws_port = free_port()?;
-    let dbg_port = free_port()?;
-    let tag = format!("bench-{}", label.to_lowercase());
-    let worker_id = format!("bench-worker-{}-{ws_port}", label.to_lowercase());
-    let pipeline_toml = tmp_dir.join(format!("variant-{label}.toml"));
-    let worker_toml = tmp_dir.join(format!("variant-{label}.worker.toml"));
-
-    let (kind, value) = if !Path::new(spec).exists()
-        && let Some((k, v)) = spec.split_once(':')
-    {
-        (k.to_lowercase(), v)
-    } else {
-        ("toml".to_string(), spec)
-    };
-
-    let (display_name, pipeline_body) = match kind.as_str() {
+    ws_port: u16,
+) -> Result<(String, String)> {
+    match kind {
         "toml" => {
             let p = Path::new(value);
             let raw = std::fs::read_to_string(p)
                 .with_context(|| format!("read pipeline TOML {}", p.display()))?;
-            let name = if custom_name.is_empty() {
-                p.file_stem().map_or_else(
-                    || format!("Variant {label}"),
-                    |s| s.to_string_lossy().into_owned(),
-                )
-            } else {
-                custom_name.to_string()
-            };
-            (name, rewrite_transport_port(&raw, ws_port))
+            let default_name = p.file_stem().map_or_else(
+                || format!("Variant {label}"),
+                |s| s.to_string_lossy().into_owned(),
+            );
+            Ok((
+                resolve_display_name(custom_name, default_name),
+                rewrite_transport_port(&raw, ws_port),
+            ))
         }
         "piper" => {
             let posix = resolve_abs_posix(Path::new(value));
             let tts = format!("[tts]\nprovider = \"piper\"\nmodel = \"{posix}\"");
-            let name = if custom_name.is_empty() {
-                let stem = Path::new(value)
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(value);
-                format!("Piper ({stem})")
-            } else {
-                custom_name.to_string()
-            };
-            (
-                name,
+            let stem = Path::new(value)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(value);
+            Ok((
+                resolve_display_name(custom_name, format!("Piper ({stem})")),
                 build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts),
-            )
+            ))
         }
         "kokoro" => {
             let raw_path = Path::new(value);
@@ -418,22 +404,40 @@ fn prepare_variant(
             let tts = format!(
                 "[tts]\nprovider = \"kokoro\"\nmodel = \"{model_posix}\"\nvoice = \"{v}\"{voices_block}"
             );
-            let name = if custom_name.is_empty() {
-                format!("Kokoro ({v})")
-            } else {
-                custom_name.to_string()
-            };
-            (
-                name,
+            Ok((
+                resolve_display_name(custom_name, format!("Kokoro ({v})")),
                 build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts),
-            )
+            ))
         }
+        _ => bail!("unexpected local variant kind {kind:?}"),
+    }
+}
+
+fn build_remote_tts_variant(
+    kind: &str,
+    value: &str,
+    spec: &str,
+    label: &str,
+    custom_name: &str,
+    voice: Option<&str>,
+    ws_port: u16,
+) -> Result<(String, String)> {
+    let (default_name, tts) = match kind {
         "openai" | "http" => {
             let v = voice.unwrap_or("alloy");
-            let tts =
-                format!("[tts]\nprovider = \"openai\"\nendpoint = \"{value}\"\nvoice = \"{v}\"");
+            (
+                format!("OpenAI-Compat ({value})"),
+                format!("[tts]\nprovider = \"openai\"\nendpoint = \"{value}\"\nvoice = \"{v}\""),
+            )
+        }
+        "pocket-candle" | "pocket" => {
+            let model_posix = resolve_abs_posix(Path::new(value));
+            let v = voice.unwrap_or("alba");
+            let tts = format!(
+                "[tts]\nprovider = \"pocket-candle\"\nmodel = \"{model_posix}\"\nvoice = \"{v}\""
+            );
             let name = if custom_name.is_empty() {
-                format!("OpenAI-Compat ({value})")
+                format!("Pocket-Candle ({v})")
             } else {
                 custom_name.to_string()
             };
@@ -444,48 +448,66 @@ fn prepare_variant(
         }
         "pocket-http" => {
             let voice_line = voice.map_or_else(String::new, |v| format!("\nvoice = \"{v}\""));
-            let tts = format!(
-                "[tts]\nprovider = \"pocket-http\"\nendpoint = \"{value}\"{voice_line}\n\n[tts.options]\nmax_concurrent = 1"
-            );
-            let name = if custom_name.is_empty() {
-                format!("Pocket-HTTP ({value})")
-            } else {
-                custom_name.to_string()
-            };
             (
-                name,
-                build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts),
+                format!("Pocket-HTTP ({value})"),
+                format!(
+                    "[tts]\nprovider = \"pocket-http\"\nendpoint = \"{value}\"{voice_line}\n\n[tts.options]\nmax_concurrent = 1"
+                ),
             )
         }
         "elevenlabs" => {
             let v = voice.unwrap_or(value);
-            let tts = format!("[tts]\nprovider = \"elevenlabs\"\nvoice = \"{v}\"");
-            let name = if custom_name.is_empty() {
-                format!("ElevenLabs ({v})")
-            } else {
-                custom_name.to_string()
-            };
             (
-                name,
-                build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts),
+                format!("ElevenLabs ({v})"),
+                format!("[tts]\nprovider = \"elevenlabs\"\nvoice = \"{v}\""),
             )
         }
         "gemini" => {
             let v = voice.unwrap_or(value);
-            let tts = format!("[tts]\nprovider = \"gemini\"\nvoice = \"{v}\"");
-            let name = if custom_name.is_empty() {
-                format!("Gemini TTS ({v})")
-            } else {
-                custom_name.to_string()
-            };
             (
-                name,
-                build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts),
+                format!("Gemini TTS ({v})"),
+                format!("[tts]\nprovider = \"gemini\"\nvoice = \"{v}\""),
             )
         }
         _ => bail!(
-            "unsupported spec {spec:?}; expected piper:, kokoro:, openai:, pocket-http:, elevenlabs:, gemini:, or <path.toml>"
+            "unsupported spec {spec:?}; expected piper:, kokoro:, pocket-candle:, openai:, pocket-http:, elevenlabs:, gemini:, or <path.toml>"
         ),
+    };
+    Ok((
+        resolve_display_name(custom_name, default_name),
+        build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts),
+    ))
+}
+
+fn prepare_variant(
+    spec: &str,
+    label: &str,
+    custom_name: &str,
+    voice: Option<&str>,
+    tmp_dir: &Path,
+    orch_url: &str,
+    advertise_host: Option<&str>,
+) -> Result<PreparedVariant> {
+    let ws_port = free_port()?;
+    let dbg_port = free_port()?;
+    let tag = format!("bench-{}", label.to_lowercase());
+    let worker_id = format!("bench-worker-{}-{ws_port}", label.to_lowercase());
+    let pipeline_toml = tmp_dir.join(format!("variant-{label}.toml"));
+    let worker_toml = tmp_dir.join(format!("variant-{label}.worker.toml"));
+
+    let (kind, value) = if !Path::new(spec).exists()
+        && let Some((k, v)) = spec.split_once(':')
+    {
+        (k.to_lowercase(), v)
+    } else {
+        ("toml".to_string(), spec)
+    };
+
+    let (display_name, pipeline_body) = match kind.as_str() {
+        "toml" | "piper" | "kokoro" => {
+            build_local_tts_variant(&kind, value, label, custom_name, voice, ws_port)?
+        }
+        _ => build_remote_tts_variant(&kind, value, spec, label, custom_name, voice, ws_port)?,
     };
 
     std::fs::write(&pipeline_toml, pipeline_body)?;
@@ -600,8 +622,7 @@ async fn wait_for_workers(
     client: &reqwest::Client,
     orch_url: &str,
     admin_token: Option<&str>,
-    tag_a: &str,
-    tag_b: &str,
+    required_tags: &[&str],
     children: &mut ChildGuard,
 ) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -623,24 +644,15 @@ async fn wait_for_workers(
                 .or_else(|| body.get("data"))
                 .and_then(Value::as_array)
         {
-            let mut has_a = false;
-            let mut has_b = false;
-            for w in arr {
-                if w.get("status").and_then(Value::as_str) != Some("active") {
-                    continue;
-                }
-                if let Some(tags) = w.get("tags").and_then(Value::as_array) {
-                    for t in tags.iter().filter_map(Value::as_str) {
-                        if t == tag_a {
-                            has_a = true;
-                        }
-                        if t == tag_b {
-                            has_b = true;
-                        }
-                    }
-                }
-            }
-            if has_a && has_b {
+            let all_ready = required_tags.iter().all(|req_tag| {
+                arr.iter().any(|w| {
+                    w.get("status").and_then(Value::as_str) == Some("active")
+                        && w.get("tags").and_then(Value::as_array).is_some_and(|tags| {
+                            tags.iter().filter_map(Value::as_str).any(|t| t == *req_tag)
+                        })
+                })
+            });
+            if all_ready {
                 return Ok(());
             }
         }
@@ -652,27 +664,18 @@ async fn wait_for_workers(
         .map(|(n, _, p)| format!("--- {n} ---\n{}", tail_log(p)))
         .collect::<Vec<_>>()
         .join("\n");
-    bail!("timed out waiting for Variant A and Variant B workers to register:\n{logs}");
+    let worker_desc = if required_tags.len() == 1 {
+        "Variant A worker"
+    } else {
+        "Variant A and Variant B workers"
+    };
+    bail!("timed out waiting for {worker_desc} to register:\n{logs}");
 }
 
 fn compute_winner_line(results: &Value) -> String {
     let Some(variants) = results.get("variant_results").and_then(Value::as_array) else {
         return "Benchmark complete".into();
     };
-    let (Some(a), Some(b)) = (variants.first(), variants.get(1)) else {
-        return "Benchmark complete".into();
-    };
-    let name_a = a
-        .get("variant_name")
-        .and_then(Value::as_str)
-        .unwrap_or("Variant A");
-    let name_b = b
-        .get("variant_name")
-        .and_then(Value::as_str)
-        .unwrap_or("Variant B");
-    let sa = a.get("summary").unwrap_or(&Value::Null);
-    let sb = b.get("summary").unwrap_or(&Value::Null);
-
     if variants.iter().any(|v| {
         v.pointer("/summary/scenarios_failed")
             .and_then(Value::as_u64)
@@ -681,6 +684,42 @@ fn compute_winner_line(results: &Value) -> String {
     }) {
         return "Benchmark failed — see error details above".into();
     }
+    let Some(a) = variants.first() else {
+        return "Benchmark complete".into();
+    };
+    let name_a = a
+        .get("variant_name")
+        .and_then(Value::as_str)
+        .unwrap_or("Variant A");
+    let sa = a.get("summary").unwrap_or(&Value::Null);
+
+    let Some(b) = variants.get(1) else {
+        let mut metrics: Vec<String> = Vec::new();
+        if let Some(wer) = sa.get("avg_wer").and_then(Value::as_f64) {
+            metrics.push(format!("Avg WER {:.1}%", wer * 100.0));
+        }
+        if let Some(ttfb) = sa
+            .get("p50_tts_audible_ttfb_ms")
+            .or_else(|| sa.get("p50_tts_ttfb_ms"))
+            .and_then(Value::as_f64)
+        {
+            metrics.push(format!("P50 TTFB {ttfb:.0} ms"));
+        }
+        if let Some(rtf) = sa.get("avg_tts_rtf").and_then(Value::as_f64) {
+            metrics.push(format!("Avg RTF {rtf:.3}"));
+        }
+        return if metrics.is_empty() {
+            format!("{name_a}: Benchmark complete")
+        } else {
+            format!("{name_a}: {}", metrics.join(", "))
+        };
+    };
+    let name_b = b
+        .get("variant_name")
+        .and_then(Value::as_str)
+        .unwrap_or("Variant B");
+    let sb = b.get("summary").unwrap_or(&Value::Null);
+
     if let (Some(wa), Some(wb)) = (
         sa.get("avg_wer").and_then(Value::as_f64),
         sb.get("avg_wer").and_then(Value::as_f64),
@@ -780,145 +819,73 @@ fn print_summary(results: &Value, winner_line: &str) {
     println!("\n=> {winner_line}");
 }
 
-pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
-    let client = http_client()?;
-    let exe = std::env::current_exe().context("resolve current voice-pipes executable")?;
-    let workdir = find_vp_workdir();
-    let orch_url = args.orchestrator_url.trim_end_matches('/').to_string();
-    let (corpus_name, entries) = load_corpus(args.corpus.as_deref(), args.preset)?;
-
-    let tmp = TempDir::new().context("create temp dir for bench-ab configs")?;
-    let mut children = ChildGuard(Vec::new());
-
-    let reused_orch = ensure_orchestrator(
-        &client,
-        &exe,
-        &workdir,
-        &orch_url,
-        &args.judges,
-        tmp.path(),
-        &mut children,
-    )
-    .await?;
-
-    let admin_token = if reused_orch {
-        load_token(&workdir, "VP_ADMIN_TOKEN")
-    } else {
-        None
-    };
-    let internal_token = if reused_orch {
-        load_token(&workdir, "VP_INTERNAL_TOKEN")
-    } else {
-        None
-    };
-    // When attaching to a running authenticated orchestrator on localhost (such as
-    // `launch-stack.ps1 -Bench` in Docker), advertise `host.docker.internal` unless
-    // the user explicitly overrides `--advertise-host`.
-    let effective_advertise: Option<String> = args.advertise_host.clone().or_else(|| {
-        (reused_orch
-            && internal_token.is_some()
-            && (orch_url.contains("127.0.0.1") || orch_url.contains("localhost")))
-        .then(|| "host.docker.internal".to_string())
-    });
-
-    println!("[2/4] Starting lightweight TTS-only Variant A and Variant B workers ...");
-    let va = prepare_variant(
-        &args.a,
-        "A",
-        &args.name_a,
-        args.voice_a.as_deref(),
-        tmp.path(),
-        &orch_url,
-        effective_advertise.as_deref(),
-    )?;
-    let vb = prepare_variant(
-        &args.b,
-        "B",
-        &args.name_b,
-        args.voice_b.as_deref(),
-        tmp.path(),
-        &orch_url,
-        effective_advertise.as_deref(),
-    )?;
-
-    let mut worker_env: Vec<(&str, &str)> = Vec::new();
-    if let Some(t) = internal_token.as_deref() {
-        worker_env.push(("VP_INTERNAL_TOKEN", t));
-    }
-
-    let va_cfg = va.pipeline_toml.to_string_lossy().into_owned();
-    let va_wcfg = va.worker_toml.to_string_lossy().into_owned();
-    let vb_cfg = vb.pipeline_toml.to_string_lossy().into_owned();
-    let vb_wcfg = vb.worker_toml.to_string_lossy().into_owned();
-    let log_a = tmp.path().join("worker-A.log");
-    let log_b = tmp.path().join("worker-B.log");
+fn spawn_variant_worker(
+    exe: &Path,
+    workdir: &Path,
+    tmp_dir: &Path,
+    label: &str,
+    variant: &PreparedVariant,
+    worker_env: &[(&str, &str)],
+    children: &mut ChildGuard,
+) -> Result<String> {
+    let cfg = variant.pipeline_toml.to_string_lossy().into_owned();
+    let wcfg = variant.worker_toml.to_string_lossy().into_owned();
+    let log = tmp_dir.join(format!("worker-{label}.log"));
     children.0.push((
-        "worker-A".into(),
+        format!("worker-{label}"),
         spawn_vp_logged(
-            &exe,
-            &workdir,
-            &["--config", &va_cfg, "serve", "--worker-config", &va_wcfg],
-            &worker_env,
-            &log_a,
+            exe,
+            workdir,
+            &["--config", &cfg, "serve", "--worker-config", &wcfg],
+            worker_env,
+            &log,
         )?,
-        log_a,
+        log,
     ));
-    children.0.push((
-        "worker-B".into(),
-        spawn_vp_logged(
-            &exe,
-            &workdir,
-            &["--config", &vb_cfg, "serve", "--worker-config", &vb_wcfg],
-            &worker_env,
-            &log_b,
-        )?,
-        log_b,
-    ));
-    wait_for_workers(
-        &client,
-        &orch_url,
-        admin_token.as_deref(),
-        &va.tag,
-        &vb.tag,
-        &mut children,
-    )
-    .await?;
+    Ok(cfg)
+}
 
-    println!(
-        "[3/4] Running '{corpus_name}' ({} utterances x {} reps) ...",
-        entries.len(),
-        args.reps
-    );
+async fn run_experiment_and_fetch_results(
+    client: &reqwest::Client,
+    orch_url: &str,
+    admin_token: Option<&str>,
+    corpus_name: &str,
+    entries: &[Value],
+    title: &str,
+    description: &str,
+    reps: u32,
+    variants_json: &[Value],
+) -> Result<(String, Value)> {
     let suite_resp: Value = with_auth(
         client.post(format!("{orch_url}/api/v1/benchmark/suites")),
-        admin_token.as_deref(),
+        admin_token,
     )
-        .json(&json!({
-            "name": corpus_name,
-            "description": "Created by `voice-pipes bench-ab`",
-            "scenarios": [{"id": "tts-corpus", "name": corpus_name, "input": {"type": "tts_only_corpus", "entries": entries}}]
-        }))
-        .send().await?.error_for_status()?.json().await?;
+    .json(&json!({
+        "name": corpus_name,
+        "description": "Created by `voice-pipes bench-ab`",
+        "scenarios": [{"id": "tts-corpus", "name": corpus_name, "input": {"type": "tts_only_corpus", "entries": entries}}]
+    }))
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
     let suite_id = suite_resp
         .pointer("/data/id")
         .and_then(Value::as_str)
         .context("missing suite id")?
         .to_string();
 
-    let title = format!("{} vs {}", va.display_name, vb.display_name);
     let exp_resp: Value = with_auth(
         client.post(format!("{orch_url}/api/v1/benchmark/experiments")),
-        admin_token.as_deref(),
+        admin_token,
     )
     .json(&json!({
         "name": title,
-        "description": format!("Quick A/B: {} vs {}", args.a, args.b),
+        "description": description,
         "test_suite_id": suite_id,
-        "repetitions": args.reps,
-        "variants": [
-            {"id": "variant-a", "name": va.display_name, "config_path": va_cfg, "config_hash": "", "tags": [va.tag]},
-            {"id": "variant-b", "name": vb.display_name, "config_path": vb_cfg, "config_hash": "", "tags": [vb.tag]},
-        ]
+        "repetitions": reps,
+        "variants": variants_json,
     }))
     .send()
     .await?
@@ -935,7 +902,7 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         client.post(format!(
             "{orch_url}/api/v1/benchmark/experiments/{exp_id}/run"
         )),
-        admin_token.as_deref(),
+        admin_token,
     )
     .json(&json!({}))
     .send()
@@ -946,7 +913,7 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
     loop {
         let st_resp: Value = with_auth(
             client.get(format!("{orch_url}/api/v1/benchmark/experiments/{exp_id}")),
-            admin_token.as_deref(),
+            admin_token,
         )
         .send()
         .await?
@@ -969,18 +936,197 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         client.get(format!(
             "{orch_url}/api/v1/benchmark/experiments/{exp_id}/results"
         )),
-        admin_token.as_deref(),
+        admin_token,
     )
     .send()
     .await?
     .json()
     .await?;
-    let results = res_resp.get("data").context("missing results data")?;
-    let winner_line = compute_winner_line(results);
-    print_summary(results, &winner_line);
+    let results = res_resp
+        .get("data")
+        .cloned()
+        .context("missing results data")?;
+    Ok((exp_id, results))
+}
+
+struct PreparedExperiment {
+    title: String,
+    description: String,
+    variants_json: Vec<Value>,
+}
+
+async fn start_bench_workers(
+    client: &reqwest::Client,
+    exe: &Path,
+    workdir: &Path,
+    tmp_dir: &Path,
+    orch_url: &str,
+    admin_token: Option<&str>,
+    internal_token: Option<&str>,
+    effective_advertise: Option<&str>,
+    corpus_name: &str,
+    args: &BenchAbArgs,
+    children: &mut ChildGuard,
+) -> Result<PreparedExperiment> {
+    if args.b.is_some() {
+        println!("[2/4] Starting lightweight TTS-only Variant A and Variant B workers ...");
+    } else {
+        println!("[2/4] Starting lightweight TTS-only Variant A worker ...");
+    }
+    let va = prepare_variant(
+        &args.a,
+        "A",
+        &args.name_a,
+        args.voice_a.as_deref(),
+        tmp_dir,
+        orch_url,
+        effective_advertise,
+    )?;
+    let vb = args
+        .b
+        .as_deref()
+        .map(|b_spec| {
+            prepare_variant(
+                b_spec,
+                "B",
+                &args.name_b,
+                args.voice_b.as_deref(),
+                tmp_dir,
+                orch_url,
+                effective_advertise,
+            )
+        })
+        .transpose()?;
+
+    let mut worker_env: Vec<(&str, &str)> = Vec::new();
+    if let Some(t) = internal_token {
+        worker_env.push(("VP_INTERNAL_TOKEN", t));
+    }
+
+    let va_cfg = spawn_variant_worker(exe, workdir, tmp_dir, "A", &va, &worker_env, children)?;
+    let mut required_tags = vec![va.tag.as_str()];
+    let vb_cfg = if let Some(vb) = &vb {
+        let cfg = spawn_variant_worker(exe, workdir, tmp_dir, "B", vb, &worker_env, children)?;
+        required_tags.push(vb.tag.as_str());
+        Some(cfg)
+    } else {
+        None
+    };
+
+    wait_for_workers(client, orch_url, admin_token, &required_tags, children).await?;
+
+    let mut variants_json = vec![json!({
+        "id": "variant-a",
+        "name": va.display_name,
+        "config_path": va_cfg,
+        "config_hash": "",
+        "tags": [va.tag],
+    })];
+    let (title, description) =
+        if let (Some(vb), Some(vb_cfg), Some(b_spec)) = (&vb, vb_cfg, args.b.as_deref()) {
+            variants_json.push(json!({
+                "id": "variant-b",
+                "name": vb.display_name,
+                "config_path": vb_cfg,
+                "config_hash": "",
+                "tags": [vb.tag],
+            }));
+            (
+                format!("{} vs {}", va.display_name, vb.display_name),
+                format!("Quick A/B: {} vs {b_spec}", args.a),
+            )
+        } else {
+            (
+                format!("{} ({corpus_name})", va.display_name),
+                format!("Single-model benchmark: {}", args.a),
+            )
+        };
+    Ok(PreparedExperiment {
+        title,
+        description,
+        variants_json,
+    })
+}
+
+pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
+    let client = http_client()?;
+    let exe = std::env::current_exe().context("resolve current voice-pipes executable")?;
+    let workdir = find_vp_workdir();
+    let orch_url = args.orchestrator_url.trim_end_matches('/').to_string();
+    let (corpus_name, entries) = load_corpus(args.corpus.as_deref(), args.preset)?;
+
+    let tmp = TempDir::new().context("create temp dir for bench-ab configs")?;
+    let mut children = ChildGuard(Vec::new());
+
+    let reused_orch = ensure_orchestrator(
+        &client,
+        &exe,
+        &workdir,
+        &orch_url,
+        &args.judges,
+        tmp.path(),
+        &mut children,
+    )
+    .await?;
+
+    let admin_token = reused_orch
+        .then(|| load_token(&workdir, "VP_ADMIN_TOKEN"))
+        .flatten();
+    let internal_token = reused_orch
+        .then(|| load_token(&workdir, "VP_INTERNAL_TOKEN"))
+        .flatten();
+    // When attaching to a running authenticated orchestrator on localhost (such as
+    // `launch-stack.ps1 -Bench` in Docker), advertise `host.docker.internal` unless
+    // the user explicitly overrides `--advertise-host`.
+    let effective_advertise: Option<String> = args.advertise_host.clone().or_else(|| {
+        (reused_orch
+            && internal_token.is_some()
+            && (orch_url.contains("127.0.0.1") || orch_url.contains("localhost")))
+        .then(|| "host.docker.internal".to_string())
+    });
+
+    let prepared = start_bench_workers(
+        &client,
+        &exe,
+        &workdir,
+        tmp.path(),
+        &orch_url,
+        admin_token.as_deref(),
+        internal_token.as_deref(),
+        effective_advertise.as_deref(),
+        &corpus_name,
+        &args,
+        &mut children,
+    )
+    .await?;
+
+    println!(
+        "[3/4] Running '{corpus_name}' ({} utterances x {} reps) ...",
+        entries.len(),
+        args.reps
+    );
+    let (exp_id, results) = run_experiment_and_fetch_results(
+        &client,
+        &orch_url,
+        admin_token.as_deref(),
+        &corpus_name,
+        &entries,
+        &prepared.title,
+        &prepared.description,
+        args.reps,
+        &prepared.variants_json,
+    )
+    .await?;
+    let winner_line = compute_winner_line(&results);
+    print_summary(&results, &winner_line);
 
     if let Some(report_path) = &args.report {
-        crate::bench_ab_report::write_html_report(report_path, &title, &winner_line, results)?;
+        crate::bench_ab_report::write_html_report(
+            report_path,
+            &prepared.title,
+            &winner_line,
+            &results,
+        )?;
         println!("HTML Report: {}", report_path.display());
     }
     if url_reachable(&client, "http://127.0.0.1:5173").await {
@@ -989,4 +1135,79 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         println!("Admin UI   : http://localhost:3000/benchmarks/{exp_id}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[command(flatten)]
+        bench: BenchAbArgs,
+    }
+
+    #[test]
+    fn bench_ab_args_allows_single_model_without_b() {
+        let parsed = TestCli::try_parse_from([
+            "bench-ab",
+            "--a",
+            "piper:models/en_US-lessac-medium.onnx",
+            "--preset",
+            "plain",
+        ])
+        .expect("single-model args should parse");
+        assert_eq!(parsed.bench.a, "piper:models/en_US-lessac-medium.onnx");
+        assert!(parsed.bench.b.is_none());
+    }
+
+    #[test]
+    fn bench_ab_args_parses_two_models() {
+        let parsed = TestCli::try_parse_from([
+            "bench-ab",
+            "--a",
+            "piper:models/a.onnx",
+            "--b",
+            "kokoro:models/kokoro",
+        ])
+        .expect("two-model args should parse");
+        assert_eq!(parsed.bench.a, "piper:models/a.onnx");
+        assert_eq!(parsed.bench.b.as_deref(), Some("kokoro:models/kokoro"));
+    }
+
+    #[test]
+    fn compute_winner_line_single_model_summary() {
+        let results = json!({
+            "variant_results": [{
+                "variant_name": "Piper (lessac)",
+                "summary": {
+                    "scenarios_failed": 0,
+                    "avg_wer": 0.025,
+                    "p50_tts_audible_ttfb_ms": 142.4,
+                    "avg_tts_rtf": 0.185
+                }
+            }]
+        });
+        assert_eq!(
+            compute_winner_line(&results),
+            "Piper (lessac): Avg WER 2.5%, P50 TTFB 142 ms, Avg RTF 0.185"
+        );
+    }
+
+    #[test]
+    fn compute_winner_line_single_model_failure() {
+        let results = json!({
+            "variant_results": [{
+                "variant_name": "Piper (lessac)",
+                "summary": {
+                    "scenarios_failed": 1
+                }
+            }]
+        });
+        assert_eq!(
+            compute_winner_line(&results),
+            "Benchmark failed — see error details above"
+        );
+    }
 }
