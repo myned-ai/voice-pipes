@@ -125,7 +125,7 @@ Forward the engine's optional parts so deployers can select them on this binary 
 
 | Feature | Enables | Notes |
 |---|---|---|
-| `ort-cuda` | `voice-pipes-stt-parakeet?/ort-cuda`, `voice-pipes-stt-moonshine?/ort-cuda`, `voice-pipes-tts-piper?/ort-cuda`, `voice-pipes-stt-nemotron?/ort-cuda`, `voice-pipes-stt-nemotron35?/ort-cuda`, `voice-pipes-tts-kokoro?/ort-cuda`, `voice-pipes-tts-neutts?/ort-cuda` | CUDA for every linked ONNX plugin. |
+| `ort-cuda` | `voice-pipes-stt-parakeet?/ort-cuda`, `voice-pipes-stt-moonshine?/ort-cuda`, `voice-pipes-stt-whisper?/ort-cuda`, `voice-pipes-tts-piper?/ort-cuda`, `voice-pipes-stt-nemotron?/ort-cuda`, `voice-pipes-stt-nemotron35?/ort-cuda`, `voice-pipes-tts-kokoro?/ort-cuda`, `voice-pipes-tts-neutts?/ort-cuda` | CUDA for every linked ONNX plugin. |
 | `stt-moonshine-cuda` | `stt-moonshine`, `ort-cuda` | A plugin with every linked ONNX provider on CUDA: the same as naming the plugin and `ort-cuda`, kept for the builds that already name it. |
 | `stt-grpc` | `voice-pipes/stt-grpc` |  |
 | `tts-grpc` | `voice-pipes/tts-grpc` |  |
@@ -145,6 +145,8 @@ Out-of-tree providers built on the SDK. The engine knows nothing of them: this c
 | `stt-parakeet` | `dep:voice-pipes-stt-parakeet` | NVIDIA Parakeet TDT, the default recogniser (and wizard default). |
 | `stt-nemotron35` | `dep:voice-pipes-stt-nemotron35` | NVIDIA Nemotron 3.5 ASR (40 locales, cache-aware streaming) as a voice-pipes plugin. |
 | `stt-moonshine` | `dep:voice-pipes-stt-moonshine` | Useful Sensors Moonshine (English), local ONNX. |
+| `stt-whisper` | `dep:voice-pipes-stt-whisper` | OpenAI Whisper (multilingual, batch & TTS benchmark judge), local ONNX (CPU & CUDA). |
+| `stt-whisper-cuda` | `stt-whisper`, `ort-cuda` | An alias: `stt-whisper` with `ort-cuda`. |
 | `stt-nemotron` | `dep:voice-pipes-stt-nemotron` | NVIDIA Nemotron-Speech-Streaming (English), from a one-time ONNX export. |
 | `stt-nemotron-cuda` | `stt-nemotron`, `ort-cuda` | An alias: `stt-nemotron` with `ort-cuda`. |
 | `stt-google` | `dep:voice-pipes-stt-google` | Google Cloud Speech-to-Text v2 (Chirp 3), streaming over gRPC. |
