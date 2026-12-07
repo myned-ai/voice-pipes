@@ -268,6 +268,15 @@ fn rewrite_transport_port(raw: &str, ws_port: u16) -> String {
     out
 }
 
+fn resolve_abs_posix(p: &Path) -> String {
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p))
+    };
+    abs.to_string_lossy().replace('\\', "/")
+}
+
 fn prepare_variant(
     spec: &str,
     label: &str,
@@ -307,8 +316,8 @@ fn prepare_variant(
             (name, rewrite_transport_port(&raw, ws_port))
         }
         "piper" => {
-            let posix = value.replace('\\', "/");
-            let tts = format!("[tts]\nprovider = \"piper\"\nmodel_path = \"{posix}\"");
+            let posix = resolve_abs_posix(Path::new(value));
+            let tts = format!("[tts]\nprovider = \"piper\"\nmodel = \"{posix}\"");
             let name = if custom_name.is_empty() {
                 format!("Piper ({value})")
             } else {
@@ -320,10 +329,29 @@ fn prepare_variant(
             )
         }
         "kokoro" => {
-            let posix = value.replace('\\', "/");
+            let raw_path = Path::new(value);
+            let (model_path, voices_path) = if raw_path.is_dir() {
+                (
+                    raw_path.join("kokoro-v1.0.onnx"),
+                    raw_path.join("voices-v1.0.bin"),
+                )
+            } else {
+                let parent = raw_path.parent().unwrap_or_else(|| Path::new("."));
+                (raw_path.to_path_buf(), parent.join("voices-v1.0.bin"))
+            };
+            let model_posix = resolve_abs_posix(&model_path);
+            let voices_block = if voices_path.is_file() {
+                format!(
+                    "\n\n[tts.options]\nvoices = \"{}\"",
+                    resolve_abs_posix(&voices_path)
+                )
+            } else {
+                String::new()
+            };
             let v = voice.unwrap_or("af_heart");
-            let tts =
-                format!("[tts]\nprovider = \"kokoro\"\nmodel_dir = \"{posix}\"\nvoice = \"{v}\"");
+            let tts = format!(
+                "[tts]\nprovider = \"kokoro\"\nmodel = \"{model_posix}\"\nvoice = \"{v}\"{voices_block}"
+            );
             let name = if custom_name.is_empty() {
                 format!("Kokoro ({v})")
             } else {
