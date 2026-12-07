@@ -322,3 +322,26 @@ fn word_diff_matches_normalized_wer_equivalences() {
     assert_eq!(dels, vec!["done", "well"]);
     assert_eq!(ins, vec!["really"]);
 }
+
+#[test]
+fn wer_normalizes_am_pm_plus_and_hyphenated_alphanumeric_codes() {
+    assert_eq!(
+        compute_wer(
+            "I booked the 9:30 AM flight UA-882 from SFO to JFK on June 12th. Confirmation code: A4K-7H2. Total cost was $478.20.",
+            "I booked the 9:30 a.m. flight UA882 from SFO to JFK on June 12th. Confirmation code: A4K7H2. Total cost was $478.20."
+        ),
+        0.0
+    );
+    assert_eq!(
+        compute_wer(
+            "Call +1 415 890 2743 at 6:00 PM.",
+            "Call plus 1-415-890-2743 at 6:00 p.m."
+        ),
+        0.0
+    );
+    // Ordinary hyphenated English words still split on hyphen.
+    assert_eq!(
+        normalize_text_for_wer("real-time twenty-one"),
+        "real time 21"
+    );
+}

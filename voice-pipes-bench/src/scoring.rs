@@ -215,20 +215,70 @@ fn english_spelling_map() -> &'static std::collections::HashMap<String, String> 
     &MAP
 }
 
+/// Whether the hyphen at `chars[idx]` joins an alphanumeric code containing at
+/// least one digit (e.g. `UA-882`, `A4K-7H2`, `415-890`), as opposed to an
+/// ordinary hyphenated English word (`real-time`, `twenty-one`).
+fn is_alnum_code_hyphen(chars: &[char], idx: usize) -> bool {
+    let prev_ok = idx
+        .checked_sub(1)
+        .and_then(|i| chars.get(i))
+        .is_some_and(|c| c.is_alphanumeric());
+    let next_ok = chars.get(idx + 1).is_some_and(|c| c.is_alphanumeric());
+    if !(prev_ok && next_ok) {
+        return false;
+    }
+    let mut left = idx;
+    while left > 0
+        && chars
+            .get(left - 1)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '-')
+    {
+        left -= 1;
+    }
+    let mut right = idx + 1;
+    while chars
+        .get(right)
+        .is_some_and(|c| c.is_alphanumeric() || *c == '-')
+    {
+        right += 1;
+    }
+    chars
+        .get(left..right)
+        .is_some_and(|span| span.iter().any(char::is_ascii_digit))
+}
+
+/// Whether the dot at `chars[idx]` is the internal dot of `a.m.` or `p.m.`
+/// (case-insensitive) at a word boundary, so `a.m.` normalizes to `am` and
+/// `p.m.` normalizes to `pm`.
+fn is_am_pm_dot(chars: &[char], idx: usize) -> bool {
+    let prev = idx.checked_sub(1).and_then(|i| chars.get(i)).copied();
+    let before_prev = idx.checked_sub(2).and_then(|i| chars.get(i)).copied();
+    let next = chars.get(idx + 1).copied();
+    let after_next = chars.get(idx + 2).copied();
+    let prev_is_ap = matches!(prev, Some('a' | 'A' | 'p' | 'P'));
+    let starts_word = before_prev.is_none_or(|c| !c.is_alphanumeric());
+    let next_is_m = matches!(next, Some('m' | 'M'));
+    let ends_word = after_next.is_none_or(|c| !c.is_alphanumeric());
+    prev_is_ap && starts_word && next_is_m && ends_word
+}
+
 /// Deterministic text normalizer for WER/CER scoring (aligned with Whisper's
 /// `EnglishTextNormalizer` conventions without external runtime dependencies):
 ///
 /// - Lowercases Unicode alphanumerics and normalizes curly apostrophes
 /// - Folds common cross-dialect ligatures/variants (`ß` -> `ss`, `œ` -> `oe`, `æ` -> `ae`)
+/// - Normalizes `a.m.`/`p.m.` -> `am`/`pm`, `+1` -> `plus 1`, and hyphenated
+///   alphanumeric codes (`UA-882` -> `ua882`, `A4K-7H2` -> `a4k7h2`)
 /// - Strips punctuation and collapses whitespace
 /// - Expands common English contractions (`don't` -> `do not`)
 /// - Normalizes British -> American English spellings via Whisper's `english.json`
-/// - Normalizes spoken single-digit words (`zero`..`nine` -> `0`..`9`)
+/// - Normalizes spoken English cardinals (`one hundred` -> `100`) and collapses adjacent digits
 /// - Drops hesitation fillers (`uh`, `um`, `umm`, `uhh`)
 pub fn normalize_text_for_wer(text: &str) -> String {
-    let mut cleaned = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut cleaned = String::with_capacity(text.len() + 8);
     let mut last_space = true;
-    for ch in text.chars() {
+    for (idx, &ch) in chars.iter().enumerate() {
         match ch {
             '\u{2018}' | '\u{2019}' | '\'' => {
                 cleaned.push('\'');
@@ -245,6 +295,20 @@ pub fn normalize_text_for_wer(text: &str) -> String {
             'æ' | 'Æ' => {
                 cleaned.push_str("ae");
                 last_space = false;
+            }
+            '-' if is_alnum_code_hyphen(&chars, idx) => {
+                // Join hyphenated alphanumeric codes (UA-882 -> ua882) without
+                // affecting ordinary hyphenated English words (real-time).
+            }
+            '.' if is_am_pm_dot(&chars, idx) => {
+                // Join `a.m.` -> `am` and `p.m.` -> `pm`.
+            }
+            '+' if chars.get(idx + 1).is_some_and(char::is_ascii_digit) => {
+                if !last_space {
+                    cleaned.push(' ');
+                }
+                cleaned.push_str("plus ");
+                last_space = true;
             }
             c if c.is_alphanumeric() => {
                 for lc in c.to_lowercase() {
