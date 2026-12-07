@@ -32,8 +32,19 @@ def test_suites_enabled() -> bool:
     return _env_flag("ADMIN_FEATURE_TEST_SUITES", default=True)
 
 
+def default_playground_enabled() -> bool:
+    multi_tenant = os.getenv("ADMIN_MULTI_TENANT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    return _env_flag("ADMIN_DEFAULT_PLAYGROUND", default=multi_tenant)
+
+
 def get_features() -> dict[str, bool]:
     return {
         "benchmarks": benchmarks_enabled(),
         "test_suites": test_suites_enabled(),
+        "default_playground": default_playground_enabled(),
     }

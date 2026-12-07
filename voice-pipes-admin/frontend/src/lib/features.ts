@@ -13,6 +13,7 @@ export type AdminFeatures = {
   benchmarks: boolean;
   test_suites: boolean;
   live_graph_redesign: boolean;
+  default_playground: boolean;
 };
 
 function parseBuildFlag(raw: string | undefined, fallback: boolean): boolean {
@@ -24,6 +25,7 @@ export const DEFAULT_ADMIN_FEATURES: AdminFeatures = {
   benchmarks: parseBuildFlag(import.meta.env.VITE_FEATURE_BENCHMARKS, true),
   test_suites: parseBuildFlag(import.meta.env.VITE_FEATURE_TEST_SUITES, true),
   live_graph_redesign: parseBuildFlag(import.meta.env.VITE_FEATURE_LIVE_GRAPH_REDESIGN, true),
+  default_playground: parseBuildFlag(import.meta.env.VITE_DEFAULT_PLAYGROUND, false),
 };
 
 export async function fetchAdminFeatures(): Promise<AdminFeatures> {
@@ -39,6 +41,10 @@ export async function fetchAdminFeatures(): Promise<AdminFeatures> {
         typeof d?.live_graph_redesign === "boolean"
           ? d.live_graph_redesign
           : DEFAULT_ADMIN_FEATURES.live_graph_redesign,
+      default_playground:
+        typeof d?.default_playground === "boolean"
+          ? d.default_playground
+          : DEFAULT_ADMIN_FEATURES.default_playground,
     };
   } catch {
     return DEFAULT_ADMIN_FEATURES;

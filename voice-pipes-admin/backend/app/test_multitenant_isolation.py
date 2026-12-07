@@ -220,7 +220,10 @@ class FeatureFlagsTests(unittest.TestCase):
             os.environ.pop("ADMIN_FEATURE_TEST_SUITES", None)
             resp = self.client.get("/api/v1/features")
             self.assertEqual(resp.status_code, 200)
-            self.assertEqual(resp.json()["data"], {"benchmarks": True, "test_suites": True})
+            self.assertEqual(
+                resp.json()["data"],
+                {"benchmarks": True, "test_suites": True, "default_playground": False},
+            )
 
     def test_disabling_benchmarks_and_suites_blocks_routes(self):
         with mock.patch.dict(
@@ -230,11 +233,20 @@ class FeatureFlagsTests(unittest.TestCase):
         ):
             resp = self.client.get("/api/v1/features")
             self.assertEqual(resp.status_code, 200)
-            self.assertEqual(resp.json()["data"], {"benchmarks": False, "test_suites": False})
+            self.assertEqual(
+                resp.json()["data"],
+                {"benchmarks": False, "test_suites": False, "default_playground": False},
+            )
 
             self.assertEqual(self.client.get("/api/v1/benchmark/configs").status_code, 404)
             self.assertEqual(self.client.get("/api/v1/benchmark/experiments").status_code, 404)
             self.assertEqual(self.client.get("/api/v1/benchmark/suites").status_code, 404)
+
+    def test_default_playground_enabled_in_multitenant_mode(self):
+        with mock.patch.dict(os.environ, {"ADMIN_MULTI_TENANT": "true"}, clear=False):
+            resp = self.client.get("/api/v1/features")
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json()["data"]["default_playground"])
 
 
 class AuditRegressionTests(unittest.TestCase):

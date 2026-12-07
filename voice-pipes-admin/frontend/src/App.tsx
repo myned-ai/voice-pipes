@@ -161,7 +161,11 @@ function AppShell({
 
   const visibleNavGroups = NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => !item.feature || features[item.feature]),
+    items: group.items
+      .filter((item) => !item.feature || features[item.feature])
+      .map((item) =>
+        features.default_playground && item.to === "/" ? { ...item, to: "/dashboard" } : item,
+      ),
   })).filter((group) => group.items.length > 0);
 
   return (
@@ -329,7 +333,11 @@ function AppShell({
       {/* Main Content Area */}
       <div className={`flex-1 relative overflow-hidden flex flex-col w-full min-h-0 transition-colors duration-300 ${isDark ? 'bg-slate-900' : 'bg-gray-50'}`}>
         <Routes>
-          <Route path="/" element={<Dashboard />} />
+          <Route
+            path="/"
+            element={features.default_playground ? <Navigate to="/playground" replace /> : <Dashboard />}
+          />
+          <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/live" element={<LivePipeline refinedDesign={features.live_graph_redesign} />} />
           <Route path="/playground" element={<Playground session={playgroundSession} />} />
           {features.benchmarks ? (
