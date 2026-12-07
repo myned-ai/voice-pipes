@@ -103,6 +103,7 @@ EXEMPT_PATHS: frozenset[str] = frozenset(
         "/api/v1/auth/hf/login",
         "/api/v1/auth/hf/callback",
         "/api/v1/auth/hf/exchange",
+        "/api/v1/auth/hf/poll",
     }
 )
 

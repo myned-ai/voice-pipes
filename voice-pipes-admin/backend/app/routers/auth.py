@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
+import time
 from urllib.parse import urlencode
 
 import httpx
@@ -23,6 +25,44 @@ from ..core import features as _features
 
 router = APIRouter()
 log = logging.getLogger("admin.auth")
+
+_VALID_HANDOFF_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_HANDOFF_TTL_S = 120.0
+_MAX_PENDING_HANDOFFS = 2048
+# Maps client-supplied handoff_id -> (expires_monotonic, signed_handoff_code).
+# Used so a popup whose window.opener was severed by Cross-Origin-Opener-Policy
+# on huggingface.co can still deliver the session to the partitioned iframe.
+_PENDING_HANDOFFS: dict[str, tuple[float, str]] = {}
+
+
+def _prune_pending_handoffs(now: float) -> None:
+    expired = [k for k, (exp, _) in _PENDING_HANDOFFS.items() if exp <= now]
+    for k in expired:
+        _PENDING_HANDOFFS.pop(k, None)
+    while len(_PENDING_HANDOFFS) >= _MAX_PENDING_HANDOFFS:
+        oldest = next(iter(_PENDING_HANDOFFS), None)
+        if oldest is None:
+            break
+        _PENDING_HANDOFFS.pop(oldest, None)
+
+
+def _store_pending_handoff(handoff_id: str, code: str) -> None:
+    if not _VALID_HANDOFF_RE.fullmatch(handoff_id):
+        return
+    now = time.monotonic()
+    _prune_pending_handoffs(now)
+    _PENDING_HANDOFFS[handoff_id] = (now + _HANDOFF_TTL_S, code)
+
+
+def _pop_pending_handoff(handoff_id: str) -> str | None:
+    if not _VALID_HANDOFF_RE.fullmatch(handoff_id):
+        return None
+    now = time.monotonic()
+    entry = _PENDING_HANDOFFS.pop(handoff_id, None)
+    if entry is None:
+        return None
+    exp, code = entry
+    return code if exp > now else None
 
 
 class LoginBody(BaseModel):
@@ -199,7 +239,11 @@ _POPUP_SUCCESS_HTML = """<!doctype html>
 
 
 @router.get("/api/v1/auth/hf/login")
-async def auth_hf_login(request: Request, popup: bool = Query(False)):
+async def auth_hf_login(
+    request: Request,
+    popup: bool = Query(False),
+    handoff: str | None = Query(None),
+):
     """Start Hugging Face OpenID Connect / OAuth2 sign-in flow."""
     if not _auth.ADMIN_MULTI_TENANT or not _auth.hf_oauth_enabled():
         raise HTTPException(status_code=404, detail="Hugging Face OAuth is not configured")
@@ -215,7 +259,8 @@ async def auth_hf_login(request: Request, popup: bool = Query(False)):
     )
     authorize_url = f"{_auth.OPENID_PROVIDER_URL}/oauth/authorize?{params}"
     resp = RedirectResponse(url=authorize_url, status_code=302)
-    state_cookie = f"1:{state}" if popup else state
+    safe_handoff = handoff.strip() if handoff and _VALID_HANDOFF_RE.fullmatch(handoff.strip()) else ""
+    state_cookie = f"1:{safe_handoff}:{state}" if popup else state
     resp.set_cookie(
         key=_auth.OAUTH_STATE_COOKIE_NAME,
         value=state_cookie,
@@ -240,7 +285,15 @@ async def auth_hf_callback(
         raise HTTPException(status_code=404, detail="Hugging Face OAuth is not configured")
     raw_state_cookie = request.cookies.get(_auth.OAUTH_STATE_COOKIE_NAME) or ""
     is_popup = raw_state_cookie.startswith("1:")
-    expected_state = raw_state_cookie[2:] if is_popup else raw_state_cookie
+    handoff_id = ""
+    if is_popup:
+        rest = raw_state_cookie[2:]
+        if ":" in rest:
+            handoff_id, expected_state = rest.split(":", 1)
+        else:
+            expected_state = rest
+    else:
+        expected_state = raw_state_cookie
     if error:
         log.warning("HF OAuth returned error: %s", error)
         if is_popup:
@@ -294,6 +347,8 @@ async def auth_hf_callback(
     tenant_id = _auth.sanitize_tenant_id(f"hf-{raw_user}")
     if is_popup:
         handoff_code = _auth.sign_oauth_handoff(tenant_id)
+        if handoff_id:
+            _store_pending_handoff(handoff_id, handoff_code)
         html = _POPUP_SUCCESS_HTML.replace("__HANDOFF_CODE_JSON__", json.dumps(handoff_code))
         resp: HTMLResponse | RedirectResponse = HTMLResponse(html)
     else:
@@ -301,6 +356,25 @@ async def auth_hf_callback(
     resp.delete_cookie(key=_auth.OAUTH_STATE_COOKIE_NAME, path="/")
     _set_tenant_cookie(resp, request, tenant_id)
     return resp
+
+
+@router.get("/api/v1/auth/hf/poll")
+async def auth_hf_poll(
+    request: Request,
+    response: Response,
+    handoff: str = Query(...),
+):
+    """Poll for completion of a popup HF OAuth login and set the iframe cookie."""
+    if not _auth.ADMIN_MULTI_TENANT or not _auth.hf_oauth_enabled():
+        raise HTTPException(status_code=404, detail="Hugging Face OAuth is not configured")
+    code = _pop_pending_handoff(handoff.strip())
+    if not code:
+        return {"data": {"status": "pending"}, "error": None}
+    tenant_id = _auth.verify_oauth_handoff(code)
+    if not tenant_id:
+        return {"data": {"status": "pending"}, "error": None}
+    _set_tenant_cookie(response, request, tenant_id)
+    return {"data": {"status": "complete", "tenant_id": tenant_id}, "error": None}
 
 
 @router.post("/api/v1/auth/hf/exchange")

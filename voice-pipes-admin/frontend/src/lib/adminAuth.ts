@@ -111,6 +111,20 @@ export async function exchangeHfOAuthCode(code: string): Promise<boolean> {
   }
 }
 
+/** Poll for completion of a popup HF OAuth flow and receive the iframe cookie. */
+export async function pollHfOAuthHandoff(handoffId: string): Promise<"pending" | "complete" | "error"> {
+  if (!handoffId.trim()) return "error";
+  try {
+    const res = await axios.get<{ data?: { status?: string } }>(
+      `${API_BASE}/api/v1/auth/hf/poll`,
+      { params: { handoff: handoffId }, withCredentials: true },
+    );
+    return res.data?.data?.status === "complete" ? "complete" : "pending";
+  } catch {
+    return "error";
+  }
+}
+
 /** Obtain an isolated ephemeral tenant cookie (used in multi-tenant guest mode). */
 export async function loginGuest(): Promise<boolean> {
   try {

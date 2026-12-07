@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { KeyRound, LogIn, UserCheck } from "lucide-react";
 import { API_BASE } from "../config/api";
 import { useTheme } from "../contexts/ThemeContext";
@@ -8,9 +8,19 @@ import {
   installAdminAuth,
   login,
   loginGuest,
+  pollHfOAuthHandoff,
   UNAUTHORIZED_EVENT,
   type AuthCheck,
 } from "../lib/adminAuth";
+
+function createHandoffId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 14)}`;
+}
 
 /**
  * Blocks the whole app until the BFF accepts a credential (token, HF OAuth
@@ -32,6 +42,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [awaitingOAuth, setAwaitingOAuth] = useState(false);
   const [iframeCookieBlocked, setIframeCookieBlocked] = useState(false);
+  const handoffIdRef = useRef<string | null>(null);
 
   const probe = useCallback(async () => {
     const res = await checkAuth();
@@ -101,13 +112,44 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (state !== "locked" || !awaitingOAuth) return;
-    // Storage Partitioning in modern browsers isolates BroadcastChannel between
-    // top-level *.hf.space popups and huggingface.co iframes, and closing the
-    // popup may return focus to the parent page without firing iframe focus.
-    // Poll briefly while OAuth is in flight so the iframe unlocks immediately.
-    const interval = setInterval(() => void probe(), 1000);
-    const timeout = setTimeout(() => setAwaitingOAuth(false), 120_000);
+    // Storage Partitioning + Cross-Origin-Opener-Policy on huggingface.co isolate
+    // BroadcastChannel, window.opener, and popup cookies from the iframe.
+    // Poll the backend's single-use handoff endpoint so the iframe receives its
+    // own partitioned cookie directly as soon as the popup finishes OAuth.
+    let active = true;
+    const tick = async () => {
+      const hid = handoffIdRef.current;
+      if (hid) {
+        const status = await pollHfOAuthHandoff(hid);
+        if (!active) return;
+        if (status === "complete") {
+          handoffIdRef.current = null;
+          const res = await checkAuth();
+          if (!active) return;
+          if (res === null) {
+            setState("unreachable");
+          } else {
+            setAuthInfo(res);
+            setAwaitingOAuth(false);
+            if (res.authenticated) {
+              setIframeCookieBlocked(false);
+              setState("open");
+            } else {
+              setIframeCookieBlocked(true);
+            }
+          }
+          return;
+        }
+      }
+      await probe();
+    };
+    const interval = setInterval(() => void tick(), 1000);
+    const timeout = setTimeout(() => {
+      handoffIdRef.current = null;
+      setAwaitingOAuth(false);
+    }, 120_000);
     return () => {
+      active = false;
       clearInterval(interval);
       clearTimeout(timeout);
     };
@@ -145,12 +187,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
     // When embedded inside the Hugging Face Space iframe, OAuth must open in a
     // top-level window so Hugging Face's login page is not blocked by X-Frame-Options.
     if (window.top && window.top !== window.self) {
+      const hid = createHandoffId();
+      handoffIdRef.current = hid;
       const sep = targetUrl.includes("?") ? "&" : "?";
-      const popupUrl = `${targetUrl}${sep}popup=1`;
+      const popupUrl = `${targetUrl}${sep}popup=1&handoff=${encodeURIComponent(hid)}`;
       setAwaitingOAuth(true);
       setIframeCookieBlocked(false);
-      // Omit `noopener` so the same-origin OAuth callback popup can postMessage
-      // the short-lived handoff code back to this partitioned iframe.
+      // Omit `noopener` so same-origin postMessage still works when COOP allows it,
+      // while server-side polling on `handoff` handles COOP-isolated browsers.
       window.open(popupUrl, "vp_hf_oauth", "width=520,height=680,popup=yes");
     } else {
       window.location.assign(targetUrl);

@@ -490,6 +490,77 @@ class AuditRegressionTests(unittest.TestCase):
             self.assertIn("Secure", set_cookie)
             self.assertIn("Partitioned", set_cookie)
 
+    def test_hf_oauth_popup_poll_authenticates_isolated_iframe_client(self):
+        from urllib.parse import parse_qs, urlparse
+
+        from app.core import auth as live_auth
+
+        handoff_id = "abcdef0123456789abcdef0123456789"
+
+        class _FakeHfResp:
+            def __init__(self, payload: dict):
+                self._payload = payload
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._payload
+
+        class _FakeHfClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url: str, **kwargs):
+                return _FakeHfResp({"access_token": "hf-tok"})
+
+            async def get(self, url: str, **kwargs):
+                return _FakeHfResp({"preferred_username": "bob"})
+
+        with (
+            mock.patch.object(live_auth, "OAUTH_CLIENT_ID", "client-123"),
+            mock.patch.object(live_auth, "OAUTH_CLIENT_SECRET", "secret-456"),
+            mock.patch("app.routers.auth.httpx.AsyncClient", return_value=_FakeHfClient()),
+        ):
+            iframe = TestClient(self.main.app, base_url="https://testserver")
+            popup = TestClient(self.main.app, base_url="https://testserver")
+
+            # Before login, iframe is unauthenticated and poll is pending.
+            self.assertFalse(iframe.get("/api/v1/auth/check").json()["data"]["authenticated"])
+            self.assertEqual(
+                iframe.get(f"/api/v1/auth/hf/poll?handoff={handoff_id}").json()["data"]["status"],
+                "pending",
+            )
+
+            # Popup runs login -> callback in its own isolated cookie jar.
+            login_resp = popup.get(
+                f"/api/v1/auth/hf/login?popup=1&handoff={handoff_id}",
+                follow_redirects=False,
+            )
+            self.assertEqual(login_resp.status_code, 302)
+            state = parse_qs(urlparse(login_resp.headers["location"]).query)["state"][0]
+            cb_resp = popup.get(f"/api/v1/auth/hf/callback?code=oauth-code&state={state}")
+            self.assertEqual(cb_resp.status_code, 200)
+
+            # Iframe (never saw popup cookies or window.opener) polls and gets its own cookie.
+            poll_resp = iframe.get(f"/api/v1/auth/hf/poll?handoff={handoff_id}")
+            self.assertEqual(poll_resp.status_code, 200)
+            self.assertEqual(poll_resp.json()["data"]["status"], "complete")
+            self.assertEqual(poll_resp.json()["data"]["tenant_id"], "hf-bob")
+
+            check_after = iframe.get("/api/v1/auth/check").json()["data"]
+            self.assertTrue(check_after["authenticated"])
+            self.assertEqual(check_after["tenant_id"], "hf-bob")
+
+            # Single-use: a second poll returns pending.
+            self.assertEqual(
+                iframe.get(f"/api/v1/auth/hf/poll?handoff={handoff_id}").json()["data"]["status"],
+                "pending",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
