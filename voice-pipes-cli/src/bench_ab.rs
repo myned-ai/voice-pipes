@@ -662,6 +662,14 @@ fn compute_winner_line(results: &Value) -> String {
     let sa = a.get("summary").unwrap_or(&Value::Null);
     let sb = b.get("summary").unwrap_or(&Value::Null);
 
+    if variants.iter().any(|v| {
+        v.pointer("/summary/scenarios_failed")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0
+    }) {
+        return "Benchmark failed — see error details above".into();
+    }
     if let (Some(wa), Some(wb)) = (
         sa.get("avg_wer").and_then(Value::as_f64),
         sb.get("avg_wer").and_then(Value::as_f64),
@@ -721,14 +729,31 @@ fn print_summary(results: &Value, winner_line: &str) {
                 .get("avg_wer")
                 .and_then(Value::as_f64)
                 .map_or("—".into(), |v| format!("{:.1}%", v * 100.0));
-            let fail = format!(
-                "{:.0}%",
-                s.get("tts_failure_rate")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0)
-                    * 100.0
-            );
+            let scenarios_run = s.get("scenarios_run").and_then(Value::as_u64).unwrap_or(0);
+            let scenarios_failed = s
+                .get("scenarios_failed")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let fail_rate = s
+                .get("tts_failure_rate")
+                .and_then(Value::as_f64)
+                .filter(|&r| r > 0.0)
+                .unwrap_or_else(|| {
+                    if scenarios_run > 0 && scenarios_failed > 0 {
+                        scenarios_failed as f64 / scenarios_run as f64
+                    } else {
+                        0.0
+                    }
+                });
+            let fail = format!("{:.0}%", fail_rate * 100.0);
             println!("{name:<34} {ttfb:>8} {aud:>8} {rtf:>7} {wer:>9} {fail:>6}");
+            if let Some(scenarios) = vr.get("scenarios").and_then(Value::as_array) {
+                for sc in scenarios {
+                    if let Some(err) = sc.get("error_message").and_then(Value::as_str) {
+                        println!("   [error] {err}");
+                    }
+                }
+            }
         }
     }
     println!("\n=> {winner_line}");
@@ -765,11 +790,6 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
     } else {
         None
     };
-    let client_token = if reused_orch {
-        load_token(&workdir, "VP_CLIENT_TOKEN")
-    } else {
-        None
-    };
     // When attaching to a running authenticated orchestrator on localhost (such as
     // `launch-stack.ps1 -Bench` in Docker), advertise `host.docker.internal` unless
     // the user explicitly overrides `--advertise-host`.
@@ -803,9 +823,6 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
     let mut worker_env: Vec<(&str, &str)> = Vec::new();
     if let Some(t) = internal_token.as_deref() {
         worker_env.push(("VP_INTERNAL_TOKEN", t));
-    }
-    if let Some(t) = client_token.as_deref() {
-        worker_env.push(("VP_CLIENT_TOKEN", t));
     }
 
     let va_cfg = va.pipeline_toml.to_string_lossy().into_owned();
