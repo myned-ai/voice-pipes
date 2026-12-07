@@ -433,17 +433,11 @@ fn build_remote_tts_variant(
         "pocket-candle" | "pocket" => {
             let model_posix = resolve_abs_posix(Path::new(value));
             let v = voice.unwrap_or("alba");
-            let tts = format!(
-                "[tts]\nprovider = \"pocket-candle\"\nmodel = \"{model_posix}\"\nvoice = \"{v}\""
-            );
-            let name = if custom_name.is_empty() {
-                format!("Pocket-Candle ({v})")
-            } else {
-                custom_name.to_string()
-            };
             (
-                name,
-                build_tts_only_pipeline_toml(&format!("bench-{label}"), ws_port, &tts),
+                format!("Pocket-Candle ({v})"),
+                format!(
+                    "[tts]\nprovider = \"pocket-candle\"\nmodel = \"{model_posix}\"\nvoice = \"{v}\""
+                ),
             )
         }
         "pocket-http" => {
