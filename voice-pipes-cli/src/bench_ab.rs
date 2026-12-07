@@ -878,8 +878,8 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         "test_suite_id": suite_id,
         "repetitions": args.reps,
         "variants": [
-            {"id": "variant-a", "name": va.display_name, "config_path": va_cfg, "tags": [va.tag]},
-            {"id": "variant-b", "name": vb.display_name, "config_path": vb_cfg, "tags": [vb.tag]},
+            {"id": "variant-a", "name": va.display_name, "config_path": va_cfg, "config_hash": "", "tags": [va.tag]},
+            {"id": "variant-b", "name": vb.display_name, "config_path": vb_cfg, "config_hash": "", "tags": [vb.tag]},
         ]
     }))
     .send()

@@ -49,6 +49,7 @@ pub struct Variant {
     /// Relative path to the frozen TOML config file.
     pub config_path: PathBuf,
     /// SHA-256 hash of the pipeline-relevant config.
+    #[serde(default)]
     pub config_hash: String,
     /// Tags for dispatch routing to the correct worker.
     #[serde(default)]
