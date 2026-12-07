@@ -152,11 +152,13 @@ pub(super) async fn drive_tts_only_session(
 
     let (mut sink, mut stream) = ws_stream.split();
 
-    // Configure (minimal handshake).
+    // Configure (text_in_voice_out so lightweight TTS-only workers without [stt]
+    // are accepted cleanly by the classic session runner).
     let configure_msg = serde_json::json!({
         "type": "control",
         "payload": {
             "action": "configure",
+            "mode": "text_in_voice_out",
             "audio_format": "pcm_i16_le",
             "sample_rate": 16000,
             "tags": ["benchmark", "tts_only"]
