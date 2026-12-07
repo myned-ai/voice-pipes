@@ -78,6 +78,12 @@ pub(crate) struct BenchAbArgs {
     /// Write a self-contained offline HTML report (with embedded WAV players) to this path
     #[arg(long, value_name = "PATH")]
     pub(crate) report: Option<PathBuf>,
+
+    /// Hostname/IP the spawned Variant A/B workers advertise to the orchestrator
+    /// (defaults to `host.docker.internal` when reusing an authenticated stack orchestrator,
+    /// or `127.0.0.1` for a local host orchestrator)
+    #[arg(long, value_name = "HOST")]
+    pub(crate) advertise_host: Option<String>,
 }
 
 struct ChildGuard(Vec<(String, Child, PathBuf)>);
@@ -104,6 +110,42 @@ struct PreparedVariant {
     pipeline_toml: PathBuf,
     worker_toml: PathBuf,
     tag: String,
+}
+
+fn load_token(workdir: &Path, key: &str) -> Option<String> {
+    if let Ok(val) = std::env::var(key) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    for candidate in [workdir.join(".env"), PathBuf::from(".env")] {
+        let Ok(raw) = std::fs::read_to_string(&candidate) else {
+            continue;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim() == key
+            {
+                let unquoted = v.trim().trim_matches('"').trim_matches('\'').trim();
+                if !unquoted.is_empty() {
+                    return Some(unquoted.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn with_auth(req: reqwest::RequestBuilder, token: Option<&str>) -> reqwest::RequestBuilder {
+    match token {
+        Some(t) if !t.is_empty() => req.bearer_auth(t),
+        _ => req,
+    }
 }
 
 fn free_port() -> Result<u16> {
@@ -284,6 +326,7 @@ fn prepare_variant(
     voice: Option<&str>,
     tmp_dir: &Path,
     orch_url: &str,
+    advertise_host: Option<&str>,
 ) -> Result<PreparedVariant> {
     let ws_port = free_port()?;
     let dbg_port = free_port()?;
@@ -423,10 +466,19 @@ fn prepare_variant(
     };
 
     std::fs::write(&pipeline_toml, pipeline_body)?;
+    let (debug_bind, adv_lines) = match advertise_host {
+        Some(host) => (
+            "0.0.0.0",
+            format!(
+                "advertise_address = \"{host}:{dbg_port}\"\ntransport_advertise_address = \"{host}:{ws_port}\"\n"
+            ),
+        ),
+        None => ("127.0.0.1", String::new()),
+    };
     std::fs::write(
         &worker_toml,
         format!(
-            "id = \"{worker_id}\"\nmax_concurrent = 2\ndebug_port = {dbg_port}\ndebug_bind = \"127.0.0.1\"\ntags = [\"bench\", \"{tag}\"]\n\n[orchestrator]\nendpoint = \"{orch_url}\"\nheartbeat_interval_s = 5\nregister_timeout_s = 10\n"
+            "id = \"{worker_id}\"\nmax_concurrent = 2\ndebug_port = {dbg_port}\ndebug_bind = \"{debug_bind}\"\n{adv_lines}tags = [\"bench\", \"{tag}\"]\n\n[orchestrator]\nendpoint = \"{orch_url}\"\nheartbeat_interval_s = 5\nregister_timeout_s = 10\n"
         ),
     )?;
 
@@ -438,16 +490,25 @@ fn prepare_variant(
     })
 }
 
-fn spawn_vp_logged(exe: &Path, workdir: &Path, args: &[&str], log_path: &Path) -> Result<Child> {
+fn spawn_vp_logged(
+    exe: &Path,
+    workdir: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    log_path: &Path,
+) -> Result<Child> {
     let stderr_file = File::create(log_path)?;
-    Command::new(exe)
-        .args(args)
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
         .current_dir(workdir)
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
         .stdout(Stdio::null())
-        .stderr(Stdio::from(stderr_file))
-        .spawn()
+        .stderr(Stdio::from(stderr_file));
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    cmd.spawn()
         .with_context(|| format!("spawn {} {}", exe.display(), args.join(" ")))
 }
 
@@ -459,10 +520,10 @@ async fn ensure_orchestrator(
     judges: &str,
     tmp_dir: &Path,
     children: &mut ChildGuard,
-) -> Result<()> {
+) -> Result<bool> {
     if url_reachable(client, &format!("{orch_url}/api/v1/workers")).await {
         println!("[1/4] Reusing running orchestrator at {orch_url}");
-        return Ok(());
+        return Ok(true);
     }
     let log_path = tmp_dir.join("orchestrator.log");
     let stderr_file = File::create(&log_path)?;
@@ -499,12 +560,14 @@ async fn ensure_orchestrator(
         Duration::from_secs(60),
         children,
     )
-    .await
+    .await?;
+    Ok(false)
 }
 
 async fn wait_for_workers(
     client: &reqwest::Client,
     orch_url: &str,
+    admin_token: Option<&str>,
     tag_a: &str,
     tag_b: &str,
     children: &mut ChildGuard,
@@ -516,10 +579,12 @@ async fn wait_for_workers(
                 bail!("{name} exited early ({status}):\n{}", tail_log(log_path));
             }
         }
-        if let Ok(resp) = client
-            .get(format!("{orch_url}/api/v1/workers"))
-            .send()
-            .await
+        if let Ok(resp) = with_auth(
+            client.get(format!("{orch_url}/api/v1/workers")),
+            admin_token,
+        )
+        .send()
+        .await
             && let Ok(body) = resp.json::<Value>().await
             && let Some(arr) = body.get("data").and_then(Value::as_array)
         {
@@ -655,7 +720,7 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
     let tmp = TempDir::new().context("create temp dir for bench-ab configs")?;
     let mut children = ChildGuard(Vec::new());
 
-    ensure_orchestrator(
+    let reused_orch = ensure_orchestrator(
         &client,
         &exe,
         &workdir,
@@ -666,6 +731,31 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
     )
     .await?;
 
+    let admin_token = if reused_orch {
+        load_token(&workdir, "VP_ADMIN_TOKEN")
+    } else {
+        None
+    };
+    let internal_token = if reused_orch {
+        load_token(&workdir, "VP_INTERNAL_TOKEN")
+    } else {
+        None
+    };
+    let client_token = if reused_orch {
+        load_token(&workdir, "VP_CLIENT_TOKEN")
+    } else {
+        None
+    };
+    // When attaching to a running authenticated orchestrator on localhost (such as
+    // `launch-stack.ps1 -Bench` in Docker), advertise `host.docker.internal` unless
+    // the user explicitly overrides `--advertise-host`.
+    let effective_advertise: Option<String> = args.advertise_host.clone().or_else(|| {
+        (reused_orch
+            && internal_token.is_some()
+            && (orch_url.contains("127.0.0.1") || orch_url.contains("localhost")))
+        .then(|| "host.docker.internal".to_string())
+    });
+
     println!("[2/4] Starting lightweight TTS-only Variant A and Variant B workers ...");
     let va = prepare_variant(
         &args.a,
@@ -674,6 +764,7 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         args.voice_a.as_deref(),
         tmp.path(),
         &orch_url,
+        effective_advertise.as_deref(),
     )?;
     let vb = prepare_variant(
         &args.b,
@@ -682,7 +773,16 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         args.voice_b.as_deref(),
         tmp.path(),
         &orch_url,
+        effective_advertise.as_deref(),
     )?;
+
+    let mut worker_env: Vec<(&str, &str)> = Vec::new();
+    if let Some(t) = internal_token.as_deref() {
+        worker_env.push(("VP_INTERNAL_TOKEN", t));
+    }
+    if let Some(t) = client_token.as_deref() {
+        worker_env.push(("VP_CLIENT_TOKEN", t));
+    }
 
     let va_cfg = va.pipeline_toml.to_string_lossy().into_owned();
     let va_wcfg = va.worker_toml.to_string_lossy().into_owned();
@@ -696,6 +796,7 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
             &exe,
             &workdir,
             &["--config", &va_cfg, "serve", "--worker-config", &va_wcfg],
+            &worker_env,
             &log_a,
         )?,
         log_a,
@@ -706,19 +807,30 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
             &exe,
             &workdir,
             &["--config", &vb_cfg, "serve", "--worker-config", &vb_wcfg],
+            &worker_env,
             &log_b,
         )?,
         log_b,
     ));
-    wait_for_workers(&client, &orch_url, &va.tag, &vb.tag, &mut children).await?;
+    wait_for_workers(
+        &client,
+        &orch_url,
+        admin_token.as_deref(),
+        &va.tag,
+        &vb.tag,
+        &mut children,
+    )
+    .await?;
 
     println!(
         "[3/4] Running '{corpus_name}' ({} utterances x {} reps) ...",
         entries.len(),
         args.reps
     );
-    let suite_resp: Value = client
-        .post(format!("{orch_url}/api/v1/benchmark/suites"))
+    let suite_resp: Value = with_auth(
+        client.post(format!("{orch_url}/api/v1/benchmark/suites")),
+        admin_token.as_deref(),
+    )
         .json(&json!({
             "name": corpus_name,
             "description": "Created by `voice-pipes bench-ab`",
@@ -732,42 +844,52 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         .to_string();
 
     let title = format!("{} vs {}", va.display_name, vb.display_name);
-    let exp_resp: Value = client
-        .post(format!("{orch_url}/api/v1/benchmark/experiments"))
-        .json(&json!({
-            "name": title,
-            "description": format!("Quick A/B: {} vs {}", args.a, args.b),
-            "test_suite_id": suite_id,
-            "repetitions": args.reps,
-            "variants": [
-                {"id": "variant-a", "name": va.display_name, "config_path": va_cfg, "tags": [va.tag]},
-                {"id": "variant-b", "name": vb.display_name, "config_path": vb_cfg, "tags": [vb.tag]},
-            ]
-        }))
-        .send().await?.error_for_status()?.json().await?;
+    let exp_resp: Value = with_auth(
+        client.post(format!("{orch_url}/api/v1/benchmark/experiments")),
+        admin_token.as_deref(),
+    )
+    .json(&json!({
+        "name": title,
+        "description": format!("Quick A/B: {} vs {}", args.a, args.b),
+        "test_suite_id": suite_id,
+        "repetitions": args.reps,
+        "variants": [
+            {"id": "variant-a", "name": va.display_name, "config_path": va_cfg, "tags": [va.tag]},
+            {"id": "variant-b", "name": vb.display_name, "config_path": vb_cfg, "tags": [vb.tag]},
+        ]
+    }))
+    .send()
+    .await?
+    .error_for_status()?
+    .json()
+    .await?;
     let exp_id = exp_resp
         .pointer("/data/id")
         .and_then(Value::as_str)
         .context("missing experiment id")?
         .to_string();
 
-    client
-        .post(format!(
+    with_auth(
+        client.post(format!(
             "{orch_url}/api/v1/benchmark/experiments/{exp_id}/run"
-        ))
-        .json(&json!({}))
-        .send()
-        .await?
-        .error_for_status()?;
+        )),
+        admin_token.as_deref(),
+    )
+    .json(&json!({}))
+    .send()
+    .await?
+    .error_for_status()?;
 
     let mut ticks: u32 = 0;
     loop {
-        let st_resp: Value = client
-            .get(format!("{orch_url}/api/v1/benchmark/experiments/{exp_id}"))
-            .send()
-            .await?
-            .json()
-            .await?;
+        let st_resp: Value = with_auth(
+            client.get(format!("{orch_url}/api/v1/benchmark/experiments/{exp_id}")),
+            admin_token.as_deref(),
+        )
+        .send()
+        .await?
+        .json()
+        .await?;
         if matches!(
             st_resp.pointer("/data/status").and_then(Value::as_str),
             Some("complete" | "failed")
@@ -781,14 +903,16 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
-    let res_resp: Value = client
-        .get(format!(
+    let res_resp: Value = with_auth(
+        client.get(format!(
             "{orch_url}/api/v1/benchmark/experiments/{exp_id}/results"
-        ))
-        .send()
-        .await?
-        .json()
-        .await?;
+        )),
+        admin_token.as_deref(),
+    )
+    .send()
+    .await?
+    .json()
+    .await?;
     let results = res_resp.get("data").context("missing results data")?;
     let winner_line = compute_winner_line(results);
     print_summary(results, &winner_line);
