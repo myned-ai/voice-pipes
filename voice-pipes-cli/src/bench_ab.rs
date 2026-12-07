@@ -167,11 +167,30 @@ async fn url_reachable(client: &reqwest::Client, url: &str) -> bool {
     )
 }
 
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for nc in chars.by_ref() {
+                if nc.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn tail_log(path: &Path) -> String {
     let Ok(text) = std::fs::read_to_string(path) else {
         return String::new();
     };
-    let lines: Vec<&str> = text.lines().collect();
+    let clean = strip_ansi(&text);
+    let lines: Vec<&str> = clean.lines().collect();
     let start = lines.len().saturating_sub(15);
     lines.get(start..).unwrap_or(&[]).join("\n")
 }
@@ -501,6 +520,7 @@ fn spawn_vp_logged(
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(workdir)
+        .env("NO_COLOR", "1")
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
         .stdout(Stdio::null())
@@ -543,6 +563,7 @@ async fn ensure_orchestrator(
         }
     }
     cmd.current_dir(workdir)
+        .env("NO_COLOR", "1")
         .env("NO_PROXY", "127.0.0.1,localhost")
         .env("no_proxy", "127.0.0.1,localhost")
         .stdout(Stdio::null())
