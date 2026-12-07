@@ -49,7 +49,7 @@ FROM chef AS builder
 # deploy/docker/docker-compose.yml, so a plain `docker build` produces the
 # image that ships. A workspace rule holds the two equal. An explicit empty
 # value builds the CLI's default features instead.
-ARG FEATURES="realtime,text-grpc,transport-twilio,codec-opus,tts-kokoro,tts-pocket,tts-pocket-candle,stt-moonshine,tts-openai,tts-elevenlabs,stt-assemblyai,stt-google,tts-gemini,stt-nemotron,stt-nemotron35,turn-smart,tts-neutts,llm-gguf"
+ARG FEATURES="realtime,text-grpc,transport-twilio,codec-opus,tts-kokoro,tts-pocket,tts-pocket-candle,stt-moonshine,stt-whisper,tts-openai,tts-elevenlabs,stt-assemblyai,stt-google,tts-gemini,stt-nemotron,stt-nemotron35,turn-smart,tts-neutts,llm-gguf"
 ARG CARGO_FLAGS=""
 
 COPY --from=planner /app/recipe.json recipe.json

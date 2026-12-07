@@ -67,7 +67,7 @@ FROM chef AS builder
 # The workers' list in deploy/docker/docker-compose.yml (a workspace rule
 # holds the two equal), built with the GPU switches on top: `ort-cuda` puts
 # every linked ONNX provider on CUDA, `cuda` the GGUF model.
-ARG FEATURES="realtime,text-grpc,transport-twilio,codec-opus,tts-kokoro,tts-pocket,tts-pocket-candle,stt-moonshine,tts-openai,tts-elevenlabs,stt-assemblyai,stt-google,tts-gemini,stt-nemotron,stt-nemotron35,turn-smart,tts-neutts,llm-gguf"
+ARG FEATURES="realtime,text-grpc,transport-twilio,codec-opus,tts-kokoro,tts-pocket,tts-pocket-candle,stt-moonshine,stt-whisper,tts-openai,tts-elevenlabs,stt-assemblyai,stt-google,tts-gemini,stt-nemotron,stt-nemotron35,turn-smart,tts-neutts,llm-gguf"
 ARG GPU_FEATURES="cuda,ort-cuda"
 ARG CARGO_FLAGS=""
 
