@@ -549,6 +549,13 @@ async fn ensure_orchestrator(
     let stderr_file = File::create(&log_path)?;
     let mut cmd = Command::new(exe);
     cmd.arg("orchestrate");
+    if let Ok(parsed) = reqwest::Url::parse(orch_url)
+        && let Some(port) = parsed.port()
+    {
+        let orch_cfg = tmp_dir.join("orchestrator.toml");
+        std::fs::write(&orch_cfg, format!("bind = \"127.0.0.1\"\nport = {port}\n"))?;
+        cmd.arg("--orchestrator-config").arg(&orch_cfg);
+    }
     if !judges.eq_ignore_ascii_case("none") {
         for j in judges
             .split(',')
@@ -556,7 +563,7 @@ async fn ensure_orchestrator(
             .filter(|s| !s.is_empty())
         {
             if let Some(cfg) = judge_config_path(workdir, &j) {
-                cmd.arg("--tts-scorer-config").arg(cfg);
+                cmd.arg("--tts-scorer-config").arg(resolve_abs_posix(&cfg));
             } else {
                 eprintln!("  [warn] Unknown or missing judge config for '{j}', skipping.");
             }
