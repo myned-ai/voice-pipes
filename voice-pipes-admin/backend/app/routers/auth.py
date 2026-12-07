@@ -8,6 +8,7 @@ into access logs.  The cookie carries the same value; the middleware
 """
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 from urllib.parse import urlencode
@@ -26,6 +27,10 @@ log = logging.getLogger("admin.auth")
 
 class LoginBody(BaseModel):
     token: str
+
+
+class HandoffExchangeBody(BaseModel):
+    code: str
 
 
 def _cookie_secure(request: Request) -> bool:
@@ -47,6 +52,18 @@ def _hf_redirect_uri(request: Request) -> str:
     return f"{scheme}://{host}/api/v1/auth/hf/callback"
 
 
+def _append_partitioned(response: Response, request: Request) -> None:
+    """Append CHIPS ``Partitioned`` attribute on HTTPS so cross-site iframes keep the cookie."""
+    if not _cookie_secure(request):
+        return
+    for i in range(len(response.raw_headers) - 1, -1, -1):
+        k, v = response.raw_headers[i]
+        if k.lower() == b"set-cookie":
+            if b"partitioned" not in v.lower():
+                response.raw_headers[i] = (k, v + b"; Partitioned")
+            break
+
+
 def _set_tenant_cookie(response: Response, request: Request, tenant_id: str) -> None:
     response.set_cookie(
         key=_auth.TENANT_COOKIE_NAME,
@@ -57,6 +74,7 @@ def _set_tenant_cookie(response: Response, request: Request, tenant_id: str) -> 
         max_age=_auth.ADMIN_SESSION_TTL_SECONDS,
         path="/",
     )
+    _append_partitioned(response, request)
 
 
 @router.get("/livez")
@@ -160,6 +178,15 @@ _POPUP_SUCCESS_HTML = """<!doctype html>
     <a href="/">Continue in this tab</a>
   </div>
   <script>
+    const handoffCode = __HANDOFF_CODE_JSON__;
+    try {
+      if (window.opener && !window.opener.closed && handoffCode) {
+        window.opener.postMessage(
+          { type: "vp-hf-oauth-handoff", code: handoffCode },
+          window.location.origin
+        );
+      }
+    } catch (_) {}
     try {
       const ch = new BroadcastChannel("vp-admin-auth");
       ch.postMessage("signed-in");
@@ -265,12 +292,27 @@ async def auth_hf_callback(
         raise HTTPException(status_code=502, detail="OAuth profile missing username")
 
     tenant_id = _auth.sanitize_tenant_id(f"hf-{raw_user}")
-    resp: HTMLResponse | RedirectResponse = (
-        HTMLResponse(_POPUP_SUCCESS_HTML) if is_popup else RedirectResponse(url="/", status_code=302)
-    )
+    if is_popup:
+        handoff_code = _auth.sign_oauth_handoff(tenant_id)
+        html = _POPUP_SUCCESS_HTML.replace("__HANDOFF_CODE_JSON__", json.dumps(handoff_code))
+        resp: HTMLResponse | RedirectResponse = HTMLResponse(html)
+    else:
+        resp = RedirectResponse(url="/", status_code=302)
     resp.delete_cookie(key=_auth.OAUTH_STATE_COOKIE_NAME, path="/")
     _set_tenant_cookie(resp, request, tenant_id)
     return resp
+
+
+@router.post("/api/v1/auth/hf/exchange")
+async def auth_hf_exchange(body: HandoffExchangeBody, request: Request, response: Response):
+    """Exchange a short-lived popup handoff code for an iframe-partitioned session cookie."""
+    if not _auth.ADMIN_MULTI_TENANT or not _auth.hf_oauth_enabled():
+        raise HTTPException(status_code=404, detail="Hugging Face OAuth is not configured")
+    tenant_id = _auth.verify_oauth_handoff(body.code.strip())
+    if not tenant_id:
+        raise HTTPException(status_code=401, detail="Invalid or expired OAuth handoff code")
+    _set_tenant_cookie(response, request, tenant_id)
+    return {"data": {"ok": True, "tenant_id": tenant_id}, "error": None}
 
 
 @router.get("/api/v1/features")

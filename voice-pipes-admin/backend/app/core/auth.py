@@ -102,6 +102,7 @@ EXEMPT_PATHS: frozenset[str] = frozenset(
         "/api/v1/auth/guest",
         "/api/v1/auth/hf/login",
         "/api/v1/auth/hf/callback",
+        "/api/v1/auth/hf/exchange",
     }
 )
 
@@ -151,14 +152,14 @@ def _hmac_sig(payload: str) -> str:
     ).hexdigest()
 
 
-def sign_tenant_cookie(tenant_id: str, ttl_s: int | None = None) -> str:
+def _sign_scoped_token(tenant_id: str, ttl_s: int, scope_prefix: str = "") -> str:
     safe_tid = sanitize_tenant_id(tenant_id)
-    exp = int(time.time()) + (ttl_s if ttl_s is not None else ADMIN_SESSION_TTL_SECONDS)
+    exp = int(time.time()) + ttl_s
     payload = f"{safe_tid}.{exp}"
-    return f"{payload}.{_hmac_sig(payload)}"
+    return f"{payload}.{_hmac_sig(f'{scope_prefix}{payload}')}"
 
 
-def verify_tenant_cookie(value: str | None) -> str | None:
+def _verify_scoped_token(value: str | None, scope_prefix: str = "") -> str | None:
     if not value:
         return None
     parts = value.split(".")
@@ -173,10 +174,29 @@ def verify_tenant_cookie(value: str | None) -> str | None:
         return None
     if exp < int(time.time()):
         return None
-    expected = _hmac_sig(f"{tenant_id}.{exp_str}")
+    expected = _hmac_sig(f"{scope_prefix}{tenant_id}.{exp_str}")
     if not hmac.compare_digest(sig, expected):
         return None
     return tenant_id
+
+
+def sign_tenant_cookie(tenant_id: str, ttl_s: int | None = None) -> str:
+    ttl = ttl_s if ttl_s is not None else ADMIN_SESSION_TTL_SECONDS
+    return _sign_scoped_token(tenant_id, ttl)
+
+
+def verify_tenant_cookie(value: str | None) -> str | None:
+    return _verify_scoped_token(value)
+
+
+def sign_oauth_handoff(tenant_id: str, ttl_s: int = 120) -> str:
+    """Short-lived token handed from the HF OAuth popup to the parent iframe."""
+    return _sign_scoped_token(tenant_id, ttl_s, scope_prefix="oauth-handoff:")
+
+
+def verify_oauth_handoff(value: str | None) -> str | None:
+    """Verify an OAuth popup handoff token and return its sanitized tenant_id."""
+    return _verify_scoped_token(value, scope_prefix="oauth-handoff:")
 
 
 def validate_startup_config() -> None:

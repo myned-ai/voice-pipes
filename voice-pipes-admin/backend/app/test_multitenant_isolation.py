@@ -462,6 +462,34 @@ class AuditRegressionTests(unittest.TestCase):
             self.assertEqual(len(data["per_day"]), 1)
             self.assertEqual(data["per_day"][0]["unique_users"], 2)
 
+    def test_hf_oauth_handoff_exchange_sets_partitioned_cookie_and_rejects_session_tokens(self):
+        from app.core import auth as live_auth
+
+        with (
+            mock.patch.object(live_auth, "OAUTH_CLIENT_ID", "client-123"),
+            mock.patch.object(live_auth, "OAUTH_CLIENT_SECRET", "secret-456"),
+        ):
+            handoff = live_auth.sign_oauth_handoff("hf-alice")
+            # Domain-separated: a handoff code cannot verify as a session cookie, and vice versa.
+            self.assertIsNone(live_auth.verify_tenant_cookie(handoff))
+            self.assertIsNone(live_auth.verify_oauth_handoff(live_auth.sign_tenant_cookie("hf-alice")))
+
+            client = TestClient(self.main.app)
+            bad = client.post("/api/v1/auth/hf/exchange", json={"code": "bogus"})
+            self.assertEqual(bad.status_code, 401)
+
+            resp = client.post(
+                "/api/v1/auth/hf/exchange",
+                json={"code": handoff},
+                headers={"X-Forwarded-Proto": "https"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["data"]["tenant_id"], "hf-alice")
+            set_cookie = resp.headers.get("set-cookie", "")
+            self.assertIn("SameSite=none", set_cookie)
+            self.assertIn("Secure", set_cookie)
+            self.assertIn("Partitioned", set_cookie)
+
 
 if __name__ == "__main__":
     unittest.main()

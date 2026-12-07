@@ -4,6 +4,7 @@ import { API_BASE } from "../config/api";
 import { useTheme } from "../contexts/ThemeContext";
 import {
   checkAuth,
+  exchangeHfOAuthCode,
   installAdminAuth,
   login,
   loginGuest,
@@ -30,6 +31,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [awaitingOAuth, setAwaitingOAuth] = useState(false);
+  const [iframeCookieBlocked, setIframeCookieBlocked] = useState(false);
 
   const probe = useCallback(async () => {
     const res = await checkAuth();
@@ -59,6 +61,32 @@ export function AuthGate({ children }: { children: ReactNode }) {
     if (state !== "locked") return;
     const onFocus = () => void probe();
     window.addEventListener("focus", onFocus);
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const payload = ev.data as { type?: unknown; code?: unknown } | null;
+      if (!payload || payload.type !== "vp-hf-oauth-handoff" || typeof payload.code !== "string") {
+        return;
+      }
+      const code = payload.code;
+      void (async () => {
+        const exchanged = await exchangeHfOAuthCode(code);
+        const res = await checkAuth();
+        if (res === null) {
+          setState("unreachable");
+          return;
+        }
+        setAuthInfo(res);
+        if (res.authenticated) {
+          setAwaitingOAuth(false);
+          setIframeCookieBlocked(false);
+          setState("open");
+        } else if (exchanged) {
+          setAwaitingOAuth(false);
+          setIframeCookieBlocked(true);
+        }
+      })();
+    };
+    window.addEventListener("message", onMessage);
     let ch: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
       ch = new BroadcastChannel("vp-admin-auth");
@@ -66,6 +94,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
     return () => {
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("message", onMessage);
       ch?.close();
     };
   }, [probe, state]);
@@ -119,7 +148,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const sep = targetUrl.includes("?") ? "&" : "?";
       const popupUrl = `${targetUrl}${sep}popup=1`;
       setAwaitingOAuth(true);
-      window.open(popupUrl, "vp_hf_oauth", "width=520,height=680,popup=yes,noopener");
+      setIframeCookieBlocked(false);
+      // Omit `noopener` so the same-origin OAuth callback popup can postMessage
+      // the short-lived handoff code back to this partitioned iframe.
+      window.open(popupUrl, "vp_hf_oauth", "width=520,height=680,popup=yes");
     } else {
       window.location.assign(targetUrl);
     }
@@ -180,6 +212,20 @@ export function AuthGate({ children }: { children: ReactNode }) {
                 {error}
               </p>
             )}
+            {iframeCookieBlocked && (
+              <p role="alert" className="text-xs text-amber-400">
+                Your browser blocked session cookies inside the embedded frame.{" "}
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-medium hover:text-amber-300"
+                >
+                  Open Voice-Pipes in its own tab
+                </a>{" "}
+                to sign in.
+              </p>
+            )}
             <button
               type="submit"
               disabled={busy || !token.trim()}
@@ -208,6 +254,20 @@ export function AuthGate({ children }: { children: ReactNode }) {
             {error && (
               <p role="alert" className="text-sm text-red-400">
                 {error}
+              </p>
+            )}
+            {iframeCookieBlocked && (
+              <p role="alert" className="text-xs text-amber-400">
+                Your browser blocked session cookies inside the embedded frame.{" "}
+                <a
+                  href={window.location.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-medium hover:text-amber-300"
+                >
+                  Open Voice-Pipes in its own tab
+                </a>{" "}
+                to sign in.
               </p>
             )}
             {mode === "hf_oauth" && (

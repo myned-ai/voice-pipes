@@ -96,6 +96,21 @@ export async function checkAuth(): Promise<AuthCheck | null> {
   }
 }
 
+/** Exchange a short-lived HF OAuth popup handoff code for an iframe-scoped cookie. */
+export async function exchangeHfOAuthCode(code: string): Promise<boolean> {
+  if (!code.trim()) return false;
+  try {
+    await axios.post(
+      `${API_BASE}/api/v1/auth/hf/exchange`,
+      { code },
+      { withCredentials: true },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Obtain an isolated ephemeral tenant cookie (used in multi-tenant guest mode). */
 export async function loginGuest(): Promise<boolean> {
   try {
