@@ -3,6 +3,7 @@ import { KeyRound, LogIn, UserCheck } from "lucide-react";
 import { API_BASE } from "../config/api";
 import { useTheme } from "../contexts/ThemeContext";
 import {
+  activateTenantTokenFallback,
   checkAuth,
   exchangeHfOAuthCode,
   installAdminAuth,
@@ -54,6 +55,34 @@ export function AuthGate({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const completeOAuthWithTokenFallback = useCallback(
+    async (fallbackToken?: string): Promise<boolean> => {
+      let res = await checkAuth();
+      if (res === null) {
+        setState("unreachable");
+        return false;
+      }
+      if (!res.authenticated && fallbackToken) {
+        activateTenantTokenFallback(fallbackToken);
+        res = await checkAuth();
+        if (res === null) {
+          setState("unreachable");
+          return false;
+        }
+      }
+      setAuthInfo(res);
+      setAwaitingOAuth(false);
+      if (res.authenticated) {
+        setIframeCookieBlocked(false);
+        setState("open");
+        return true;
+      }
+      setIframeCookieBlocked(true);
+      return false;
+    },
+    [],
+  );
+
   useEffect(() => {
     installAdminAuth();
     // The probe resolves asynchronously (network round-trip), so the state
@@ -81,19 +110,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
       const code = payload.code;
       void (async () => {
         const exchanged = await exchangeHfOAuthCode(code);
-        const res = await checkAuth();
-        if (res === null) {
-          setState("unreachable");
-          return;
-        }
-        setAuthInfo(res);
-        if (res.authenticated) {
-          setAwaitingOAuth(false);
-          setIframeCookieBlocked(false);
-          setState("open");
-        } else if (exchanged) {
-          setAwaitingOAuth(false);
-          setIframeCookieBlocked(true);
+        if (exchanged.ok) {
+          await completeOAuthWithTokenFallback(exchanged.token);
         }
       })();
     };
@@ -108,7 +126,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       window.removeEventListener("message", onMessage);
       ch?.close();
     };
-  }, [probe, state]);
+  }, [completeOAuthWithTokenFallback, probe, state]);
 
   useEffect(() => {
     if (state !== "locked" || !awaitingOAuth) return;
@@ -120,24 +138,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const tick = async () => {
       const hid = handoffIdRef.current;
       if (hid) {
-        const status = await pollHfOAuthHandoff(hid);
+        const result = await pollHfOAuthHandoff(hid);
         if (!active) return;
-        if (status === "complete") {
+        if (result.status === "complete") {
           handoffIdRef.current = null;
-          const res = await checkAuth();
-          if (!active) return;
-          if (res === null) {
-            setState("unreachable");
-          } else {
-            setAuthInfo(res);
-            setAwaitingOAuth(false);
-            if (res.authenticated) {
-              setIframeCookieBlocked(false);
-              setState("open");
-            } else {
-              setIframeCookieBlocked(true);
-            }
-          }
+          await completeOAuthWithTokenFallback(result.token);
           return;
         }
       }
@@ -153,7 +158,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearInterval(interval);
       clearTimeout(timeout);
     };
-  }, [awaitingOAuth, probe, state]);
+  }, [awaitingOAuth, completeOAuthWithTokenFallback, probe, state]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

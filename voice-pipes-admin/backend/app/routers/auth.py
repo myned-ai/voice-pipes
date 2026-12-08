@@ -104,10 +104,11 @@ def _append_partitioned(response: Response, request: Request) -> None:
             break
 
 
-def _set_tenant_cookie(response: Response, request: Request, tenant_id: str) -> None:
+def _set_tenant_cookie(response: Response, request: Request, tenant_id: str) -> str:
+    signed = _auth.sign_tenant_cookie(tenant_id)
     response.set_cookie(
         key=_auth.TENANT_COOKIE_NAME,
-        value=_auth.sign_tenant_cookie(tenant_id),
+        value=signed,
         httponly=True,
         samesite=_cookie_samesite(request),
         secure=_cookie_secure(request),
@@ -115,6 +116,7 @@ def _set_tenant_cookie(response: Response, request: Request, tenant_id: str) -> 
         path="/",
     )
     _append_partitioned(response, request)
+    return signed
 
 
 @router.get("/livez")
@@ -373,8 +375,8 @@ async def auth_hf_poll(
     tenant_id = _auth.verify_oauth_handoff(code)
     if not tenant_id:
         return {"data": {"status": "pending"}, "error": None}
-    _set_tenant_cookie(response, request, tenant_id)
-    return {"data": {"status": "complete", "tenant_id": tenant_id}, "error": None}
+    signed = _set_tenant_cookie(response, request, tenant_id)
+    return {"data": {"status": "complete", "tenant_id": tenant_id, "token": signed}, "error": None}
 
 
 @router.post("/api/v1/auth/hf/exchange")
@@ -385,8 +387,8 @@ async def auth_hf_exchange(body: HandoffExchangeBody, request: Request, response
     tenant_id = _auth.verify_oauth_handoff(body.code.strip())
     if not tenant_id:
         raise HTTPException(status_code=401, detail="Invalid or expired OAuth handoff code")
-    _set_tenant_cookie(response, request, tenant_id)
-    return {"data": {"ok": True, "tenant_id": tenant_id}, "error": None}
+    signed = _set_tenant_cookie(response, request, tenant_id)
+    return {"data": {"ok": True, "tenant_id": tenant_id, "token": signed}, "error": None}
 
 
 @router.get("/api/v1/features")

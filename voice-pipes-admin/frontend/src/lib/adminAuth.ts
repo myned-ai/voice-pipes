@@ -96,32 +96,60 @@ export async function checkAuth(): Promise<AuthCheck | null> {
   }
 }
 
+export type HandoffPollResult = {
+  status: "pending" | "complete" | "error";
+  token?: string;
+};
+
+/** Activate a signed tenant session token in-memory/sessionStorage when iframe cookies are blocked. */
+export function activateTenantTokenFallback(token: string): void {
+  const trimmed = token.trim();
+  if (!trimmed) return;
+  storeToken(trimmed);
+  applyAxiosHeader(trimmed);
+}
+
+/** Append `?token=<token>` to SSE/WebSocket/audio URLs only when token fallback is active. */
+export function withAuthQuery(url: string): string {
+  const token = getToken();
+  if (!token) return url;
+  const sep = url.includes("?") ? "&" : "?";
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
 /** Exchange a short-lived HF OAuth popup handoff code for an iframe-scoped cookie. */
-export async function exchangeHfOAuthCode(code: string): Promise<boolean> {
-  if (!code.trim()) return false;
+export async function exchangeHfOAuthCode(code: string): Promise<{ ok: boolean; token?: string }> {
+  if (!code.trim()) return { ok: false };
   try {
-    await axios.post(
+    const res = await axios.post<{ data?: { token?: string } }>(
       `${API_BASE}/api/v1/auth/hf/exchange`,
       { code },
       { withCredentials: true },
     );
-    return true;
+    const tok = res.data?.data?.token;
+    return typeof tok === "string" && tok ? { ok: true, token: tok } : { ok: true };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
 /** Poll for completion of a popup HF OAuth flow and receive the iframe cookie. */
-export async function pollHfOAuthHandoff(handoffId: string): Promise<"pending" | "complete" | "error"> {
-  if (!handoffId.trim()) return "error";
+export async function pollHfOAuthHandoff(handoffId: string): Promise<HandoffPollResult> {
+  if (!handoffId.trim()) return { status: "error" };
   try {
-    const res = await axios.get<{ data?: { status?: string } }>(
+    const res = await axios.get<{ data?: { status?: string; token?: string } }>(
       `${API_BASE}/api/v1/auth/hf/poll`,
       { params: { handoff: handoffId }, withCredentials: true },
     );
-    return res.data?.data?.status === "complete" ? "complete" : "pending";
+    const data = res.data?.data;
+    if (data?.status === "complete") {
+      return typeof data.token === "string" && data.token
+        ? { status: "complete", token: data.token }
+        : { status: "complete" };
+    }
+    return { status: "pending" };
   } catch {
-    return "error";
+    return { status: "error" };
   }
 }
 

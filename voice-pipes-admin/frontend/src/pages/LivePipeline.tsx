@@ -6,6 +6,7 @@ import { Activity, AudioLines, FileCode, Gauge, WifiOff, Users, Tag, Globe, Hash
 import 'reactflow/dist/style.css'
 import { useTheme } from '../contexts/ThemeContext';
 import { API_BASE } from '../config/api';
+import { withAuthQuery } from '../lib/adminAuth';
 import { checkAuth } from '../lib/adminAuth';
 import { BP_MD, useMediaQuery } from '../lib/useMediaQuery';
 import { groupFleetByPipeline } from '../lib/fleet';
@@ -440,7 +441,7 @@ export default function LivePipeline({ refinedDesign = true }: { refinedDesign?:
   // page and the dashboard share a single orchestrator poll.
   useEffect(() => {
     // EventSource cannot send headers; the login cookie carries the token.
-    const es = new EventSource(`${API_BASE}/api/v1/stream/fleet`, { withCredentials: true });
+    const es = new EventSource(withAuthQuery(`${API_BASE}/api/v1/stream/fleet`), { withCredentials: true });
     es.onmessage = (ev) => {
       try {
         const snap = JSON.parse(ev.data) as { workers?: unknown };

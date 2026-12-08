@@ -270,8 +270,11 @@ def _cookie_token(scope: Scope) -> str | None:
 
 
 def tenant_from_scope(scope: Scope) -> str | None:
-    """Return the verified tenant_id from the signed session cookie, if any."""
-    return verify_tenant_cookie(_cookie_value(scope, TENANT_COOKIE_NAME))
+    """Return the verified tenant_id from the signed session cookie or Bearer/query token."""
+    from_cookie = verify_tenant_cookie(_cookie_value(scope, TENANT_COOKIE_NAME))
+    if from_cookie is not None:
+        return from_cookie
+    return verify_tenant_cookie(credential_from_scope(scope))
 
 
 def resolve_request_tenant(request, query_tenant: str | None = None) -> str | None:

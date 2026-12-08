@@ -562,10 +562,22 @@ class AuditRegressionTests(unittest.TestCase):
             self.assertEqual(poll_resp.status_code, 200)
             self.assertEqual(poll_resp.json()["data"]["status"], "complete")
             self.assertEqual(poll_resp.json()["data"]["tenant_id"], "hf-bob")
+            token = poll_resp.json()["data"]["token"]
+            self.assertTrue(token)
 
             check_after = iframe.get("/api/v1/auth/check").json()["data"]
             self.assertTrue(check_after["authenticated"])
             self.assertEqual(check_after["tenant_id"], "hf-bob")
+
+            # Cookie-less client (e.g. mobile Safari blocking iframe cookies)
+            # can authenticate with the signed token via Bearer header.
+            cookieless = TestClient(self.main.app, base_url="https://testserver")
+            bearer_check = cookieless.get(
+                "/api/v1/auth/check",
+                headers={"Authorization": f"Bearer {token}"},
+            ).json()["data"]
+            self.assertTrue(bearer_check["authenticated"])
+            self.assertEqual(bearer_check["tenant_id"], "hf-bob")
 
             # Single-use: a second poll returns pending.
             self.assertEqual(

@@ -9,6 +9,7 @@
 // the worker credential, which the browser does not hold).
 
 import axios from "axios";
+import { withAuthQuery } from "../../lib/adminAuth";
 
 export interface DispatchTarget {
   wsUrl: string;
@@ -23,7 +24,7 @@ export function bffWebSocketUrl(apiBase: string, path: string): string {
   const base = new URL(apiBase || "/", window.location.href);
   const url = new URL(base.pathname.replace(/\/$/, "") + path, base);
   url.protocol = base.protocol === "https:" ? "wss:" : "ws:";
-  return url.toString();
+  return withAuthQuery(url.toString());
 }
 
 export async function requestDispatch(apiBase: string, selectedPipeline: string): Promise<DispatchTarget> {

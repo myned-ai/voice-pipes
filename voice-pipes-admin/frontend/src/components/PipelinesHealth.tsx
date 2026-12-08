@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertTriangle, CheckCircle, MinusCircle, XCircle, Server, ChevronDown, ChevronUp, Search } from "lucide-react";
 import { useTheme } from "../contexts/ThemeContext";
 import { API_BASE } from "../config/api";
+import { withAuthQuery } from "../lib/adminAuth";
 import { fleetCapacity, type FleetCapacity } from "../lib/fleet";
 import {
   pipelineHealthSummary,
@@ -325,7 +326,7 @@ export default function PipelinesHealth({ productionMode = false }: { production
     // fanned out to every tab) instead of each client polling /workers +
     // /components every 5s.  The browser auto-reconnects on drop.
     // EventSource cannot send headers; the login cookie carries the token.
-    const es = new EventSource(`${API_BASE}/api/v1/stream/fleet`, { withCredentials: true });
+    const es = new EventSource(withAuthQuery(`${API_BASE}/api/v1/stream/fleet`), { withCredentials: true });
     es.onmessage = (ev) => {
       try {
         const snap = JSON.parse(ev.data) as {

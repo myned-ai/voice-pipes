@@ -3,6 +3,7 @@ import axios from "axios";
 import { Clock, Loader2, Users, XCircle } from "lucide-react";
 import { API_BASE } from "../../config/api";
 import { useTheme } from "../../contexts/ThemeContext";
+import { withAuthQuery } from "../../lib/adminAuth";
 
 export interface QueueStatusEvent {
   type: "queue_status" | "queue_granted";
@@ -72,7 +73,7 @@ export default function QueueWaitingBanner({
     let es: EventSource | null = null;
     let timer: number | undefined;
     if (typeof EventSource !== "undefined") {
-      es = new EventSource(`${API_BASE}/api/v1/stream/fleet`, { withCredentials: true });
+      es = new EventSource(withAuthQuery(`${API_BASE}/api/v1/stream/fleet`), { withCredentials: true });
       es.onmessage = (ev) => {
         try {
           const snap = JSON.parse(ev.data) as { capacity?: CapacitySummary | null };
