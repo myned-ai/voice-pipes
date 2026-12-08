@@ -31,6 +31,7 @@ vi.mock('../../../lib/adminAuth', () => ({
     authenticated: true,
     is_operator: true,
   }),
+  withAuthQuery: (url: string) => url,
 }));
 
 afterEach(() => {
