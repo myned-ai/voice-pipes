@@ -55,11 +55,19 @@ Optional — fetch the Whisper ONNX judge model (`whisper-large-v3-turbo` quanti
 voice-pipes models fetch whisper
 ```
 
-### 2. Run an A/B benchmark in one command
+### 2. Run a single-model or A/B benchmark in one command
+
+Omit `--b` to benchmark a single TTS model, or pass both `--a` and `--b` for a head-to-head A/B comparison.
 
 **PowerShell (Windows):**
 
 ```powershell
+# Benchmark a single local Piper voice:
+.\target\release\voice-pipes.exe bench-ab `
+  --a piper:models/en_US-lessac-medium.onnx `
+  --preset hard-numerics `
+  --report report.html
+
 # Compare two local Piper voices (built-in hard-numerics preset + offline HTML report):
 .\target\release\voice-pipes.exe bench-ab `
   --a piper:models/en_US-lessac-medium.onnx `

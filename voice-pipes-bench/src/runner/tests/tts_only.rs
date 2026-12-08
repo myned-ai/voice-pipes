@@ -785,3 +785,24 @@ fn recompute_human_adjusted_wer_overrides_pass_and_fail_entries() {
     assert!((vr.summary.avg_human_adjusted_wer.unwrap() - 0.5).abs() < 1e-9);
     assert_eq!(vr.summary.human_reviewed_count, Some(2));
 }
+
+#[test]
+fn extract_captures_rel_path_handles_windows_and_posix_paths() {
+    let win = extract_captures_rel_path(
+        r"C:\projects\myned\voice-pipes\voice-pipes\captures\abc-123\tts-only\num-order-01.wav",
+    )
+    .expect("windows captures path");
+    assert_eq!(
+        win,
+        std::path::PathBuf::from("abc-123")
+            .join("tts-only")
+            .join("num-order-01.wav")
+    );
+
+    let posix = extract_captures_rel_path("/app/captures/abc-123/tts-only/num-order-01.wav")
+        .expect("posix captures path");
+    assert_eq!(posix, win);
+
+    assert!(extract_captures_rel_path("/app/captures/../etc/passwd").is_none());
+    assert!(extract_captures_rel_path("/tmp/other/file.wav").is_none());
+}

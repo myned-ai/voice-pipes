@@ -391,3 +391,56 @@ fn a_run_of_blank_frames_does_not_move_the_prediction_network() {
     );
     assert_eq!(tokens[0].frame_index, 20);
 }
+
+#[test]
+fn standalone_space_token_preserves_word_boundary_before_digits() {
+    let mut vocab = HashMap::new();
+    vocab.insert(1u32, "▁Your".to_string());
+    vocab.insert(2, "▁order".to_string());
+    vocab.insert(3, "▁number".to_string());
+    vocab.insert(4, "▁is".to_string());
+    vocab.insert(819, "▁".to_string());
+    vocab.insert(880, "4".to_string());
+    vocab.insert(882, "8".to_string());
+    vocab.insert(872, "2".to_string());
+
+    let tokens = vec![
+        DecodedToken {
+            token_id: 1,
+            frame_index: 0,
+        },
+        DecodedToken {
+            token_id: 2,
+            frame_index: 2,
+        },
+        DecodedToken {
+            token_id: 3,
+            frame_index: 4,
+        },
+        DecodedToken {
+            token_id: 4,
+            frame_index: 6,
+        },
+        DecodedToken {
+            token_id: 819,
+            frame_index: 7,
+        },
+        DecodedToken {
+            token_id: 880,
+            frame_index: 8,
+        },
+        DecodedToken {
+            token_id: 882,
+            frame_index: 9,
+        },
+        DecodedToken {
+            token_id: 872,
+            frame_index: 10,
+        },
+    ];
+    let (text, words) = detokenize_with_timestamps_impl(&vocab, &tokens, 2.0);
+    assert_eq!(text, "Your order number is 482");
+    assert_eq!(words.len(), 5);
+    assert_eq!(words[3].word, "is");
+    assert_eq!(words[4].word, "482");
+}

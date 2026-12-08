@@ -104,19 +104,19 @@ describe('VariantCard', () => {
     expect(screen.getByTestId('tts-panel')).toBeTruthy();
   });
 
-  it('flags WER above the 0.25 threshold as a regression', () => {
+  it('flags WER above the 0.25 threshold as high WER', () => {
     const bad: VariantSummary = { ...baseSummary, avg_wer: 0.31 };
     render(<VariantCard variantName="piper" summary={bad} isDark={false} />);
     const badge = screen.getByTestId('wer-badge');
-    expect(badge.textContent).toMatch(/regression/i);
+    expect(badge.textContent).toMatch(/high WER/i);
     expect(badge.className).toMatch(/text-red-400/);
   });
 
-  it('shows WER below the threshold without a regression flag', () => {
+  it('shows WER below the threshold without a high WER flag', () => {
     const ok: VariantSummary = { ...baseSummary, avg_wer: 0.1 };
     render(<VariantCard variantName="piper" summary={ok} isDark={false} />);
     const badge = screen.getByTestId('wer-badge');
-    expect(badge.textContent).not.toMatch(/regression/i);
+    expect(badge.textContent).not.toMatch(/high WER/i);
     expect(badge.className).not.toMatch(/text-red-400/);
   });
 });

@@ -138,7 +138,7 @@ enum Command {
         tts_scorer_config: Vec<PathBuf>,
     },
 
-    /// One-command A/B TTS benchmark comparing two models, checkpoints, or TOMLs
+    /// One-command TTS benchmark for a single model (`--a`) or A/B comparison (`--a` + `--b`)
     BenchAb(bench_ab::BenchAbArgs),
 
     /// Live mic->STT->TTS->speaker loop (Ctrl+C to stop)

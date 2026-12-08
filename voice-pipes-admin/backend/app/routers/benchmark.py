@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -5,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..core import config as _config
 from ..core import features as _features
 from ..core.config import ORCHESTRATOR_URL, orch_client
 from ..core.upstream import upstream_error, upstream_path
@@ -301,6 +303,75 @@ async def review_tts_entry(
             return {"data": None, "error": upstream_error(e)}
 
 
+def _resolve_local_capture_wav(audio_path: str) -> Path | None:
+    """Remap a recorded host/container WAV path onto local ``CAPTURES_DIR``.
+
+    Handles cross-OS paths (e.g. a Windows host worker writing
+    ``C:\\...\\captures\\<session>\\tts-only\\<id>.wav`` viewed through a Linux
+    Docker stack mounting ``captures/`` at ``/app/captures``). Enforces strict
+    containment inside ``CAPTURES_DIR``.
+    """
+    if not audio_path or ".." in audio_path or not _config.CAPTURES_DIR:
+        return None
+    normalized = audio_path.replace("\\", "/")
+    if "/captures/" in normalized:
+        rel = normalized.rsplit("/captures/", 1)[1]
+    elif normalized.startswith("captures/"):
+        rel = normalized[len("captures/"):]
+    else:
+        return None
+    parts = [p for p in rel.split("/") if p and p != "."]
+    if not parts or any(p == ".." or ":" in p for p in parts):
+        return None
+    try:
+        root = Path(_config.CAPTURES_DIR).resolve()
+        candidate = (root / Path(*parts)).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+async def _fallback_tts_entry_audio(
+    client: httpx.AsyncClient,
+    experiment_id: str,
+    variant_id: str,
+    scenario_id: str,
+    entry_id: str,
+) -> bytes | None:
+    """Look up ``audio_path`` in experiment results and read it from local ``CAPTURES_DIR``."""
+    try:
+        res = await client.get(
+            ORCHESTRATOR_URL
+            + upstream_path(
+                "/api/v1/benchmark/experiments/{experiment_id}/results",
+                experiment_id=experiment_id,
+            ),
+            timeout=10.0,
+        )
+        res.raise_for_status()
+        data = res.json().get("data") or {}
+    except Exception:  # noqa: BLE001 - best-effort fallback on 404
+        return None
+
+    for vr in data.get("variant_results") or []:
+        if vr.get("variant_id") != variant_id:
+            continue
+        for sc in vr.get("scenarios") or []:
+            if sc.get("scenario_id") != scenario_id:
+                continue
+            for entry in sc.get("tts_entries") or []:
+                if entry.get("entry_id") == entry_id:
+                    audio_path = entry.get("audio_path")
+                    if isinstance(audio_path, str):
+                        local_path = _resolve_local_capture_wav(audio_path)
+                        if local_path is not None:
+                            return local_path.read_bytes()
+                    return None
+    return None
+
+
 @_benchmarks_router.get(
     "/api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/audio"
 )
@@ -311,6 +382,8 @@ async def get_tts_entry_audio(experiment_id: str, variant_id: str, scenario_id: 
     raised as HTTPExceptions because the caller is an ``<audio>`` element that
     cannot consume the ``{"data": ..., "error": ...}`` envelope.
     """
+    from fastapi.responses import Response as BinaryResponse
+
     async with orch_client() as client:
         try:
             response = await client.get(
@@ -325,13 +398,22 @@ async def get_tts_entry_audio(experiment_id: str, variant_id: str, scenario_id: 
                 timeout=15.0,
             )
             response.raise_for_status()
-            from fastapi.responses import Response as BinaryResponse
             return BinaryResponse(
                 content=response.content,
                 media_type=response.headers.get("content-type", "audio/wav"),
                 headers={"Cache-Control": response.headers.get("cache-control", "private, max-age=60")},
             )
         except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                fallback_bytes = await _fallback_tts_entry_audio(
+                    client, experiment_id, variant_id, scenario_id, entry_id
+                )
+                if fallback_bytes is not None:
+                    return BinaryResponse(
+                        content=fallback_bytes,
+                        media_type="audio/wav",
+                        headers={"Cache-Control": "private, max-age=60"},
+                    )
             raise HTTPException(status_code=e.response.status_code, detail=e.response.text) from e
         except Exception as e:
             raise HTTPException(status_code=502, detail={"data": None, "error": upstream_error(e)}) from e

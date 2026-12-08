@@ -791,11 +791,12 @@ pub async fn get_tts_entry_audio(
             .into_response();
     };
 
-    let path = std::path::PathBuf::from(path_str);
     // Defence in depth: refuse anything that does not resolve to an
     // existing regular file, and reject any traversal segments that
-    // sneaked into the persisted record.
-    if path_str.contains("..") || !path.is_file() {
+    // sneaked into the persisted record. Also remaps cross-OS/container
+    // paths sharing the `captures/` directory (e.g. Windows host worker
+    // + Linux Docker orchestrator).
+    let Some(path) = crate::runner::resolve_audio_path(path_str) else {
         return (
             StatusCode::NOT_FOUND,
             Json(ApiResponse::<()>::not_found(format!(
@@ -803,7 +804,7 @@ pub async fn get_tts_entry_audio(
             ))),
         )
             .into_response();
-    }
+    };
 
     match tokio::fs::read(&path).await {
         Ok(bytes) => (

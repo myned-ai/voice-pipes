@@ -54,6 +54,61 @@ pub(super) async fn run_tts_only_scenario(
     aggregate_tts_only_outcomes(scenario, entries, &outcomes)
 }
 
+/// Extract the relative path under `captures/` from an absolute or relative
+/// host/container path (handling both Windows `\` and POSIX `/` separators).
+/// Returns `None` if no `captures/` segment is present or if any traversal
+/// segment (`..`) is detected.
+pub(crate) fn extract_captures_rel_path(path_str: &str) -> Option<std::path::PathBuf> {
+    if path_str.contains("..") {
+        return None;
+    }
+    let normalized = path_str.replace('\\', "/");
+    let suffix = normalized
+        .rsplit_once("/captures/")
+        .map(|(_, rest)| rest)
+        .or_else(|| normalized.strip_prefix("captures/"))?;
+    let mut rel = std::path::PathBuf::new();
+    for seg in suffix.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." || seg.contains(':') {
+            return None;
+        }
+        rel.push(seg);
+    }
+    (!rel.as_os_str().is_empty()).then_some(rel)
+}
+
+/// Resolve a persisted TTS audio path on the local filesystem.
+///
+/// Checks the recorded path verbatim first, then falls back to remapping the
+/// suffix after `captures/` onto the local captures directory so WAVs written
+/// by a Windows host worker can be read by a Linux Docker orchestrator (and
+/// vice versa) when both share the `captures/` volume.
+pub(crate) fn resolve_audio_path(path_str: &str) -> Option<std::path::PathBuf> {
+    if path_str.contains("..") {
+        return None;
+    }
+    let direct = std::path::PathBuf::from(path_str);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let rel = extract_captures_rel_path(path_str)?;
+    let mut roots: Vec<std::path::PathBuf> = Vec::with_capacity(4);
+    if let Some(env_dir) = std::env::var_os("VP_CAPTURES_DIR") {
+        roots.push(std::path::PathBuf::from(env_dir));
+    }
+    roots.push(std::path::PathBuf::from("captures"));
+    roots.push(std::path::PathBuf::from("voice-pipes/captures"));
+    roots.push(std::path::PathBuf::from("/app/captures"));
+
+    roots
+        .into_iter()
+        .map(|r| r.join(&rel))
+        .find(|p| p.is_file())
+}
+
 /// Run the configured scorer against every successful outcome (those
 /// with a persisted `audio_ref`). Scoring failures are swallowed and
 /// surfaced as `score = None` for that entry -- they do not fail the
@@ -68,7 +123,8 @@ pub(super) async fn apply_tts_scoring(
         let Some(audio_ref) = outcome.audio_ref.as_ref() else {
             continue;
         };
-        let path = std::path::PathBuf::from(&audio_ref.path);
+        let path = resolve_audio_path(&audio_ref.path)
+            .unwrap_or_else(|| std::path::PathBuf::from(&audio_ref.path));
         match scorer.score(&entry.text, &path).await {
             Ok(score) => {
                 outcome.judge_scores.insert(
@@ -105,7 +161,8 @@ pub(super) async fn apply_multi_judge_scoring(
         let Some(audio_ref) = outcome.audio_ref.as_ref() else {
             continue;
         };
-        let path = std::path::PathBuf::from(&audio_ref.path);
+        let path = resolve_audio_path(&audio_ref.path)
+            .unwrap_or_else(|| std::path::PathBuf::from(&audio_ref.path));
         let mut primary_transcript: Option<String> = None;
         for (judge_name, scorer) in &selected {
             match scorer.score(&entry.text, &path).await {
@@ -356,11 +413,8 @@ fn is_silent(m: &voice_pipes::transport::TtsOnlyMetrics) -> bool {
 /// persisted WAV on disk using the pure-Rust acoustic verifier. Returns `None`
 /// when the file does not exist or cannot be decoded.
 fn measure_wav_leading_silence_ms(path: &str) -> Option<u64> {
-    let p = std::path::Path::new(path);
-    if !p.is_file() {
-        return None;
-    }
-    let frame = voice_pipes::audio::wav_reader::read_wav(p).ok()?;
+    let p = resolve_audio_path(path)?;
+    let frame = voice_pipes::audio::wav_reader::read_wav(&p).ok()?;
     let ch = usize::from(frame.channels.max(1));
     let mut mono = Vec::with_capacity(frame.samples.len() / ch);
     for chunk in frame.samples.chunks(ch) {
@@ -393,7 +447,7 @@ fn build_tts_entry_results(
             let audio_path = outcome.audio_ref.as_ref().map(|a| a.path.clone());
             let audio_available = audio_path
                 .as_deref()
-                .is_some_and(|p| std::path::Path::new(p).is_file());
+                .is_some_and(|p| resolve_audio_path(p).is_some());
             let ttfb_ms = metrics.and_then(|m| m.ttfb_ms);
             let leading_silence_ms = audio_path
                 .as_deref()
@@ -658,12 +712,11 @@ pub async fn rescore_experiment(
                 let Some(ref audio_path) = entry.audio_path else {
                     continue;
                 };
-                let path = std::path::Path::new(audio_path);
-                if !path.is_file() {
+                let Some(path) = resolve_audio_path(audio_path) else {
                     continue;
-                }
+                };
                 for (judge_name, scorer) in &selected {
-                    match scorer.score(&entry.text, path).await {
+                    match scorer.score(&entry.text, &path).await {
                         Ok(score) => {
                             if entry.transcript.is_none() {
                                 entry.transcript = Some(score.transcript.clone());

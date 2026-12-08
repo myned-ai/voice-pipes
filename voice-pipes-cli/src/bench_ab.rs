@@ -63,7 +63,7 @@ pub(crate) struct BenchAbArgs {
     #[arg(long)]
     pub(crate) corpus: Option<PathBuf>,
 
-    /// Comma-separated ASR judges (whisper, parakeet, moonshine, or none)
+    /// Comma-separated ASR judges (whisper, parakeet, moonshine, assemblyai, or none)
     #[arg(long, default_value = "whisper,parakeet")]
     pub(crate) judges: String,
 
@@ -292,6 +292,7 @@ fn judge_config_path(workdir: &Path, judge: &str) -> Option<PathBuf> {
         "whisper" => "examples/stt/whisper.toml",
         "parakeet" => "examples/stt/parakeet.toml",
         "moonshine" => "examples/live/moonshine.toml",
+        "assemblyai" => "examples/stt/assemblyai.toml",
         _ => return None,
     };
     let candidate = workdir.join(rel);
