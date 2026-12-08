@@ -108,4 +108,29 @@ describe("QueueWaitingBanner", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("shows warming up banner and notifies readiness when capacity_sessions is 0", async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: {
+        data: {
+          admission_enabled: true,
+          active_sessions: 0,
+          leased_sessions: 0,
+          capacity_sessions: 0,
+          effective_limit: 3,
+          queue_depth: 0,
+          estimated_wait_s: 0,
+        },
+      },
+    });
+    const onReady = vi.fn();
+    render(
+      <ThemeProvider>
+        <QueueWaitingBanner sessionState="idle" onLeaveQueue={() => {}} onWorkersReadyChange={onReady} />
+      </ThemeProvider>,
+    );
+
+    expect(await screen.findByText(/Warming up voice worker/i)).toBeInTheDocument();
+    expect(onReady).toHaveBeenCalledWith(false);
+  });
 });

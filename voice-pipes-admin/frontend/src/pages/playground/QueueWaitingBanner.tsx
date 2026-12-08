@@ -32,13 +32,21 @@ export const PLAYGROUND_QUEUE_EVENT = "vp-playground-queue";
 export default function QueueWaitingBanner({
   sessionState,
   onLeaveQueue,
+  onWorkersReadyChange,
 }: {
   sessionState: string;
   onLeaveQueue: () => void;
+  onWorkersReadyChange?: (ready: boolean) => void;
 }) {
   const { isDark } = useTheme();
   const [queueInfo, setQueueInfo] = useState<QueueStatusEvent | null>(null);
   const [capacity, setCapacity] = useState<CapacitySummary | null>(null);
+
+  useEffect(() => {
+    if (capacity) {
+      onWorkersReadyChange?.(capacity.capacity_sessions > 0);
+    }
+  }, [capacity, onWorkersReadyChange]);
 
   useEffect(() => {
     const onQueueEvent = (e: Event) => {
@@ -96,8 +104,9 @@ export default function QueueWaitingBanner({
   }, []);
 
   const activeQueue = sessionState === "idle" || sessionState === "error" ? null : queueInfo;
+  const workersWarming = capacity !== null && capacity.capacity_sessions === 0;
   const showCapacityStrip =
-    capacity?.admission_enabled && capacity.effective_limit > 0 && !activeQueue;
+    capacity?.admission_enabled && (capacity.effective_limit > 0 || workersWarming) && !activeQueue;
   const inUse = capacity ? capacity.active_sessions + capacity.leased_sessions : 0;
   const limit = capacity?.effective_limit ?? 0;
   const isFull = limit > 0 && inUse >= limit;
@@ -139,6 +148,11 @@ export default function QueueWaitingBanner({
             <XCircle size={13} />
             Leave Queue
           </button>
+        </div>
+      ) : workersWarming ? (
+        <div className="flex items-center gap-2" role="status" aria-live="polite">
+          <Loader2 size={13} className="animate-spin text-amber-400 shrink-0" />
+          <span>Warming up voice worker — Start will enable automatically once ready…</span>
         </div>
       ) : (
         <div className="flex items-center justify-between gap-3">

@@ -25,6 +25,8 @@ interface Props {
   onDisconnect: () => void;
   /** The orchestrator is being asked for a worker. */
   findingWorker?: boolean;
+  /** True while admission reports 0 active workers registered yet. */
+  workersWarming?: boolean;
   /** Where the live session landed; shown in place of the inputs. */
   target?: ConnectedTarget | null;
   pipelines: { name: string; hash: string; workerCount: number }[];
@@ -166,6 +168,7 @@ export default function ConnectionBar({
   onStart,
   onDisconnect,
   findingWorker = false,
+  workersWarming = false,
   target = null,
   pipelines,
   selectedPipeline,
@@ -291,14 +294,22 @@ export default function ConnectionBar({
       ) : (
         <button
           onClick={onStart}
-          disabled={findingWorker || waiting}
-          title={waiting ? `Waiting for ${waitingFor!.join(", ")} to finish loading` : undefined}
+          disabled={findingWorker || waiting || workersWarming}
+          title={
+            waiting
+              ? `Waiting for ${waitingFor!.join(", ")} to finish loading`
+              : workersWarming
+                ? "Waiting for a voice worker to finish starting up"
+                : undefined
+          }
           className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors disabled:opacity-50"
         >
-          {findingWorker || waiting ? <Loader2 size={14} className="animate-spin" /> : <Play size={13} />}
+          {findingWorker || waiting || workersWarming ? <Loader2 size={14} className="animate-spin" /> : <Play size={13} />}
           {waiting
             ? `Waiting for ${waitingFor![0]}${waitingFor!.length > 1 ? "…" : ""}`
-            : findingWorker ? "Finding a worker…" : "Start session"}
+            : workersWarming
+              ? "Warming up…"
+              : findingWorker ? "Finding a worker…" : "Start session"}
         </button>
       )}
 

@@ -420,6 +420,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
   // Kept with the worker they were read for, so a session on another worker
   // (or none) shows no stale tools without an effect clearing them.
   const [toolsFor, setToolsFor] = useState<{ workerId: string; tools: ClientToolInfo[] } | null>(null);
+  const [workersReady, setWorkersReady] = useState(true);
   const connectedWorkerId = connected ? target?.workerId ?? null : null;
   const clientTools =
     connectedWorkerId && toolsFor?.workerId === connectedWorkerId ? toolsFor.tools : NO_CLIENT_TOOLS;
@@ -480,6 +481,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
         onStart={startSession}
         onDisconnect={session.disconnect}
         findingWorker={dispatching}
+        workersWarming={source === "pipeline" && !workersReady}
         target={target}
         waitingFor={waitingFor}
         pipelines={pipelines}
@@ -513,7 +515,11 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
         onClearConversation={session.clearConversation}
         hasConversation={session.transcript.length > 0 || session.events.length > 0}
       />
-      <QueueWaitingBanner sessionState={session.sessionState} onLeaveQueue={session.disconnect} />
+      <QueueWaitingBanner
+        sessionState={session.sessionState}
+        onLeaveQueue={session.disconnect}
+        onWorkersReadyChange={setWorkersReady}
+      />
 
       {/* Main content area */}
       <div className="flex flex-1 overflow-hidden">
