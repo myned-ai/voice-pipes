@@ -311,6 +311,19 @@ export interface SyntheticCallerResult {
 export type TtsLengthBucket = 'short' | 'medium' | 'long';
 export type TtsContentClass = 'plain' | 'numerics' | 'punctuation' | 'mixed';
 
+export interface DiffToken {
+  text: string;
+  kind: 'same' | 'del' | 'ins';
+}
+
+export interface JudgeScore {
+  wer: number;
+  cer: number;
+  transcript: string;
+  /** Backend-computed word diff over normalized WER tokens. */
+  diff?: DiffToken[];
+}
+
 export interface TtsEntryResult {
   entry_id: string;
   text: string;
@@ -340,6 +353,11 @@ export interface TtsEntryResult {
   transcript?: string | null;
   wer?: number | null;
   cer?: number | null;
+  /** Per-judge round-trip scores keyed by scorer name. */
+  judge_scores?: Record<string, JudgeScore>;
+  /** Human-in-the-loop quality verdict recorded after listening. */
+  human_verdict?: 'pass' | 'fail' | null;
+  human_note?: string | null;
 }
 
 export interface VariantSummary {
@@ -354,6 +372,8 @@ export interface VariantSummary {
   avg_ttft_ms: number | null;
   avg_ttfb_ms: number | null;
   avg_wer?: number | null;
+  avg_human_adjusted_wer?: number | null;
+  human_reviewed_count?: number | null;
   avg_quality_score?: number | null;
   total_cost_estimate?: number | null;
   avg_stt_latency_ms?: number | null;

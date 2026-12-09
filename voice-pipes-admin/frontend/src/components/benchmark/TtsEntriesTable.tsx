@@ -7,10 +7,48 @@
  * orchestrator's audio endpoint.
  */
 
-import { useState } from 'react';
-import { AlertTriangle, Play, Snowflake, Flame } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import axios from 'axios';
+import { AlertTriangle, Play, Snowflake, Flame, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { API_BASE } from '../../config/api';
-import type { TtsEntryResult } from './types';
+import type { DiffToken, TtsEntryResult } from './types';
+import TablePagination from './TablePagination';
+
+function renderDiffOrText(
+  diff: DiffToken[] | undefined,
+  fallbackText: string,
+  isDark: boolean,
+) {
+  if (!diff || diff.length === 0) {
+    return (
+      <span className={`italic ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+        {fallbackText}
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`inline-flex flex-wrap gap-x-1 gap-y-0.5 ${
+        isDark ? 'text-slate-300' : 'text-gray-700'
+      }`}
+    >
+      {diff.map((tok, idx) => (
+        <span
+          key={idx}
+          className={
+            tok.kind === 'del'
+              ? 'line-through text-red-400/80 break-all'
+              : tok.kind === 'ins'
+                ? 'bg-amber-500/20 text-amber-300 px-0.5 rounded break-all'
+                : 'break-words'
+          }
+        >
+          {tok.text}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 interface Props {
   experimentId: string;
@@ -18,6 +56,7 @@ interface Props {
   scenarioId: string;
   entries: TtsEntryResult[];
   isDark: boolean;
+  onReviewUpdated?: () => void;
 }
 
 function fmtMs(ms: number | null | undefined): string {
@@ -55,12 +94,58 @@ export default function TtsEntriesTable({
   scenarioId,
   entries,
   isDark,
+  onReviewUpdated,
 }: Props) {
   const [activeAudio, setActiveAudio] = useState<string | null>(null);
+  const [selectedJudge, setSelectedJudge] = useState<string>('__consensus__');
+  const [verdictOverrides, setVerdictOverrides] = useState<Record<string, 'pass' | 'fail' | null>>({});
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+
+  const setReview = async (entryId: string, nextVerdict: 'pass' | 'fail' | null) => {
+    setVerdictOverrides((prev) => ({ ...prev, [entryId]: nextVerdict }));
+    try {
+      await axios.patch(
+        `${API_BASE}/api/v1/benchmark/experiments/${encodeURIComponent(
+          experimentId,
+        )}/variants/${encodeURIComponent(variantId)}/scenarios/${encodeURIComponent(
+          scenarioId,
+        )}/entries/${encodeURIComponent(entryId)}/review`,
+        { verdict: nextVerdict },
+      );
+      onReviewUpdated?.();
+    } catch {
+      // Revert optimistic update on failure.
+      setVerdictOverrides((prev) => {
+        const copy = { ...prev };
+        delete copy[entryId];
+        return copy;
+      });
+    }
+  };
+
+  const judgeNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of entries) {
+      if (e.judge_scores) {
+        for (const name of Object.keys(e.judge_scores)) {
+          set.add(name);
+        }
+      }
+    }
+    return [...set].sort();
+  }, [entries]);
 
   if (!entries.length) return null;
 
-  const hasWer = entries.some((e) => e.wer != null);
+  const activeJudge =
+    selectedJudge !== '__consensus__' && judgeNames.includes(selectedJudge)
+      ? selectedJudge
+      : '__consensus__';
+
+  const hasWer = entries.some(
+    (e) => e.wer != null || (e.judge_scores && Object.keys(e.judge_scores).length > 0),
+  );
   // Workers that predate the speech stats report neither field.
   const hasSpeech = entries.some((e) => e.speech_ratio != null || e.silent);
   const hasLeadingSilence = entries.some((e) => e.leading_silence_ms != null);
@@ -68,6 +153,30 @@ export default function TtsEntriesTable({
 
   return (
     <div data-testid="tts-entries-table" className="overflow-x-auto">
+      {judgeNames.length > 0 && (
+        <div className="flex items-center justify-end gap-2 mb-2 text-xs">
+          <span className={isDark ? 'text-slate-400' : 'text-gray-500'}>ASR Judge:</span>
+          <select
+            aria-label="ASR Judge"
+            value={activeJudge}
+            onChange={(ev) => setSelectedJudge(ev.target.value)}
+            className={`px-2 py-1 rounded border text-xs ${
+              isDark
+                ? 'bg-slate-800 border-slate-700 text-slate-200'
+                : 'bg-white border-gray-300 text-gray-800'
+            }`}
+          >
+            <option value="__consensus__">
+              {judgeNames.length > 1 ? `Consensus (${judgeNames.length} judges)` : `Default (${judgeNames[0]})`}
+            </option>
+            {judgeNames.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <table
         className={`w-full text-xs border-collapse ${
           isDark ? 'text-slate-300' : 'text-gray-700'
@@ -90,13 +199,31 @@ export default function TtsEntriesTable({
             {hasSpeech && <Th align="right">Speech</Th>}
             {hasWer && <Th align="right">WER</Th>}
             <Th>Status</Th>
+            <Th align="center">Review</Th>
             <Th align="center">Audio</Th>
           </tr>
         </thead>
         <tbody>
-          {entries.map((e) => {
+          {(() => {
+            const effectiveSize = pageSize === 0 ? Math.max(1, entries.length) : pageSize;
+            const totalPages = Math.max(1, Math.ceil(entries.length / effectiveSize));
+            const safePage = Math.min(page, totalPages);
+            const pagedEntries =
+              pageSize === 0
+                ? entries
+                : entries.slice((safePage - 1) * pageSize, safePage * pageSize);
+            return pagedEntries;
+          })().map((e) => {
             const failed = e.error != null;
             const rowKey = e.entry_id;
+            const judgeScore =
+              activeJudge !== '__consensus__' ? e.judge_scores?.[activeJudge] : undefined;
+            const activeWer = judgeScore != null ? judgeScore.wer : e.wer;
+            const activeTranscript =
+              judgeScore != null ? judgeScore.transcript : e.transcript;
+            const activeDiff =
+              judgeScore?.diff ??
+              (e.judge_scores ? Object.values(e.judge_scores)[0]?.diff : undefined);
             return (
               <tr
                 key={rowKey}
@@ -113,22 +240,31 @@ export default function TtsEntriesTable({
                 </Td>
                 <Td>
                   <div className="max-w-md whitespace-normal break-words">{e.text}</div>
-                  {e.transcript && (
-                    <details className="mt-1 text-[11px]">
+                  {activeTranscript && (
+                    <details className="mt-1 text-[11px] max-w-md whitespace-normal break-words">
                       <summary
                         className={`cursor-pointer ${
                           isDark ? 'text-slate-500' : 'text-gray-400'
                         }`}
                       >
-                        transcript
+                        transcript{activeJudge !== '__consensus__' ? ` (${activeJudge})` : judgeNames.length > 1 ? ` (${judgeNames.length} judges)` : ''}
                       </summary>
-                      <div
-                        className={`mt-1 italic ${
-                          isDark ? 'text-slate-400' : 'text-gray-500'
-                        }`}
-                      >
-                        {e.transcript}
-                      </div>
+                      {activeJudge === '__consensus__' && e.judge_scores && Object.keys(e.judge_scores).length > 1 ? (
+                        <div className="mt-1.5 space-y-1.5">
+                          {Object.entries(e.judge_scores).map(([jName, jScore]) => (
+                            <div key={jName} className="leading-relaxed">
+                              <span className={`font-mono text-[10px] mr-1.5 ${isDark ? 'text-slate-400' : 'text-gray-500'}`}>
+                                {jName} ({fmtPct(jScore.wer)}):
+                              </span>
+                              {renderDiffOrText(jScore.diff, jScore.transcript, isDark)}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="mt-1 leading-relaxed whitespace-normal break-words">
+                          {renderDiffOrText(activeDiff, activeTranscript, isDark)}
+                        </div>
+                      )}
                     </details>
                   )}
                 </Td>
@@ -193,17 +329,17 @@ export default function TtsEntriesTable({
                 )}
                 {hasWer && (
                   <Td align="right" mono>
-                    {e.wer != null ? (
+                    {activeWer != null ? (
                       <span
                         className={
-                          e.wer > 0.25
+                          activeWer > 0.25
                             ? 'text-red-400 font-semibold'
                             : isDark
                               ? 'text-slate-200'
                               : 'text-gray-800'
                         }
                       >
-                        {fmtPct(e.wer)}
+                        {fmtPct(activeWer)}
                       </span>
                     ) : (
                       '—'
@@ -226,6 +362,50 @@ export default function TtsEntriesTable({
                   ) : (
                     <span className={isDark ? 'text-emerald-400' : 'text-emerald-600'}>ok</span>
                   )}
+                </Td>
+                <Td align="center">
+                  {(() => {
+                    const verdict =
+                      Object.prototype.hasOwnProperty.call(verdictOverrides, e.entry_id)
+                        ? verdictOverrides[e.entry_id]
+                        : (e.human_verdict ?? null);
+                    return (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`Mark ${e.entry_id} as pass`}
+                          aria-pressed={verdict === 'pass'}
+                          title={verdict === 'pass' ? 'Clear pass verdict' : 'Mark audio as OK'}
+                          onClick={() => setReview(e.entry_id, verdict === 'pass' ? null : 'pass')}
+                          className={`p-1 rounded transition-colors ${
+                            verdict === 'pass'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : isDark
+                                ? 'text-slate-500 hover:text-emerald-400 hover:bg-slate-800'
+                                : 'text-gray-400 hover:text-emerald-600 hover:bg-gray-100'
+                          }`}
+                        >
+                          <ThumbsUp size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Mark ${e.entry_id} as fail`}
+                          aria-pressed={verdict === 'fail'}
+                          title={verdict === 'fail' ? 'Clear fail verdict' : 'Mark audio as bad'}
+                          onClick={() => setReview(e.entry_id, verdict === 'fail' ? null : 'fail')}
+                          className={`p-1 rounded transition-colors ${
+                            verdict === 'fail'
+                              ? 'bg-red-500/20 text-red-400'
+                              : isDark
+                                ? 'text-slate-500 hover:text-red-400 hover:bg-slate-800'
+                                : 'text-gray-400 hover:text-red-600 hover:bg-gray-100'
+                          }`}
+                        >
+                          <ThumbsDown size={12} />
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </Td>
                 <Td align="center">
                   {e.audio_available ? (
@@ -260,6 +440,14 @@ export default function TtsEntriesTable({
           })}
         </tbody>
       </table>
+      <TablePagination
+        totalItems={entries.length}
+        page={page}
+        pageSize={pageSize}
+        onPageChange={setPage}
+        onPageSizeChange={setPageSize}
+        isDark={isDark}
+      />
     </div>
   );
 }

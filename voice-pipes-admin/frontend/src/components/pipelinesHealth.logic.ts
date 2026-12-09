@@ -47,6 +47,7 @@ export interface WorkerListItem {
   status: "active" | "initializing" | "draining" | "dead";
   pipeline_name?: string | null;
   pipeline_config_hash?: string;
+  version?: string;
   last_heartbeat?: string;
   capacity?: { max_concurrent?: number; active_sessions?: number };
 }

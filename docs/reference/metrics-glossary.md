@@ -191,3 +191,15 @@ Offline waveform, prosody, pronunciation, and golden-reference metrics emitted b
 | `wer` / `cer` / `word_recall` | `ratio` | `<= 0.15` / `>= 0.85` | Punctuation-normalized round-trip STT error rates and matched-word recall |
 | `mel_cosine_similarity` / `mcd_db` | `ratio` / `dB` | `>= 0.85` / `<= 9.0` | DTW-aligned 80-bin Log-Mel cosine similarity and Mel-Cepstral Distortion vs. golden WAV |
 | `ltas_cosine_similarity` / `f0_rmse_semitones` | `ratio` / `semitones` | diagnostic | Long-term average spectrum timbre match and DTW-aligned pitch contour RMSE vs. golden WAV |
+
+## Benchmark Evaluation & Human Review (`voice-pipes-bench`)
+
+Experiment- and utterance-level TTS accuracy metrics produced by `voice-pipes-bench` and served by the benchmark API.
+
+| Key | Unit | Owner | Meaning / Includes |
+|---|---|---|---|
+| `avg_wer` / `avg_cer` | `ratio` | `bench` | Mean punctuation- and spelling-normalized round-trip Word/Character Error Rate across all scored TTS utterances |
+| `scorer_results.<judge>.wer` / `.cer` | `ratio` | `bench` | Per-ASR-judge (`whisper`, `parakeet-tdt`, `moonshine`) round-trip WER/CER and backend-computed `word_diff` over identical normalized tokens |
+| `consensus_wer` / `consensus_cer` | `ratio` | `bench` | Median WER/CER across configured ASR judges when 2+ judges score an utterance |
+| `human_reviewed_count` | `count` | `bench` | Number of TTS utterances with a persisted human `pass` (👍) or `fail` (👎) review verdict |
+| `avg_human_adjusted_wer` | `ratio` | `bench` | Mean WER treating human-marked `pass` utterances as `0.0` while keeping unreviewed and `fail` utterances at their automated WER; `null` when `human_reviewed_count == 0` (raw `avg_wer` is never overwritten) |

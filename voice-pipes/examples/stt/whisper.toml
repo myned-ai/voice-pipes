@@ -1,0 +1,25 @@
+# Local OpenAI Whisper STT (ONNX, CPU & CUDA)
+#
+# Designed for high-accuracy batch / post-VAD transcription and as a
+# gold-standard TTS round-trip WER/CER benchmark judge:
+#
+#   VP_ORT_EP=cuda voice-pipes orchestrate \
+#     --tts-scorer-config examples/stt/whisper.toml \
+#     --tts-scorer-config examples/stt/parakeet.toml
+#
+# Model files (from Hugging Face `onnx-community/whisper-large-v3-turbo` or
+# `onnx-community/whisper-large-v3`):
+#   models/whisper/tokenizer.json
+#   models/whisper/onnx/encoder_model.onnx (or encoder_model_fp16.onnx)
+#   models/whisper/onnx/decoder_model_merged.onnx (or decoder_model_merged_fp16.onnx)
+
+[stt]
+provider = "whisper"
+model_dir = "models/whisper"
+
+[stt.options]
+language = "en"
+task = "transcribe"
+pool_size = 1
+threads = 4
+max_new_tokens = 224

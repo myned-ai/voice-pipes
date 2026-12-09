@@ -18,7 +18,7 @@ Voice Pipes is an ultra-low-latency, modular conversational voice pipeline runti
   - `voice-pipes-cli`: Command-line interface and configuration wizard.
   - `voice-pipes-gym`: Reinforcement-learning environment and regression harness for voice agents.
 - **Plugin Crates (21 crates in `plugins/{stt,tts,llm,s2s,turn,vad,filter}/`)**:
-  - STT: `voice-pipes-stt-parakeet`, `voice-pipes-stt-nemotron`, `voice-pipes-stt-nemotron35`, `voice-pipes-stt-moonshine`, `voice-pipes-stt-assemblyai`, `voice-pipes-stt-google`.
+  - STT: `voice-pipes-stt-parakeet`, `voice-pipes-stt-nemotron`, `voice-pipes-stt-nemotron35`, `voice-pipes-stt-moonshine`, `voice-pipes-stt-whisper`, `voice-pipes-stt-assemblyai`, `voice-pipes-stt-google`.
   - TTS: `voice-pipes-tts-kokoro`, `voice-pipes-tts-piper`, `voice-pipes-tts-pocket`, `voice-pipes-tts-openai`, `voice-pipes-tts-gemini`, `voice-pipes-tts-elevenlabs`.
   - LLM: `voice-pipes-llm-openai-compat`, `voice-pipes-llm-gguf`.
   - S2S: `voice-pipes-s2s-openai`, `voice-pipes-s2s-gemini`, `voice-pipes-s2s-elevenlabs`.

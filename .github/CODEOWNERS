@@ -22,6 +22,7 @@
 /plugins/tts/piper/             @goran-j
 /plugins/vad/silero/            @goran-j
 /plugins/stt/moonshine/         @goran-j
+/plugins/stt/whisper/           @goran-j
 /plugins/stt/nemotron/          @goran-j
 /plugins/stt/nemotron35/        @goran-j
 /plugins/tts/kokoro/            @goran-j

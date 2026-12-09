@@ -21,6 +21,8 @@ use tracing::error;
 use audit::AuditSink;
 use config::PipelineConfig;
 
+mod bench_ab;
+mod bench_ab_report;
 mod verify_audio;
 
 /// Voice Pipes -- local voice pipeline
@@ -127,7 +129,17 @@ enum Command {
         /// Path to orchestrator config TOML
         #[arg(long, value_name = "PATH")]
         orchestrator_config: Option<PathBuf>,
+
+        /// Optional pipeline config TOML(s) whose [stt] provider(s) score
+        /// synthesised TTS benchmark utterances for round-trip WER/CER.
+        /// May be repeated for multi-judge consensus scoring (falls back to
+        /// comma-separated VP_BENCH_TTS_SCORER_CONFIG when unset).
+        #[arg(long, value_name = "PATH")]
+        tts_scorer_config: Vec<PathBuf>,
     },
+
+    /// One-command TTS benchmark for a single model (`--a`) or A/B comparison (`--a` + `--b`)
+    BenchAb(bench_ab::BenchAbArgs),
 
     /// Live mic->STT->TTS->speaker loop (Ctrl+C to stop)
     #[cfg(feature = "audio-device")]
@@ -381,7 +393,7 @@ const BUILD_HINTS: &[(voice_pipes::plugins::Stage, &str)] = {
     &[
         (
             Stage::Stt,
-            "stt-parakeet, stt-moonshine, stt-nemotron35, stt-assemblyai or stt-google",
+            "stt-parakeet, stt-moonshine, stt-whisper, stt-nemotron35, stt-assemblyai or stt-google",
         ),
         (Stage::Llm, "llm-gguf or llm-openai-compat"),
         (
@@ -419,6 +431,7 @@ fn register_each_plugin() -> Result<(), voice_pipes::plugins::RegistrationError>
     }
     plugin!("stt-parakeet", Stt, voice_pipes_stt_parakeet);
     plugin!("stt-moonshine", Stt, voice_pipes_stt_moonshine);
+    plugin!("stt-whisper", Stt, voice_pipes_stt_whisper);
     plugin!("stt-google", Stt, voice_pipes_stt_google);
     plugin!("stt-nemotron", Stt, voice_pipes_stt_nemotron);
     plugin!("stt-nemotron35", Stt, voice_pipes_stt_nemotron35);
@@ -601,16 +614,53 @@ async fn run(cli: Cli) -> Result<(), anyhow::Error> {
         }
         Command::Orchestrate {
             orchestrator_config,
+            tts_scorer_config,
         } => {
+            let scorer_paths: Vec<PathBuf> = if tts_scorer_config.is_empty() {
+                std::env::var("VP_BENCH_TTS_SCORER_CONFIG")
+                    .ok()
+                    .map(|raw| {
+                        raw.split([',', ';'])
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(PathBuf::from)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                tts_scorer_config
+            };
+            let mut scorer_registry = voice_pipes_bench::scoring::ScorerRegistry::new();
+            for scorer_path in &scorer_paths {
+                let scorer_cfg = config::merge(
+                    config::load(Some(scorer_path.as_path()))?,
+                    config::CliOverrides::default(),
+                );
+                let stt = std::sync::Arc::from(config::build_stt_provider(&scorer_cfg, None)?);
+                let scorer =
+                    std::sync::Arc::new(voice_pipes_bench::scoring::SttRoundTripScorer::new(stt));
+                let provider_name = scorer.provider_name().to_string();
+                let registered = scorer_registry.insert(provider_name, scorer);
+                tracing::info!(
+                    judge = %registered,
+                    config = %scorer_path.display(),
+                    "benchmark TTS round-trip WER/CER scorer enabled"
+                );
+            }
+
             // Composition root: attach the benchmarking host extension's routes
             // through the orchestrator's neutral `extensions` seam. Dropping the
             // `voice-pipes-bench` dependency (and this closure) yields a
             // benchmark-free build.
-            voice_pipes::commands::run_orchestrate(orchestrator_config, |cfg| {
-                vec![voice_pipes_bench::router(&cfg.benchmarks_dir)]
+            voice_pipes::commands::run_orchestrate(orchestrator_config, move |cfg| {
+                vec![voice_pipes_bench::router_with_scorers(
+                    &cfg.benchmarks_dir,
+                    scorer_registry.clone(),
+                )]
             })
             .await
         }
+        Command::BenchAb(args) => bench_ab::run_bench_ab(args).await,
         #[cfg(feature = "audio-device")]
         Command::Live {
             silence_ms,

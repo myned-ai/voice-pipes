@@ -33,6 +33,7 @@ mod gym;
 mod summary;
 mod synthetic_caller;
 mod tts_only;
+pub(crate) use tts_only::{recompute_human_adjusted_wer, resolve_audio_path};
 
 use self::barge_in::*;
 use self::collect::*;
@@ -68,6 +69,12 @@ pub struct RunnerConfig {
     /// Optional reference scorer applied to every TTS-only rep. When
     /// `None`, `ScenarioScoring` is left unset for TTS-only scenarios.
     pub tts_scorer: Option<Arc<dyn TtsScorer>>,
+    /// Optional multi-judge scorer registry applied to every TTS-only rep.
+    /// When non-empty, supersedes `tts_scorer` and records per-judge scores
+    /// plus median consensus WER/CER.
+    pub tts_scorers: Option<crate::scoring::ScorerRegistry>,
+    /// Optional live progress bus & cancellation handle for SSE streaming.
+    pub progress: Option<Arc<crate::progress::ActiveRunHandle>>,
 }
 
 impl std::fmt::Debug for RunnerConfig {
@@ -80,6 +87,8 @@ impl std::fmt::Debug for RunnerConfig {
             .field("scenario_filter", &self.scenario_filter)
             .field("target_worker_id", &self.target_worker_id)
             .field("tts_scorer", &self.tts_scorer.as_ref().map(|_| "<scorer>"))
+            .field("tts_scorers", &self.tts_scorers)
+            .field("progress", &self.progress.as_ref().map(|_| "<progress>"))
             .finish()
     }
 }
@@ -94,9 +103,13 @@ impl Default for RunnerConfig {
             scenario_filter: None,
             target_worker_id: None,
             tts_scorer: None,
+            tts_scorers: None,
+            progress: None,
         }
     }
 }
+
+pub use tts_only::rescore_experiment;
 
 /// Response returned to the caller after a run completes or fails.
 #[derive(Debug, Clone, Serialize)]
@@ -344,8 +357,37 @@ pub async fn run_experiment(
     // ── Run each variant ────────────────────────────────────
     let mut all_variant_results = Vec::new();
     let mut any_error = false;
+    let mut was_cancelled = false;
+    let variants_total = experiment.variants.len();
+    let total_steps =
+        u32::try_from(variants_total.saturating_mul(suite.scenarios.len())).unwrap_or(u32::MAX);
+    let mut completed_steps: u32 = 0;
+
+    if let Some(ref prog) = config.progress {
+        prog.emit(crate::progress::RunProgressEvent {
+            experiment_id: experiment_id.to_string(),
+            phase: crate::progress::RunPhase::Started,
+            variant_id: None,
+            variant_name: None,
+            variant_index: 0,
+            variants_total,
+            scenario_id: None,
+            rep: 0,
+            reps_total: experiment.repetitions,
+            entry_id: None,
+            completed_steps: 0,
+            total_steps,
+            ttfb_ms: None,
+            rtf: None,
+            message: Some("Benchmark started".into()),
+        });
+    }
 
     for (idx, variant) in experiment.variants.iter().enumerate() {
+        if config.progress.as_ref().is_some_and(|p| p.is_cancelled()) {
+            was_cancelled = true;
+            break;
+        }
         // If a variant filter is set, skip variants not in the list and
         // preserve their existing results from a previous run.
         if let Some(ref filter) = config.variant_filter
@@ -360,6 +402,26 @@ pub async fn run_experiment(
             }
             info!(variant_id = %variant.id, "skipping variant (not in filter, no previous results)");
             continue;
+        }
+
+        if let Some(ref prog) = config.progress {
+            prog.emit(crate::progress::RunProgressEvent {
+                experiment_id: experiment_id.to_string(),
+                phase: crate::progress::RunPhase::VariantStarted,
+                variant_id: Some(variant.id.clone()),
+                variant_name: Some(variant.name.clone()),
+                variant_index: idx + 1,
+                variants_total,
+                scenario_id: None,
+                rep: 1,
+                reps_total: experiment.repetitions,
+                entry_id: None,
+                completed_steps,
+                total_steps,
+                ttfb_ms: None,
+                rtf: None,
+                message: Some(format!("Running variant {}", variant.name)),
+            });
         }
 
         info!(
@@ -426,6 +488,10 @@ pub async fn run_experiment(
                 }
                 continue;
             }
+            if config.progress.as_ref().is_some_and(|p| p.is_cancelled()) {
+                was_cancelled = true;
+                break;
+            }
             let result = run_scenario(
                 &ws_url,
                 &experiment.id,
@@ -435,6 +501,26 @@ pub async fn run_experiment(
                 config,
             )
             .await;
+            completed_steps = completed_steps.saturating_add(1);
+            if let Some(ref prog) = config.progress {
+                prog.emit(crate::progress::RunProgressEvent {
+                    experiment_id: experiment_id.to_string(),
+                    phase: crate::progress::RunPhase::RepDone,
+                    variant_id: Some(variant.id.clone()),
+                    variant_name: Some(variant.name.clone()),
+                    variant_index: idx + 1,
+                    variants_total,
+                    scenario_id: Some(scenario.id.clone()),
+                    rep: experiment.repetitions,
+                    reps_total: experiment.repetitions,
+                    entry_id: None,
+                    completed_steps,
+                    total_steps,
+                    ttfb_ms: result.metrics.tts_ttfb_ms.map(|v| v.round() as u64),
+                    rtf: result.metrics.tts_rtf,
+                    message: Some(format!("Completed {} on {}", scenario.name, variant.name)),
+                });
+            }
             scenario_results.push(result);
         }
 
@@ -472,13 +558,46 @@ pub async fn run_experiment(
         .map(|v| v.summary.scenarios_failed)
         .sum();
 
-    experiment.status = if any_error {
+    experiment.status = if any_error || was_cancelled {
         ExperimentStatus::Failed
     } else {
         ExperimentStatus::Complete
     };
     experiment.completed_at = Some(Utc::now());
     store.save_experiment(&experiment).await?;
+
+    if let Some(ref prog) = config.progress {
+        let phase = if was_cancelled {
+            crate::progress::RunPhase::Cancelled
+        } else if any_error {
+            crate::progress::RunPhase::Failed
+        } else {
+            crate::progress::RunPhase::Completed
+        };
+        prog.emit(crate::progress::RunProgressEvent {
+            experiment_id: experiment_id.to_string(),
+            phase,
+            variant_id: None,
+            variant_name: None,
+            variant_index: variants_total,
+            variants_total,
+            scenario_id: None,
+            rep: experiment.repetitions,
+            reps_total: experiment.repetitions,
+            entry_id: None,
+            completed_steps,
+            total_steps,
+            ttfb_ms: None,
+            rtf: None,
+            message: Some(if was_cancelled {
+                "Benchmark cancelled by user".into()
+            } else if any_error {
+                "Benchmark finished with errors".into()
+            } else {
+                "Benchmark complete".into()
+            }),
+        });
+    }
 
     info!(
         experiment_id,

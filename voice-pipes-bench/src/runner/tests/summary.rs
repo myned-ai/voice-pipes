@@ -353,6 +353,9 @@ fn summary_uses_raw_tts_entries_for_p95_audible_ttfb_and_cold_warm() {
         transcript: None,
         wer: None,
         cer: None,
+        judge_scores: std::collections::BTreeMap::new(),
+        human_verdict: None,
+        human_note: None,
     };
 
     let scenarios = vec![ScenarioResult {

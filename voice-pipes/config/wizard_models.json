@@ -30,6 +30,15 @@
       { "name": "tokenizer.json", "url": "https://huggingface.co/onnx-community/moonshine-base-ONNX/resolve/main/tokenizer.json" }
     ]
   },
+  "whisper": {
+    "default_path": "models/whisper",
+    "layout": "dir",
+    "files": [
+      { "name": "encoder_model_quantized.onnx", "url": "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/main/onnx/encoder_model_quantized.onnx", "alt_names": ["encoder_model.onnx", "encoder_model_fp16.onnx", "encoder_model_int8.onnx"] },
+      { "name": "decoder_model_merged_quantized.onnx", "url": "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/main/onnx/decoder_model_merged_quantized.onnx", "alt_names": ["decoder_model_merged.onnx", "decoder_model_merged_fp16.onnx", "decoder_model_merged_int8.onnx", "decoder_model.onnx"] },
+      { "name": "tokenizer.json", "url": "https://huggingface.co/onnx-community/whisper-large-v3-turbo/resolve/main/tokenizer.json" }
+    ]
+  },
   "piper": {
     "default": true,
     "default_path": "models/en_US-lessac-medium.onnx",

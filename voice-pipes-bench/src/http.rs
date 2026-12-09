@@ -5,7 +5,7 @@ use axum::Router;
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use futures_util::FutureExt;
 use serde::Deserialize;
 
@@ -19,13 +19,21 @@ use voice_pipes::api::types::{ApiResponse, OrchestratorState};
 // (see `router()`), and later lifted into a separate `voice-pipes-bench` crate
 // without touching core routing.
 
+/// Multi-judge TTS scorer registry attached as a request extension so
+/// `run_experiment`, `list_scorers`, and `rescore_experiment` can access it.
+#[derive(Clone)]
+pub(crate) struct BenchTtsScorers(crate::scoring::ScorerRegistry);
+
 /// All benchmark routes as one mergeable router (state applied by the caller).
 ///
 /// The [`BenchmarkStore`] is attached as a request extension so the handlers
 /// depend on it directly rather than on a field of [`OrchestratorState`] —
 /// keeping the store out of core state and letting this whole surface move to
 /// a separate crate later.
-pub(crate) fn routes(store: BenchmarkStore) -> Router<Arc<OrchestratorState>> {
+pub(crate) fn routes(
+    store: BenchmarkStore,
+    scorers: crate::scoring::ScorerRegistry,
+) -> Router<Arc<OrchestratorState>> {
     Router::new()
         .route(
             "/api/v1/benchmark/experiments",
@@ -36,6 +44,18 @@ pub(crate) fn routes(store: BenchmarkStore) -> Router<Arc<OrchestratorState>> {
             get(get_experiment).delete(delete_experiment),
         )
         .route("/api/v1/benchmark/experiments/{id}/run", post(run_experiment))
+        .route(
+            "/api/v1/benchmark/experiments/{id}/events",
+            get(experiment_events_sse),
+        )
+        .route(
+            "/api/v1/benchmark/experiments/{id}/cancel",
+            post(cancel_experiment_handler),
+        )
+        .route(
+            "/api/v1/benchmark/experiments/{id}/rescore",
+            post(rescore_experiment_handler),
+        )
         .route(
             "/api/v1/benchmark/experiments/{id}/results",
             get(get_experiment_results),
@@ -48,13 +68,20 @@ pub(crate) fn routes(store: BenchmarkStore) -> Router<Arc<OrchestratorState>> {
             "/api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/audio",
             get(get_tts_entry_audio),
         )
+        .route(
+            "/api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/review",
+            patch(review_tts_entry),
+        )
         .route("/api/v1/benchmark/suites", get(list_suites).post(create_suite))
         .route(
             "/api/v1/benchmark/suites/{id}",
             get(get_suite).put(update_suite).delete(delete_suite),
         )
         .route("/api/v1/benchmark/configs", get(list_configs))
+        .route("/api/v1/benchmark/scorers", get(list_scorers))
         .layer(Extension(store))
+        .layer(Extension(BenchTtsScorers(scorers)))
+        .layer(Extension(crate::progress::ActiveRuns::new()))
 }
 
 // ── Types ───────────────────────────────────────────────────
@@ -455,6 +482,8 @@ pub async fn update_suite(
 /// with the experiment ID.  Poll `GET .../results` to check completion.
 pub async fn run_experiment(
     Extension(store): Extension<BenchmarkStore>,
+    Extension(tts_scorers): Extension<BenchTtsScorers>,
+    Extension(active_runs): Extension<crate::progress::ActiveRuns>,
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Query(q): Query<RunExperimentQuery>,
@@ -518,18 +547,22 @@ pub async fn run_experiment(
             .collect()
     });
 
+    let progress_handle = active_runs.register(&id);
     let config = crate::runner::RunnerConfig {
         inject_speed: q.speed.unwrap_or(0.0),
         scenario_timeout: std::time::Duration::from_secs(q.timeout_s.unwrap_or(120)),
         variant_filter,
         scenario_filter,
         target_worker_id: q.worker_id.filter(|s| !s.is_empty()),
+        tts_scorers: (!tts_scorers.0.is_empty()).then(|| tts_scorers.0.clone()),
+        progress: Some(Arc::clone(&progress_handle)),
         ..Default::default()
     };
 
     let store = store.clone();
     let workers = Arc::clone(&state.workers);
     let experiment_id = id.clone();
+    let runs_for_cleanup = active_runs.clone();
 
     // Spawn as a background task so the HTTP response returns immediately.
     //
@@ -627,6 +660,7 @@ pub async fn run_experiment(
                 }
             }
         }
+        runs_for_cleanup.remove(&experiment_id);
     });
 
     // Return 202 Accepted -- caller should poll results.
@@ -757,11 +791,12 @@ pub async fn get_tts_entry_audio(
             .into_response();
     };
 
-    let path = std::path::PathBuf::from(path_str);
     // Defence in depth: refuse anything that does not resolve to an
     // existing regular file, and reject any traversal segments that
-    // sneaked into the persisted record.
-    if path_str.contains("..") || !path.is_file() {
+    // sneaked into the persisted record. Also remaps cross-OS/container
+    // paths sharing the `captures/` directory (e.g. Windows host worker
+    // + Linux Docker orchestrator).
+    let Some(path) = crate::runner::resolve_audio_path(path_str) else {
         return (
             StatusCode::NOT_FOUND,
             Json(ApiResponse::<()>::not_found(format!(
@@ -769,7 +804,7 @@ pub async fn get_tts_entry_audio(
             ))),
         )
             .into_response();
-    }
+    };
 
     match tokio::fs::read(&path).await {
         Ok(bytes) => (
@@ -790,4 +825,247 @@ pub async fn get_tts_entry_audio(
         )
             .into_response(),
     }
+}
+
+/// `GET /api/v1/benchmark/scorers` — list configured round-trip TTS ASR judges.
+pub async fn list_scorers(Extension(tts_scorers): Extension<BenchTtsScorers>) -> Response {
+    Json(ApiResponse::ok(serde_json::json!({
+        "scorers": tts_scorers.0.names(),
+    })))
+    .into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct RescoreExperimentRequest {
+    #[serde(default)]
+    judges: Option<Vec<String>>,
+}
+
+/// `POST /api/v1/benchmark/experiments/{id}/rescore` — offline multi-judge
+/// re-scoring of persisted TTS WAVs for a completed experiment.
+pub async fn rescore_experiment_handler(
+    Extension(store): Extension<BenchmarkStore>,
+    Extension(tts_scorers): Extension<BenchTtsScorers>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Option<Json<RescoreExperimentRequest>>,
+) -> Response {
+    if tts_scorers.0.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<()>::bad_request(
+                "no TTS scorers configured on orchestrator (pass --tts-scorer-config)",
+            )),
+        )
+            .into_response();
+    }
+    let judge_filter = body.and_then(|Json(req)| req.judges);
+    match crate::runner::rescore_experiment(&store, &id, &tts_scorers.0, judge_filter.as_deref())
+        .await
+    {
+        Ok(Some(results)) => Json(ApiResponse::ok(results)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(ApiResponse::<()>::not_found(format!(
+                "results for experiment {id} not found"
+            ))),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<()>::bad_request(format!(
+                "rescore failed: {e}"
+            ))),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/v1/benchmark/experiments/{id}/cancel` — cooperatively cancel a
+/// currently running benchmark experiment.
+pub async fn cancel_experiment_handler(
+    Extension(active_runs): Extension<crate::progress::ActiveRuns>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    if active_runs.cancel(&id) {
+        Json(ApiResponse::ok(serde_json::json!({
+            "experiment_id": id,
+            "cancelled": true,
+        })))
+        .into_response()
+    } else {
+        (
+            StatusCode::CONFLICT,
+            Json(ApiResponse::<()>::error(
+                "NOT_RUNNING",
+                format!("experiment {id} is not currently running"),
+            )),
+        )
+            .into_response()
+    }
+}
+
+/// `GET /api/v1/benchmark/experiments/{id}/events` — live SSE progress stream
+/// for a running benchmark experiment.
+pub async fn experiment_events_sse(
+    Extension(active_runs): Extension<crate::progress::ActiveRuns>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::convert::Infallible;
+    use std::time::Duration;
+
+    let Some((initial_snapshot, rx)) = active_runs.subscribe(&id) else {
+        // Not currently running: emit a single terminal snapshot so EventSource
+        // closes cleanly without triggering an infinite reconnect loop.
+        let done = crate::progress::RunProgressEvent {
+            experiment_id: id,
+            phase: crate::progress::RunPhase::Completed,
+            variant_id: None,
+            variant_name: None,
+            variant_index: 0,
+            variants_total: 0,
+            scenario_id: None,
+            rep: 0,
+            reps_total: 0,
+            entry_id: None,
+            completed_steps: 0,
+            total_steps: 0,
+            ttfb_ms: None,
+            rtf: None,
+            message: Some("Experiment is not currently running".into()),
+        };
+        let payload = serde_json::to_string(&done).unwrap_or_default();
+        let one = futures_util::stream::once(async move {
+            Ok::<Event, Infallible>(Event::default().data(payload))
+        });
+        return Sse::new(one).into_response();
+    };
+
+    let stream = futures_util::stream::unfold(
+        (initial_snapshot, rx, false),
+        |(snap, mut rx, finished)| async move {
+            if finished {
+                return None;
+            }
+            if let Some(ev) = snap {
+                let is_term = ev.is_terminal();
+                let payload = serde_json::to_string(&ev).unwrap_or_default();
+                return Some((
+                    Ok::<Event, Infallible>(Event::default().data(payload)),
+                    (None, rx, is_term),
+                ));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let is_term = ev.is_terminal();
+                        let payload = serde_json::to_string(&ev).unwrap_or_default();
+                        return Some((
+                            Ok::<Event, Infallible>(Event::default().data(payload)),
+                            (None, rx, is_term),
+                        ));
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        },
+    );
+
+    Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ReviewEntryRequest {
+    /// `"pass"`, `"fail"`, or `null` to clear an existing human verdict.
+    #[serde(default)]
+    verdict: Option<crate::types::HumanVerdict>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// `PATCH /api/v1/benchmark/experiments/{experiment_id}/variants/{variant_id}/scenarios/{scenario_id}/entries/{entry_id}/review`
+/// — record or clear a human reviewer's pass/fail verdict on a TTS entry.
+pub async fn review_tts_entry(
+    Extension(store): Extension<BenchmarkStore>,
+    axum::extract::Path((experiment_id, variant_id, scenario_id, entry_id)): axum::extract::Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+    Json(req): Json<ReviewEntryRequest>,
+) -> Response {
+    let mut results = match store.load_results(&experiment_id).await {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(ApiResponse::<()>::not_found(format!(
+                    "results for experiment {experiment_id} not found"
+                ))),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiResponse::<()>::internal_error(format!(
+                    "failed to load results: {e}"
+                ))),
+            )
+                .into_response();
+        }
+    };
+
+    let mut updated_entry: Option<crate::types::TtsEntryResult> = None;
+    for vr in &mut results.variant_results {
+        if vr.variant_id != variant_id {
+            continue;
+        }
+        for sc in &mut vr.scenarios {
+            if sc.scenario_id != scenario_id {
+                continue;
+            }
+            if let Some(entries) = sc.tts_entries.as_mut()
+                && let Some(entry) = entries.iter_mut().find(|e| e.entry_id == entry_id)
+            {
+                entry.human_verdict = req.verdict;
+                entry.human_note = req
+                    .note
+                    .as_deref()
+                    .map(|n| n.trim().chars().take(500).collect::<String>())
+                    .filter(|n| !n.is_empty());
+                updated_entry = Some(entry.clone());
+            }
+        }
+        if updated_entry.is_some() {
+            crate::runner::recompute_human_adjusted_wer(vr);
+            break;
+        }
+    }
+
+    let Some(entry) = updated_entry else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(ApiResponse::<()>::not_found(format!(
+                "entry {entry_id} not found in {experiment_id}/{variant_id}/{scenario_id}"
+            ))),
+        )
+            .into_response();
+    };
+
+    if let Err(e) = store.save_results(&results).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiResponse::<()>::internal_error(format!(
+                "failed to save review: {e}"
+            ))),
+        )
+            .into_response();
+    }
+
+    Json(ApiResponse::ok(entry)).into_response()
 }

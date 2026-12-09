@@ -36,6 +36,8 @@ Options:
                   providers.
   --webrtc        Also build and start the opt-in WebRTC-to-WS Edge Gateway
                   (port 8815) and enable WebRTC in the Admin UI Playground.
+  --bench         Enable TTS round-trip WER/CER judges (Whisper + Parakeet)
+                  on the orchestrator for benchmarking.
   -h, --help, -?  Print this help message and exit.
 
 Examples:
@@ -53,6 +55,7 @@ BUILD_LOCAL=0
 REBUILD=0
 FULL_BUILD=0
 ENABLE_WEBRTC=0
+ENABLE_BENCH=0
 for arg in "$@"; do
     case "$arg" in
         --take-ports) TAKE_PORTS=1 ;;
@@ -62,6 +65,7 @@ for arg in "$@"; do
         --rebuild) REBUILD=1; BUILD_LOCAL=1 ;;
         --full) FULL_BUILD=1 ;;
         --webrtc) ENABLE_WEBRTC=1 ;;
+        --bench) ENABLE_BENCH=1 ;;
         -h|--help|-\?) print_help; exit 0 ;;
         *) echo "Unknown option: $arg (run with --help for usage)"; exit 2 ;;
     esac
@@ -71,6 +75,19 @@ done
 # foreign holders instead of failing with a bare "port is already allocated").
 # shellcheck source=scripts/preflight-ports.sh
 . "$(cd "$(dirname "$0")" && pwd)/scripts/preflight-ports.sh"
+
+if [ "$ENABLE_BENCH" -eq 1 ] && [ -z "${VP_BENCH_TTS_SCORER_CONFIG:-}" ]; then
+    SCORERS=""
+    [ -d "voice-pipes/models/whisper" ] && SCORERS="${SCORERS:+$SCORERS,}/app/examples/stt/whisper.toml"
+    [ -d "voice-pipes/models/parakeet-tdt" ] && SCORERS="${SCORERS:+$SCORERS,}/app/examples/stt/parakeet.toml"
+    [ -d "voice-pipes/models/moonshine" ] && SCORERS="${SCORERS:+$SCORERS,}/app/examples/live/moonshine.toml"
+    if [ -n "$SCORERS" ]; then
+        export VP_BENCH_TTS_SCORER_CONFIG="$SCORERS"
+        echo "📊 Benchmarking WER judges enabled: $VP_BENCH_TTS_SCORER_CONFIG"
+    else
+        echo "⚠️  --bench requested, but no local STT models found under voice-pipes/models/."
+    fi
+fi
 
 echo "======================================================="
 echo "      VOICE PIPES FLEET LAUNCHER (DOCKER)              "
@@ -112,7 +129,7 @@ else
     fi
 fi
 
-LITE_FEATURES="realtime,stt-parakeet,tts-piper,vad-silero,filter-deepfilter,llm-openai-compat,s2s-gemini,s2s-openai,s2s-elevenlabs,telemetry,wizard,audio-device,session-sqlite,text-grpc,transport-twilio,tts-kokoro,tts-pocket,tts-pocket-candle,stt-moonshine,tts-openai,tts-elevenlabs,stt-assemblyai,stt-google,tts-gemini,stt-nemotron,stt-nemotron35,turn-smart"
+LITE_FEATURES="realtime,stt-parakeet,tts-piper,vad-silero,filter-deepfilter,llm-openai-compat,s2s-gemini,s2s-openai,s2s-elevenlabs,telemetry,wizard,audio-device,session-sqlite,text-grpc,transport-twilio,tts-kokoro,tts-pocket,tts-pocket-candle,stt-moonshine,stt-whisper,tts-openai,tts-elevenlabs,stt-assemblyai,stt-google,tts-gemini,stt-nemotron,stt-nemotron35,turn-smart"
 CFG_PATH="voice-pipes/deploy/docker/config/pipeline-custom.toml"
 if [ "$FULL_BUILD" -eq 0 ] && [ "$SKIP_WIZARD" -eq 1 ] && [ -f "$CFG_PATH" ] && grep -Eq 'provider\s*=\s*["'"'"'](neutts|gguf)["'"'"']' "$CFG_PATH"; then
     FULL_BUILD=1

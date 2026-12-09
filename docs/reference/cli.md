@@ -34,6 +34,7 @@ Commands:
   run              Run pipeline from a config file (WAV -> STT -> TTS -> WAV)
   serve            Start as a worker node (serves the pipeline + debug API)
   orchestrate      Start as the orchestrator (admin API + internal API)
+  bench-ab         One-command TTS benchmark for a single model (`--a`) or A/B comparison (`--a` + `--b`)
   live             Live mic->STT->TTS->speaker loop (Ctrl+C to stop)
   listen           Listen: mic->STT only -- prints transcriptions (no LLM/TTS)
   interactive      Interactive real-time S2S voice loop client
@@ -190,12 +191,106 @@ Usage: voice-pipes orchestrate [OPTIONS]
 
 Options:
       --orchestrator-config <PATH>     Path to orchestrator config TOML
+      --tts-scorer-config <PATH>       Optional pipeline config TOML(s) whose [stt] provider(s) score synthesised TTS benchmark utterances for round-trip WER/CER. May be repeated for multi-judge consensus scoring (falls back to comma-separated VP_BENCH_TTS_SCORER_CONFIG when unset)
       --log-format <LOG_FORMAT>        Log format. Without it, `[pipeline] log_format` in the config decides, and compact lines when that is unset [possible values: compact, json]
       --captures-dir <CAPTURES_DIR>    Enable audit trail and write to this directory
       --audit-tap <SIDE>               Record audio around resampling stages for auditing. Values: before, after, both
       --audit-tap-dir <AUDIT_TAP_DIR>  Directory for audit tap WAV files (default: audit_tap/) [default: audit_tap]
       --config <PATH>                  Path to a TOML configuration file. Auto-discovers voice-pipes.toml in the current directory when not specified
   -h, --help                           Print help
+```
+
+### `bench-ab`
+
+```text
+One-command TTS benchmark for a single model (`--a`) or A/B comparison (`--a` + `--b`)
+
+Usage: voice-pipes bench-ab [OPTIONS] --a <A>
+
+Options:
+      --a <A>
+          Variant A spec: piper:<onnx>, kokoro:<dir>, pocket-candle:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
+
+      --b <B>
+          Optional Variant B spec (omit to benchmark a single model): piper:<onnx>, kokoro:<dir>, pocket-candle:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
+
+      --name-a <NAME_A>
+          Display name for Variant A
+          
+          [default: ""]
+
+      --name-b <NAME_B>
+          Display name for Variant B
+          
+          [default: ""]
+
+      --voice-a <VOICE_A>
+          Optional voice override for Variant A (provider-specific default when omitted)
+
+      --voice-b <VOICE_B>
+          Optional voice override for Variant B (provider-specific default when omitted)
+
+      --normalize-a
+          Enable `[pipeline.tts_normalize]` text normalization for Variant A
+
+      --normalize-b
+          Enable `[pipeline.tts_normalize]` text normalization for Variant B
+
+      --preset <PRESET>
+          Built-in corpus preset (used when --corpus is not specified)
+
+          Possible values:
+          - plain:         Clean conversational baseline across short, medium, and long lengths (4 utterances)
+          - hard-numerics: Numbers, phone numbers, currencies, SEPA IBANs, routing/PIN & flight codes (6 utterances)
+          - full-stress:   Plain control + hard numerics + multilingual names + acronyms + punctuation (10 utterances)
+          
+          [default: hard-numerics]
+
+      --corpus <CORPUS>
+          Path to a custom corpus TOML file (overrides --preset)
+
+      --judges <JUDGES>
+          Comma-separated ASR judges (whisper, parakeet, moonshine, assemblyai, or none)
+          
+          [default: whisper,parakeet]
+
+      --reps <REPS>
+          Repetitions per utterance
+          
+          [default: 1]
+
+      --orchestrator-url <ORCHESTRATOR_URL>
+          Orchestrator URL (starts a local orchestrator automatically if unreachable)
+          
+          [default: http://127.0.0.1:9090]
+
+      --report <PATH>
+          Write a self-contained offline HTML report (with embedded WAV players) to this path
+
+      --advertise-host <HOST>
+          Hostname/IP the spawned Variant A/B workers advertise to the orchestrator (defaults to `host.docker.internal` when reusing an authenticated stack orchestrator, or `127.0.0.1` for a local host orchestrator)
+
+      --log-format <LOG_FORMAT>
+          Log format. Without it, `[pipeline] log_format` in the config decides, and compact lines when that is unset
+          
+          [possible values: compact, json]
+
+      --captures-dir <CAPTURES_DIR>
+          Enable audit trail and write to this directory
+
+      --audit-tap <SIDE>
+          Record audio around resampling stages for auditing. Values: before, after, both
+
+      --audit-tap-dir <AUDIT_TAP_DIR>
+          Directory for audit tap WAV files (default: audit_tap/)
+          
+          [default: audit_tap]
+
+      --config <PATH>
+          Path to a TOML configuration file. Auto-discovers voice-pipes.toml in the current directory when not specified
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `live`

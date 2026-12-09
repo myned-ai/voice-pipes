@@ -154,6 +154,38 @@ describe('TtsEntriesTable', () => {
     expect(screen.getByText('140 ms')).toBeInTheDocument();
     expect(screen.getByText('220 ms')).toBeInTheDocument();
   });
+
+  it('switches WER and transcript diff when selecting an individual ASR judge', () => {
+    render(
+      <TtsEntriesTable
+        experimentId="exp1"
+        variantId="v1"
+        scenarioId="s1"
+        entries={[
+          entry({
+            text: 'Hello brave world',
+            transcript: 'Hello world',
+            wer: 0.25,
+            judge_scores: {
+              'parakeet-tdt': { wer: 0.1, cer: 0.05, transcript: 'Hello brave world' },
+              'whisper-v3': { wer: 0.4, cer: 0.2, transcript: 'Hello world' },
+            },
+          }),
+        ]}
+        isDark={false}
+      />,
+    );
+
+    const select = screen.getByLabelText('ASR Judge') as HTMLSelectElement;
+    expect(screen.getByText('25.0%')).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: 'parakeet-tdt' } });
+    expect(screen.getByText('10.0%')).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: 'whisper-v3' } });
+    expect(screen.getByText('40.0%')).toBeInTheDocument();
+    expect(screen.getByText('transcript (whisper-v3)')).toBeInTheDocument();
+  });
 });
 
 describe('TtsCompareTable', () => {

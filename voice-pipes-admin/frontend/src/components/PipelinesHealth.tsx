@@ -4,6 +4,7 @@ import { useTheme } from "../contexts/ThemeContext";
 import { API_BASE } from "../config/api";
 import { withAuthQuery } from "../lib/adminAuth";
 import { fleetCapacity, type FleetCapacity } from "../lib/fleet";
+import { formatVersion } from "../lib/version";
 import {
   pipelineHealthSummary,
   type ComponentKind,
@@ -248,6 +249,18 @@ function PipelineCard({ group, highlight, cardRef }: { group: PipelineGroup; hig
                   <span className={`text-xs font-mono ${isDark ? "text-slate-400" : "text-gray-600"}`}>
                     {worker.id}
                   </span>
+                  {formatVersion(worker.version) && (
+                    <span
+                      title={`Worker version: ${formatVersion(worker.version)}`}
+                      className={`text-[10px] font-mono rounded px-1.5 py-0.5 border ${
+                        isDark
+                          ? "bg-slate-800 border-slate-700 text-slate-400"
+                          : "bg-gray-100 border-gray-200 text-gray-500"
+                      }`}
+                    >
+                      {formatVersion(worker.version)}
+                    </span>
+                  )}
                   <span className={`text-[10px] uppercase font-semibold ${
                     worker.status === "active" ? "text-emerald-400"
                     : worker.status === "initializing" ? "text-amber-400 animate-pulse font-medium"

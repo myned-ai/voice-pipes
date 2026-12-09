@@ -34,3 +34,8 @@ This repository includes third-party software:
   scripts/nemotron35/vendor/LICENSE). Vendored from
   https://github.com/codavidgarcia/nemotron-3.5-asr-streaming-onnx at commit
   fe19096c852a957af1362c8facb2957b8f606c57 (2026-07-22).
+
+* voice-pipes-bench/src/english_spelling.json — British-to-American English
+  spelling normalization table from OpenAI Whisper's EnglishSpellingNormalizer
+  (https://github.com/openai/whisper), Copyright (c) 2022 OpenAI, licensed
+  under the MIT License.

@@ -335,11 +335,19 @@ pub struct PipelineSettings {
     pub keep_warm_interval_s: u64,
     #[serde(default)]
     pub text_chunking: TextChunkingConfig,
+    /// Optional provider-agnostic TTS text normalization (verbalization of
+    /// currencies, emails, IBANs, phone numbers, codes, and acronyms) applied
+    /// at the TTS seam so chat transcripts stay raw while TTS receives
+    /// speakable text.
+    #[serde(default)]
+    pub tts_normalize: TtsNormalizeConfig,
 }
 
 // Re-exported from voice-pipes-sdk — the canonical definition lives there
 // so external plugin crates can use it without depending on the binary.
 pub use voice_pipes_sdk::TextChunkingConfig;
+
+pub use crate::tts::normalize::TtsNormalizeConfig;
 
 fn default_min_utterance_chars() -> usize {
     2
@@ -359,6 +367,7 @@ impl Default for PipelineSettings {
             min_utterance_chars: default_min_utterance_chars(),
             keep_warm_interval_s: default_keep_warm_interval_s(),
             text_chunking: TextChunkingConfig::default(),
+            tts_normalize: TtsNormalizeConfig::default(),
         }
     }
 }
@@ -710,6 +719,7 @@ fn default_output_chunk_frame_ms() -> u32 {
 pub const GRADING_TARGET_KEYS: &[&str] = &[
     "ttft_ms",
     "ttfb_ms",
+    "tts_leading_silence_ms",
     "endpointing_ms",
     "stt_processing_ms",
     "draining_handshake_ms",

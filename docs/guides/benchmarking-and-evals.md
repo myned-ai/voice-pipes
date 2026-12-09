@@ -7,6 +7,11 @@
 Compare voice-pipeline configurations side-by-side with deterministic audio
 replay, automated scoring, and built-in visualization.
 
+> **Looking for the A/B TTS & Multi-Judge WER quickstart?** See
+> [Benchmarking Quickstart](benchmarking-quickstart.md) for a 5-minute guide
+> covering `--tts-scorer-config`, Whisper/Parakeet multi-judge consensus,
+> side-by-side comparison, human review, and offline HTML/Markdown export.
+
 ---
 
 ## Quick Start

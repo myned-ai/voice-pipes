@@ -49,6 +49,7 @@ pub struct Variant {
     /// Relative path to the frozen TOML config file.
     pub config_path: PathBuf,
     /// SHA-256 hash of the pipeline-relevant config.
+    #[serde(default)]
     pub config_hash: String,
     /// Tags for dispatch routing to the correct worker.
     #[serde(default)]
@@ -579,6 +580,14 @@ pub struct VariantSummary {
     pub avg_ttfb_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_wer: Option<f64>,
+    /// Mean WER taking human review verdicts into account (`pass` -> `0.0`,
+    /// `fail` -> `1.0`, unreviewed -> automated `wer`). `None` until at least
+    /// one entry in the variant has a `human_verdict`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_human_adjusted_wer: Option<f64>,
+    /// Number of TTS entries in this variant with a `human_verdict`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_reviewed_count: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avg_quality_score: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -848,6 +857,54 @@ pub struct TtsEntryResult {
     pub wer: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cer: Option<f64>,
+    /// Per-judge round-trip scores keyed by scorer name (e.g. `"parakeet-tdt"`,
+    /// `"moonshine"`). When multiple judges ran, top-level `wer` / `cer` hold
+    /// the median consensus across judges.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub judge_scores: std::collections::BTreeMap<String, JudgeScore>,
+    /// Optional human reviewer verdict (`"pass"` or `"fail"`) recorded after
+    /// listening to the synthesised WAV in the Admin UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_verdict: Option<HumanVerdict>,
+    /// Optional short human reviewer note explaining the verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_note: Option<String>,
+}
+
+/// Human-in-the-loop quality verdict for a synthesised TTS utterance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HumanVerdict {
+    Pass,
+    Fail,
+}
+
+/// Classification of a normalized word-diff token produced by the backend scorer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffKind {
+    Same,
+    Del,
+    Ins,
+}
+
+/// Single token in a normalized reference-vs-hypothesis word diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffToken {
+    pub text: String,
+    pub kind: DiffKind,
+}
+
+/// Single ASR judge's round-trip score for a TTS utterance.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct JudgeScore {
+    pub wer: f64,
+    pub cer: f64,
+    pub transcript: String,
+    /// Backend-computed word diff over the exact normalized token streams used
+    /// to compute `wer`, guaranteeing the UI highlights match the WER math 1-to-1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diff: Vec<DiffToken>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

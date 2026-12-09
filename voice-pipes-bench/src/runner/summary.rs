@@ -231,6 +231,8 @@ pub(super) fn compute_summary(scenarios: &[ScenarioResult]) -> VariantSummary {
         avg_ttft_ms: avg(&ttfts),
         avg_ttfb_ms: avg(&ttfbs),
         avg_wer: avg(&wers),
+        avg_human_adjusted_wer: None,
+        human_reviewed_count: None,
         avg_quality_score: avg(&quality_scores),
         total_cost_estimate: None,
         avg_stt_latency_ms: avg(&stt_lats),

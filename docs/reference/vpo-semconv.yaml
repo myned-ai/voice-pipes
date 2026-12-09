@@ -196,6 +196,9 @@ groups:
       - id: vpo.llm.wait_ms
         type: int
         brief: "Engine-measured contiguous LLM stage wait (utterance.committed_at -> first LLM text fragment). unit=ms"
+      - id: vpo.llm.text_aggregation_ms
+        type: int
+        brief: "Time buffering streaming LLM tokens into the first speakable text fragment (first_token -> first_text_fragment, contained in llm_wait_ms). unit=ms"
       - id: vpo.llm.perceived_ttft_ms
         type: int
         brief: "TTFT including scheduling/queueing as the pipeline experienced it. unit=ms"
@@ -205,6 +208,12 @@ groups:
       - id: vpo.llm.token_count
         type: int
         brief: "Output tokens generated (authoritative when provided). unit=count"
+      - id: vpo.llm.input_tokens
+        type: int
+        brief: "Authoritative prompt/input tokens consumed by the LLM request (when provided). unit=count"
+      - id: vpo.llm.cached_tokens
+        type: int
+        brief: "Prompt tokens served from the provider prefix/KV cache (when provided). unit=count"
       - id: vpo.llm.token_estimate
         type: int
         brief: "Estimated tokens when an exact count is unavailable. unit=count"
@@ -231,6 +240,12 @@ groups:
       - id: vpo.tts.ttfb_ms
         type: int
         brief: "Time to first audio byte (synthesis request -> first audio, contained in tts_wait_ms). unit=ms"
+      - id: vpo.tts.leading_silence_ms
+        type: int
+        brief: "Leading digital silence inside synthesized PCM before the first audible 10 ms frame (>= -42 dBFS). unit=ms"
+      - id: vpo.tts.audible_ttfb_ms
+        type: int
+        brief: "Perceived TTS time-to-first-audio (ttfb_ms + leading_silence_ms), accounting for leading silence before speech onset. unit=ms"
       - id: vpo.tts.internal_ttfb_ms
         type: int
         brief: "Pre-pacer provider startup and first audio chunk generation (contained in tts_wait_ms). unit=ms"
@@ -402,6 +417,32 @@ groups:
         type: int
         brief: "1 if the annotator circuit breaker opened during the turn, 0 otherwise. unit=count"
 
+  - id: registry.vpo.resources
+    type: attribute_group
+    brief: "Optional worker runtime resource attributes (Linux /proc and cgroups v2). Units per VPO-Metrics §5.6."
+    attributes:
+      - id: vpo.resource.rss_bytes
+        type: int
+        brief: "Worker physical resident memory (RSS) at turn completion. unit=bytes"
+      - id: vpo.resource.rss_delta_bytes
+        type: int
+        brief: "Net change in worker physical RSS across the turn (turn_end - turn_start). unit=bytes"
+      - id: vpo.resource.cpu_percent
+        type: double
+        brief: "Effective multi-core CPU utilization consumed by the worker during the turn. unit=percent"
+      - id: vpo.resource.cpu_time_ms
+        type: int
+        brief: "Total CPU time (user + system) consumed by the worker during the turn. unit=ms"
+      - id: vpo.resource.peak_rss_bytes
+        type: int
+        brief: "Maximum worker physical RSS observed across the session. unit=bytes"
+      - id: vpo.resource.container_peak_memory_bytes
+        type: int
+        brief: "Container peak memory usage from Linux cgroups v2 memory.peak. unit=bytes"
+      - id: vpo.resource.avg_turn_cpu_ms
+        type: double
+        brief: "Mean CPU time consumed per turn across the session. unit=ms"
+
   # ───────────────────────────────────────────────────────────────────────
   # Client timing events (span events on the turn span) — provenance=client
   # ───────────────────────────────────────────────────────────────────────
@@ -461,6 +502,14 @@ groups:
     unit: "ms"
     brief: "TTS time-to-first-byte. provenance=server. SLO: p95 <= 300ms (feels human), <= 600ms acceptable."
     attributes: [vpo.pipeline_name]
+
+  - id: metric.vpo.tts_audible_ttfb_ms
+    type: metric
+    metric_name: vpo.tts_audible_ttfb_ms
+    instrument: histogram
+    unit: "ms"
+    brief: "Perceived TTS time-to-first-audio (ttfb_ms + leading_silence_ms). provenance=server."
+    attributes: [vpo.pipeline_name, vpo.component.provider]
 
   - id: metric.vpo.ttft_ms
     type: metric

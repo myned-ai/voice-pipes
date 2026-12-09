@@ -24,6 +24,7 @@ _REPORT_VERSION = "1.0"
 _METRIC_META: dict[str, dict] = {
     "ttft_ms":                {"label": "LLM time-to-first-token",         "unit": "ms",    "direction": "lower_better"},
     "ttfb_ms":                {"label": "TTS time-to-first-byte",          "unit": "ms",    "direction": "lower_better"},
+    "tts_leading_silence_ms": {"label": "TTS leading silence",             "unit": "ms",    "direction": "lower_better"},
     "endpointing_ms":         {"label": "VAD endpointing (silence→commit)","unit": "ms",    "direction": "lower_better"},
     "stt_processing_ms":      {"label": "STT transcription latency",       "unit": "ms",    "direction": "lower_better"},
     "draining_handshake_ms":  {"label": "Draining handshake",              "unit": "ms",    "direction": "lower_better"},

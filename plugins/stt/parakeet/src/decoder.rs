@@ -427,13 +427,18 @@ fn detokenize_with_timestamps_impl(
         last_frame: usize,
     }
     let mut words: Vec<WordAcc> = Vec::new();
+    let mut pending_boundary = false;
 
     for (piece, frame) in &pieces {
-        let is_boundary = piece.starts_with('\u{2581}');
+        let is_boundary = piece.starts_with('\u{2581}') || pending_boundary;
         let clean = piece.replace('\u{2581}', "");
         if clean.is_empty() {
+            if piece.contains('\u{2581}') {
+                pending_boundary = true;
+            }
             continue;
         }
+        pending_boundary = false;
         if is_boundary || words.is_empty() {
             words.push(WordAcc {
                 text: clean,

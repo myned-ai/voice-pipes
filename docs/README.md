@@ -38,6 +38,8 @@ defines pipeline, session, turn, barge-in, provider and worker in one page.
 - [Observability](guides/observability.md) — per-turn metrics, the audit trail, OpenTelemetry
 - [Benchmarking and evals](guides/benchmarking-and-evals.md) — A/B pipelines, the synthetic caller, regression suites
 - [Fleet: orchestrator and workers](guides/fleet.md)
+- [WebRTC Edge Gateway (WHIP)](guides/webrtc-gateway.md) — browser/mobile UDP/Opus WebRTC edge gateway (`str0m`)
+- [Twilio Media Streams telephony](guides/twilio-telephony.md) — PSTN phone calls via TwiML webhook & bidirectional µ-law WebSocket
 - [Deployment](guides/deployment.md) — the compose stack, sidecars, hardening
 - [GPU and CUDA](guides/gpu-and-cuda.md)
 - [Admin console](guides/admin-console.md) — playground, sessions, benchmarks

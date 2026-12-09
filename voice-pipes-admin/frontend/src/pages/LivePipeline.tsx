@@ -10,6 +10,7 @@ import { withAuthQuery } from '../lib/adminAuth';
 import { checkAuth } from '../lib/adminAuth';
 import { BP_MD, useMediaQuery } from '../lib/useMediaQuery';
 import { groupFleetByPipeline } from '../lib/fleet';
+import { formatVersion, isVersionMismatch } from '../lib/version';
 import type { ApiEnvelope, PipelineGraph } from '../lib/orchestrator';
 import { FLEET_COLORS, healthBadgeStyle } from './livePipeline/styles';
 import type { GraphLayout, HealthSnapshot, LiveMetrics, LiveWorker, OverallMetrics, PatchParamsResp, PipelineFlowNode } from './livePipeline/types';
@@ -659,6 +660,21 @@ export default function LivePipeline({ refinedDesign = true }: { refinedDesign?:
                 <span style={{ fontSize: '12px', fontWeight: 600 }}>
                   {isOffline ? 'Offline' : hasInitializingWorkers ? 'Initializing' : 'Online'}
                 </span>
+                {!isOffline && formatVersion(health?.version) && (
+                  <span
+                    title={`Orchestrator version: ${formatVersion(health?.version)}`}
+                    style={{
+                      fontSize: '10px',
+                      fontFamily: 'monospace',
+                      padding: '1px 6px',
+                      borderRadius: '4px',
+                      background: isDark ? '#1e293b' : '#e2e8f0',
+                      color: isDark ? '#94a3b8' : '#475569',
+                    }}
+                  >
+                    {formatVersion(health?.version)}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -873,17 +889,49 @@ export default function LivePipeline({ refinedDesign = true }: { refinedDesign?:
                     flexDirection: 'column',
                     gap: '6px',
                   }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 600, color: isDark ? '#f8fafc' : '#0f172a', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '220px' }} title={w.id}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 600, color: isDark ? '#f8fafc' : '#0f172a', fontFamily: 'monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '170px' }} title={w.id}>
                         {w.id}
                       </span>
-                      <span style={{
-                        fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
-                        background: w.status === 'active' ? (isDark ? '#065f46' : '#d1fae5') : (isDark ? '#7f1d1d' : '#fee2e2'),
-                        color: w.status === 'active' ? (isDark ? '#34d399' : '#059669') : (isDark ? '#fca5a5' : '#dc2626'),
-                      }}>
-                        {w.status ?? 'unknown'}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                        {formatVersion(w.version) && (() => {
+                          const ver = formatVersion(w.version)!;
+                          const mismatch = isVersionMismatch(w.version, health?.version);
+                          return (
+                            <span
+                              title={
+                                mismatch
+                                  ? `Worker ${ver} differs from Orchestrator ${formatVersion(health?.version)}`
+                                  : `Worker version: ${ver}`
+                              }
+                              style={{
+                                fontSize: '10px',
+                                fontFamily: 'monospace',
+                                padding: '2px 6px',
+                                borderRadius: '6px',
+                                background: mismatch
+                                  ? (isDark ? 'rgba(217, 119, 6, 0.25)' : '#fef3c7')
+                                  : (isDark ? '#1e293b' : '#f1f5f9'),
+                                color: mismatch
+                                  ? (isDark ? '#fbbf24' : '#b45309')
+                                  : (isDark ? '#94a3b8' : '#64748b'),
+                                border: mismatch
+                                  ? (isDark ? '1px solid rgba(245, 158, 11, 0.4)' : '1px solid #fcd34d')
+                                  : (isDark ? '1px solid #334155' : '1px solid #e2e8f0'),
+                              }}
+                            >
+                              {ver}
+                            </span>
+                          );
+                        })()}
+                        <span style={{
+                          fontSize: '10px', fontWeight: 700, padding: '2px 6px', borderRadius: '6px',
+                          background: w.status === 'active' ? (isDark ? '#065f46' : '#d1fae5') : (isDark ? '#7f1d1d' : '#fee2e2'),
+                          color: w.status === 'active' ? (isDark ? '#34d399' : '#059669') : (isDark ? '#fca5a5' : '#dc2626'),
+                        }}>
+                          {w.status ?? 'unknown'}
+                        </span>
+                      </div>
                     </div>
                     {w.pipeline_name && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
