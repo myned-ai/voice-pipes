@@ -54,6 +54,7 @@
 - [Admission control, waiting queue, and autoscaling](guides/admission-control-and-autoscaling.md)
 - [Deployment](guides/deployment.md)
 - [WebRTC edge gateway (WHIP)](guides/webrtc-gateway.md)
+- [Twilio Media Streams telephony](guides/twilio-telephony.md)
 - [GPU and CUDA](guides/gpu-and-cuda.md)
 - [Admin console](guides/admin-console.md)
 - [Troubleshooting](guides/troubleshooting.md)
