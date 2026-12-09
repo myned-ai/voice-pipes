@@ -1031,11 +1031,48 @@ fn spawn_session_forwarder(
             if record.worker_id.is_empty() {
                 record.worker_id = worker_id.clone();
             }
-            if let Err(e) = client.post(&url).json(&record).send().await {
-                tracing::warn!(error = %e, "failed to report session event to orchestrator");
-            }
+            post_session_event(&client, &url, &record, SESSION_EVENT_RETRY_DELAYS).await;
         }
     });
+}
+
+/// Waits between the attempts to deliver one session event.
+const SESSION_EVENT_RETRY_DELAYS: &[std::time::Duration] = &[
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_secs(1),
+];
+
+/// Deliver one session event, trying again after each of `retry_delays`
+/// when the orchestrator cannot be reached or answers with a server error.
+/// Returns whether it was accepted.
+///
+/// The orchestrator frees a session's admission slot on its end event, so
+/// one dropped request must not be the end of it. A client error is not
+/// retried: the same body would be refused again. Events are sent one at a
+/// time, so a session's start still arrives before its end.
+async fn post_session_event(
+    client: &reqwest::Client,
+    url: &str,
+    record: &crate::api::types::SessionRecord,
+    retry_delays: &[std::time::Duration],
+) -> bool {
+    let mut delays = retry_delays.iter();
+    loop {
+        let failure = match client.post(url).json(record).send().await {
+            Ok(resp) if resp.status().is_success() => return true,
+            Ok(resp) if resp.status().is_client_error() => {
+                tracing::warn!(status = %resp.status(), "orchestrator refused a session event");
+                return false;
+            }
+            Ok(resp) => format!("status {}", resp.status()),
+            Err(e) => e.to_string(),
+        };
+        let Some(delay) = delays.next() else {
+            tracing::warn!(error = %failure, "failed to report session event to orchestrator");
+            return false;
+        };
+        tokio::time::sleep(*delay).await;
+    }
 }
 
 /// Spawn the WebSocket transport server in a background task.  The debug

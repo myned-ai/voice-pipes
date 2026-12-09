@@ -18,6 +18,8 @@ migration note.
 
 - **Path traversal in the file-backed session store:** record ids were used as file names without validation.
 - **Task leak after a session ended:** with a session duration limit set, the duration watchdog and the pacer of a finished session ran on until the limit.
+- **Admission slots of a dead worker:** sessions of a worker that died or deregistered no longer count against the fleet limit and tenant caps until restart; workers retry a session event that failed to reach the orchestrator.
+- **Oversized `Configure` name fields:** `voice`, `language` and `turn_detection_mode` over 128 bytes are refused at the handshake, before anything is logged.
 - **Session cap under a burst:** `max_sessions` is now reserved atomically when the upgrade is accepted.
 - **`voice_pipes_stt_whisper` logs in the images:** added to `RUST_LOG` in both Dockerfiles.
 

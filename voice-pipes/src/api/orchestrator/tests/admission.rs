@@ -12,7 +12,7 @@ use crate::api::types::{
 
 use super::{
     acquire_dispatch, build_capacity_snapshot, cancel_ticket, get_ticket_status, on_session_end,
-    on_session_start, prometheus_metrics,
+    on_session_start, prometheus_metrics, release_sessions_of_gone_workers,
 };
 
 fn make_worker(id: &str, max_concurrent: u32) -> WorkerRecord {
@@ -557,4 +557,57 @@ async fn heartbeat_before_session_end_does_not_double_decrement() {
         1,
         "on_session_end must not decrement below the remaining active session count when heartbeat arrived first"
     );
+}
+
+/// A worker that dies never reports its sessions' ends. Their admission
+/// slots are released when the worker is found dead, so its tenants are not
+/// held at their cap until the orchestrator restarts.
+#[tokio::test]
+async fn sessions_of_a_dead_worker_stop_counting_against_the_tenant() {
+    let state = state_with_admission(
+        vec![make_worker("w1", 2), make_worker("w2", 2)],
+        AdmissionConfig {
+            enabled: true,
+            max_active_sessions: 4,
+            max_per_tenant: 1,
+            max_queue_size: 0,
+            ..Default::default()
+        },
+    );
+    let acquire = || async {
+        resp_json(
+            acquire_dispatch(
+                State(Arc::clone(&state)),
+                HeaderMap::new(),
+                Json(AcquireDispatchRequest {
+                    tenant_id: Some("alice".into()),
+                    ..Default::default()
+                }),
+            )
+            .await,
+        )
+        .await
+        .0
+    };
+
+    assert_eq!(acquire().await, StatusCode::OK);
+    on_session_start(&state, "s1", "w1", Some("alice"));
+    on_session_start(&state, "s-other", "w2", Some("bob"));
+    assert_ne!(acquire().await, StatusCode::OK, "alice is at her cap");
+
+    // A live worker's sessions are left alone.
+    assert_eq!(release_sessions_of_gone_workers(&state), 0);
+
+    // w1 dies without a session-end event.
+    state.workers.get_mut("w1").unwrap().status = WorkerStatus::Dead;
+    assert_eq!(release_sessions_of_gone_workers(&state), 1);
+    assert_eq!(
+        acquire().await,
+        StatusCode::OK,
+        "the dead worker's slot is free"
+    );
+
+    // A worker evicted from the registry releases its sessions too.
+    state.workers.remove("w2");
+    assert_eq!(release_sessions_of_gone_workers(&state), 1);
 }

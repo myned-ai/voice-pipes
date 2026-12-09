@@ -149,6 +149,7 @@ where
                 chrono::Duration::seconds(heartbeat_timeout as i64),
                 chrono::Duration::seconds(dead_grace as i64),
             );
+            api::orchestrator::admission::release_sessions_of_gone_workers(&reaper_state);
             api::orchestrator::admission::promote_queued_tickets(&reaper_state);
         }
     });

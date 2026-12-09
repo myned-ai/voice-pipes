@@ -28,8 +28,8 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 | 1.5 ✅ | Duration watchdog (and the pacer it keeps alive) outlives every normally-ended session (`serve/runner/mod.rs`, `realtime_runner/mod.rs`) | Cancel `pump_cancel` on every exit path (drop guard) | Paused-clock test: after a normal end the watchdog task has finished |
 | 1.6 ✅ | Session cap is check-then-act (`serve/router.rs`) | Reserve the slot atomically in the upgrade handler (`fetch_update`/semaphore permit moved into the session) | Concurrent upgrades never exceed the cap |
 | 1.7 (part) | `reap_interval_s = 0` / `heartbeat_interval_s = 0` panic `tokio::time::interval` in a spawned task; orchestrator and worker configs are never validated | `OrchestratorConfig::validate()` / `WorkerConfig::validate()` called at load; `deny_unknown_fields` on the nested tables | Table-driven validation tests |
-| 1.8 | Admission "ghost sessions": entries are removed only by one un-retried session-end POST (`admission.rs`, `commands/serve.rs`) | Reaper purges sessions of dead/evicted workers; worker retries the end event with backoff | Kill a worker in a test fleet; capacity recovers |
-| 1.9 | `Configure` strings (`voice`, `language`, `turn_detection_mode`) are logged and stored before any size check (`serve/setup.rs`) | Cap them (128 bytes) and count them in `handshake_extra_bytes`; log after validation | Oversized `voice` is rejected |
+| 1.8 ✅ | Admission "ghost sessions": entries are removed only by one un-retried session-end POST (`admission.rs`, `commands/serve.rs`) | Reaper purges sessions of dead/evicted workers; worker retries the end event with backoff | Kill a worker in a test fleet; capacity recovers |
+| 1.9 ✅ | `Configure` strings (`voice`, `language`, `turn_detection_mode`) are logged and stored before any size check (`serve/setup.rs`) | Cap them (128 bytes) and count them in `handshake_extra_bytes`; log after validation | Oversized `voice` is rejected |
 | 1.10 | `TtsOnlySynthesize` is unbounded and does blocking file I/O (`serve/runner/utils.rs`) | Per-session semaphore, text cap, `spawn_blocking`, tasks joined at session end | Flood test |
 | 1.11 | Lost updates on session records: read-modify-write across awaits (`api/internal.rs`) | Atomic `increment_turn_count` / `finish_session` on `SessionStore` | Concurrent turn events keep the count |
 | 1.12 | Internal bearer forwarded to worker-chosen addresses when `allowed_hosts` is empty; `name` interpolated unencoded in the probe proxy | Require `allowed_hosts` when auth is required; block link-local; percent-encode | Handler tests |
@@ -93,7 +93,7 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 
 ## 7. Progress
 
-- [ ] Phase 1 — done: 1.1–1.6, and the zero-interval validation of 1.7 (`deny_unknown_fields` on the nested tables still open). Open: 1.8–1.15.
+- [ ] Phase 1 — done: 1.1–1.6, and the zero-interval validation of 1.7 (`deny_unknown_fields` on the nested tables still open). Also done: 1.8, 1.9. Open: 1.10–1.15.
 - [ ] Phase 2
 - [ ] Phase 3
 - [ ] Phase 4

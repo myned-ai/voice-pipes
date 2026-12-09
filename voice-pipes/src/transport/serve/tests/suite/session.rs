@@ -1846,3 +1846,58 @@ async fn racing_upgrades_never_exceed_the_session_cap() {
     drop(slots);
     assert_eq!(state.active_sessions.load(Ordering::Acquire), 0);
 }
+
+/// `voice`, `language` and `turn_detection_mode` name a thing. A `Configure`
+/// that carries more than a name in one is refused, and the refusal says how
+/// large it was without repeating it.
+#[tokio::test]
+async fn a_configure_with_an_oversized_name_field_is_refused() {
+    use crate::transport::serve::setup::{MAX_HANDSHAKE_NAME_BYTES, handshake_size_problem};
+
+    let at_cap = "v".repeat(MAX_HANDSHAKE_NAME_BYTES);
+    let ok = SessionConfig {
+        voice: Some(at_cap.clone()),
+        language: Some("en-US".into()),
+        ..SessionConfig::default()
+    };
+    assert_eq!(handshake_size_problem(&ok), None);
+
+    let over = format!("{at_cap}x");
+    for field in ["voice", "language", "turn_detection_mode"] {
+        let mut cfg = SessionConfig::default();
+        let slot = match field {
+            "voice" => &mut cfg.voice,
+            "language" => &mut cfg.language,
+            _ => &mut cfg.turn_detection_mode,
+        };
+        *slot = Some(over.clone());
+        let problem = handshake_size_problem(&cfg).unwrap_or_else(|| panic!("{field} accepted"));
+        assert!(problem.contains(field), "{problem}");
+        assert!(!problem.contains(&over), "the message repeats the value");
+    }
+
+    // End to end: the session ends with a fatal InvalidHandshake.
+    let state = test_state();
+    let (client, server) = channel_pair();
+    let state2 = Arc::clone(&state);
+    let handle = tokio::spawn(async move {
+        run_session(Box::new(server), state2).await;
+    });
+    let cfg = SessionConfig {
+        voice: Some("v".repeat(64 * 1024)),
+        ..SessionConfig::default()
+    };
+    client
+        .send_client(ClientMessage::Control(ClientControl::Configure(cfg)))
+        .await
+        .unwrap();
+    match client.recv_server().await.unwrap().expect("expected error") {
+        ServerMessage::Control(ServerControl::Error { code, severity, .. }) => {
+            assert_eq!(code, ErrorCode::InvalidHandshake);
+            assert_eq!(severity, crate::transport::ErrorSeverity::Fatal);
+        }
+        other => panic!("expected Error(InvalidHandshake), got {other:?}"),
+    }
+    drop(client);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+}

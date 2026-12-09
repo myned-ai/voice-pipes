@@ -266,12 +266,17 @@ async fn deregister_worker(
     State(state): State<Arc<OrchestratorState>>,
     Json(req): Json<WorkerDeregistration>,
 ) -> Response {
-    match state.workers.get_mut(&req.worker_id) {
-        Some(mut entry) => {
-            let w = entry.value_mut();
-            w.status = WorkerStatus::Dead;
-            w.capacity.active_sessions = 0;
-            tracing::info!(worker_id = %w.id, "worker deregistered (shutting down)");
+    let known = state.workers.get_mut(&req.worker_id).map(|mut entry| {
+        let w = entry.value_mut();
+        w.status = WorkerStatus::Dead;
+        w.capacity.active_sessions = 0;
+        tracing::info!(worker_id = %w.id, "worker deregistered (shutting down)");
+    });
+    match known {
+        Some(()) => {
+            // After the registry entry is released: this takes the
+            // admission lock and reads the registry under it.
+            super::orchestrator::admission::release_sessions_of_gone_workers(&state);
             Json(ApiResponse::ok(serde_json::json!({
                 "worker_id": req.worker_id,
                 "status": WorkerStatus::Dead,

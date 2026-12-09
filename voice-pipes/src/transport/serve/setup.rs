@@ -287,6 +287,21 @@ pub(super) async fn perform_handshake(
             match msg {
                 Some(ClientMessage::Control(ClientControl::Configure(mut cfg))) => {
                     cap_tags(&mut cfg.tags, session_id);
+                    // The whole Configure is retained per session
+                    // slot for the reconnect grace period, so its
+                    // free-form parts are capped well below the 1 MiB
+                    // frame limit, before anything of it is logged.
+                    if let Some(problem) = handshake_size_problem(&cfg) {
+                        warn!(session_id = %session_id, %problem, "rejecting handshake");
+                        let _ = out_tx.send(ServerMessage::Control(ServerControl::Error {
+                            code: ErrorCode::InvalidHandshake,
+                            message: problem,
+                            severity: crate::transport::ErrorSeverity::Fatal,
+                            turn_id: None,
+                            component: Some(crate::transport::ErrorComponent::Transport),
+                        })).await;
+                        return None;
+                    }
                     info!(
                         session_id = %session_id,
                         input_rate = cfg.sample_rate,
@@ -296,28 +311,6 @@ pub(super) async fn perform_handshake(
                         has_app_data = cfg.app_data.is_some(),
                         "client Configure received"
                     );
-                    // The whole Configure is retained per session
-                    // slot for the reconnect grace period, so cap the
-                    // free-form parts well below the 1 MiB frame limit.
-                    let extra = handshake_extra_bytes(&cfg);
-                    if extra > MAX_HANDSHAKE_EXTRA_BYTES {
-                        warn!(
-                            session_id = %session_id,
-                            bytes = extra,
-                            limit = MAX_HANDSHAKE_EXTRA_BYTES,
-                            "Configure app_data/options/tags too large; rejecting handshake"
-                        );
-                        let _ = out_tx.send(ServerMessage::Control(ServerControl::Error {
-                            code: ErrorCode::InvalidHandshake,
-                            message: format!(
-                                "Configure app_data + options + tags exceed {MAX_HANDSHAKE_EXTRA_BYTES} bytes ({extra})"
-                            ),
-                            severity: crate::transport::ErrorSeverity::Fatal,
-                            turn_id: None,
-                            component: Some(crate::transport::ErrorComponent::Transport),
-                        })).await;
-                        return None;
-                    }
                     let (session_id, session_token) = match state.session_store.create_session(cfg.clone()) {
                         Ok(result) => result,
                         Err(err) => {
@@ -386,8 +379,8 @@ pub(super) async fn perform_handshake(
 }
 
 /// Upper bound on the serialised size of the free-form parts of a
-/// `Configure` (`app_data`, `options`, `tags`). Everything else in the
-/// struct is fixed-size. 16 KiB is far above any real client (the
+/// `Configure` (`app_data`, `options`, `tags`). The name fields have their
+/// own cap, [`MAX_HANDSHAKE_NAME_BYTES`]; the rest is fixed-size. 16 KiB is far above any real client (the
 /// Playground sends well under 1 KiB) and bounds what a slot retains.
 pub(crate) const MAX_HANDSHAKE_EXTRA_BYTES: usize = 16 * 1024;
 
@@ -422,6 +415,37 @@ pub(crate) fn cap_tags(tags: &mut Vec<String>, session_id: &str) {
             "Configure tags trimmed to the cap"
         );
     }
+}
+
+/// Longest `language`, `voice` or `turn_detection_mode` a `Configure` may
+/// carry, in bytes. They name a thing (a BCP-47 tag, a voice id, a mode);
+/// uncapped, each could hold up to the frame limit, and they are logged and
+/// kept with the session.
+pub(crate) const MAX_HANDSHAKE_NAME_BYTES: usize = 128;
+
+/// Why a `Configure` is too large to accept, if it is: a name field over
+/// [`MAX_HANDSHAKE_NAME_BYTES`], or free-form parts over
+/// [`MAX_HANDSHAKE_EXTRA_BYTES`]. The message names sizes, never contents.
+pub(crate) fn handshake_size_problem(cfg: &crate::transport::SessionConfig) -> Option<String> {
+    let names = [
+        ("language", &cfg.language),
+        ("voice", &cfg.voice),
+        ("turn_detection_mode", &cfg.turn_detection_mode),
+    ];
+    for (field, value) in names {
+        let len = value.as_ref().map_or(0, String::len);
+        if len > MAX_HANDSHAKE_NAME_BYTES {
+            return Some(format!(
+                "Configure {field} exceeds {MAX_HANDSHAKE_NAME_BYTES} bytes ({len})"
+            ));
+        }
+    }
+    let extra = handshake_extra_bytes(cfg);
+    (extra > MAX_HANDSHAKE_EXTRA_BYTES).then(|| {
+        format!(
+            "Configure app_data + options + tags exceed {MAX_HANDSHAKE_EXTRA_BYTES} bytes ({extra})"
+        )
+    })
 }
 
 /// Serialised size of the free-form parts of a `Configure`.

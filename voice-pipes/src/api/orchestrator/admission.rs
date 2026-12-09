@@ -539,6 +539,37 @@ pub(crate) fn on_session_end(state: &OrchestratorState, session_id: &str, worker
     promote_queued_tickets(state);
 }
 
+/// Forget the sessions of workers that are dead or no longer registered,
+/// and return how many were forgotten.
+///
+/// A session leaves the tracker when its worker reports the end. A worker
+/// that crashed never reports it, and its sessions would count against the
+/// fleet limit and their tenants' caps until the orchestrator restarted. The
+/// worker reaper calls this after each pass, and a deregistration calls it at
+/// once. A worker that was only cut off and comes back still reports its
+/// live count with every heartbeat, so the fleet total recovers by itself.
+pub(crate) fn release_sessions_of_gone_workers(state: &OrchestratorState) -> usize {
+    let ctrl = for_state(state);
+    let released = {
+        let Ok(mut inner) = ctrl.inner.lock() else {
+            return 0;
+        };
+        let before = inner.active_sessions.len();
+        inner.active_sessions.retain(|_, (worker_id, _)| {
+            state
+                .workers
+                .get(worker_id.as_str())
+                .is_some_and(|w| w.status != WorkerStatus::Dead)
+        });
+        before - inner.active_sessions.len()
+    };
+    if released > 0 {
+        tracing::info!(released, "released admission slots held by gone workers");
+        promote_queued_tickets(state);
+    }
+    released
+}
+
 fn extract_tenant_from_req(headers: &HeaderMap, body_tenant: Option<&str>) -> Option<String> {
     if let Some(t) = body_tenant.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(t.to_string());
