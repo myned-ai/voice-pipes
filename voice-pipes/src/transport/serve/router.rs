@@ -25,7 +25,7 @@ use crate::transport::health::{ConnectionHealthMonitor, HealthConfig};
 use crate::transport::media_stream::{MediaStreamSession, RawPcmDialect, extract_correlation_id};
 use crate::transport::ws::WsSession;
 
-use super::runner::run_session;
+use super::runner::{SessionSlot, run_session_in};
 use super::state::TransportState;
 
 /// Build the transport router with WebSocket, raw media stream, telephony
@@ -273,10 +273,10 @@ async fn ws_handler(
     verified_jwt: Option<Extension<VerifiedClientJwt>>,
     State(state): State<Arc<TransportState>>,
 ) -> impl IntoResponse {
-    let active = state.active_sessions.load(Ordering::Relaxed);
-    if active >= state.max_sessions {
+    // Reserved here and carried into the session: a refused or abandoned
+    // upgrade drops it, which gives the slot back.
+    let Some(slot) = SessionSlot::try_reserve(&state) else {
         tracing::warn!(
-            active,
             max = state.max_sessions,
             "rejecting WS connection: max sessions reached"
         );
@@ -285,7 +285,7 @@ async fn ws_handler(
             "max sessions reached",
         )
             .into_response();
-    }
+    };
 
     let untrusted_tenant = extract_tenant_id(&headers, uri.query());
     let resolved = if let Some(Extension(VerifiedClientJwt(claims))) = verified_jwt {
@@ -341,6 +341,7 @@ async fn ws_handler(
                 auth_identity,
                 max_session_duration_s,
                 state,
+                slot,
             )
         })
         .into_response()
@@ -354,6 +355,7 @@ async fn handle_ws_connection(
     auth_identity: Option<String>,
     max_session_duration_s: Option<u64>,
     state: Arc<TransportState>,
+    slot: SessionSlot,
 ) {
     let session_id = uuid::Uuid::new_v4().to_string();
     info!(
@@ -379,7 +381,7 @@ async fn handle_ws_connection(
         .with_auth_identity(auth_identity)
         .with_max_session_duration_s(max_session_duration_s);
 
-    run_session(Box::new(session), state).await;
+    run_session_in(Box::new(session), state, slot).await;
 }
 
 // ── Generic Raw PCM WebSocket (/ws/raw) ─────────────────────
@@ -445,10 +447,9 @@ async fn raw_ws_handler(
         }
     }
 
-    let active = state.active_sessions.load(Ordering::Relaxed);
-    if active >= state.max_sessions {
+    let Some(slot) = SessionSlot::try_reserve(&state) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "max sessions reached").into_response();
-    }
+    };
 
     let sample_rate = parse_query_param(uri.query(), "sample_rate")
         .and_then(|s| s.parse::<u32>().ok())
@@ -504,7 +505,7 @@ async fn raw_ws_handler(
             .with_tenant(tenant_id)
             .with_external_id(external_id)
             .with_auth_identity(Some("bearer".to_string()));
-            run_session(Box::new(session), state).await;
+            run_session_in(Box::new(session), state, slot).await;
         })
         .into_response()
 }
@@ -606,10 +607,9 @@ async fn telephony_ws_handler(
             .into_response();
     };
 
-    let active = state.active_sessions.load(Ordering::Relaxed);
-    if active >= state.max_sessions {
+    let Some(slot) = SessionSlot::try_reserve(&state) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "max sessions reached").into_response();
-    }
+    };
 
     let raw_cfg = state
         .config
@@ -666,7 +666,7 @@ async fn telephony_ws_handler(
             )
             .with_tenant(tenant_id)
             .with_external_id(external_id);
-            run_session(Box::new(session), state).await;
+            run_session_in(Box::new(session), state, slot).await;
         })
         .into_response()
 }

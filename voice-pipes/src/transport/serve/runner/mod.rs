@@ -30,15 +30,54 @@ use super::turn::{self, TurnTracker};
 use context::ClassicSessionContext;
 use utils::effective_output_chunking;
 
-/// RAII guard that decrements `TransportState::active_sessions` on drop, so the
-/// live-session count is corrected even if the runner panics.
-struct ActiveSessionGuard {
+/// One counted place among the worker's live sessions.
+///
+/// Taking it increments `TransportState::active_sessions`; dropping it
+/// decrements, so the count is corrected even if the runner panics (a manual
+/// decrement after the await was skipped on any panic and burned the slot
+/// until `/readyz` rejected everything).
+#[derive(Debug)]
+pub struct SessionSlot {
     state: Arc<TransportState>,
 }
 
-impl Drop for ActiveSessionGuard {
+impl SessionSlot {
+    /// Reserve a slot only while the worker is under `max_sessions`.
+    ///
+    /// The check and the increment are one atomic step. A handler that read
+    /// the count and left the increment to the session let a burst of
+    /// upgrades all pass the check and run past the cap.
+    pub fn try_reserve(state: &Arc<TransportState>) -> Option<Self> {
+        let max = state.max_sessions;
+        state
+            .active_sessions
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Self::counted(state))
+    }
+
+    /// Take a slot whatever the count: for callers that admit sessions by
+    /// their own rule (an in-process transport, a test).
+    pub fn take(state: &Arc<TransportState>) -> Self {
+        state.active_sessions.fetch_add(1, Ordering::AcqRel);
+        Self::counted(state)
+    }
+
+    fn counted(state: &Arc<TransportState>) -> Self {
+        if let Some(notify) = &state.active_sessions_notify {
+            notify.notify_one();
+        }
+        Self {
+            state: Arc::clone(state),
+        }
+    }
+}
+
+impl Drop for SessionSlot {
     fn drop(&mut self) {
-        self.state.active_sessions.fetch_sub(1, Ordering::Relaxed);
+        self.state.active_sessions.fetch_sub(1, Ordering::AcqRel);
         if let Some(notify) = &self.state.active_sessions_notify {
             notify.notify_one();
         }
@@ -52,6 +91,20 @@ impl Drop for ActiveSessionGuard {
 /// Exits when the transport connection closes or an unrecoverable
 /// error occurs.
 pub async fn run_session(session: Box<dyn TransportSession + Send>, state: Arc<TransportState>) {
+    let slot = SessionSlot::take(&state);
+    run_session_in(session, state, slot).await;
+}
+
+/// [`run_session`] in a slot the caller already holds: a network handler
+/// reserves it with [`SessionSlot::try_reserve`] before it accepts the
+/// upgrade, so the session cap holds under a burst.
+pub async fn run_session_in(
+    session: Box<dyn TransportSession + Send>,
+    state: Arc<TransportState>,
+    slot: SessionSlot,
+) {
+    // Held to the end of the session, panic unwind included.
+    let _slot = slot;
     // Pre-handshake transport-layer id, used only for early diagnostics
     // before we've negotiated the canonical session_id from the session
     // store.  The orchestrator and capture artefacts both key off the
@@ -61,17 +114,6 @@ pub async fn run_session(session: Box<dyn TransportSession + Send>, state: Arc<T
     // captures dir on disk.
     let transport_id = session.metadata().session_id.clone();
     let tenant_id = session.metadata().tenant_id.clone();
-    // RAII guard: increment now, decrement on drop -- including a panic unwind
-    // inside the runner. Previously a manual `fetch_sub` after the await was
-    // skipped on any panic (an `.expect()` or a poisoned ledger lock), which
-    // permanently burned a capacity slot until `/readyz` rejected everything.
-    state.active_sessions.fetch_add(1, Ordering::Relaxed);
-    if let Some(notify) = &state.active_sessions_notify {
-        notify.notify_one();
-    }
-    let _active_guard = ActiveSessionGuard {
-        state: Arc::clone(&state),
-    };
 
     // ── Dispatch: classic STT/LLM/TTS vs. realtime S2S ──────
     //

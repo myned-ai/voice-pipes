@@ -55,6 +55,18 @@ fn build_session_store(
     Ok(store)
 }
 
+/// Read the orchestrator file (or the defaults), apply the environment
+/// overrides and refuse a config the orchestrator cannot run with.
+fn load_config(path: Option<&std::path::Path>) -> Result<OrchestratorConfig, anyhow::Error> {
+    let mut config = match path {
+        Some(path) => toml::from_str(&std::fs::read_to_string(path)?)?,
+        None => OrchestratorConfig::default(),
+    };
+    config.dispatch.admission.apply_env_overrides();
+    config.validate()?;
+    Ok(config)
+}
+
 /// Run the orchestrator node.
 ///
 /// `extension_routers` is called with the fully-resolved [`OrchestratorConfig`]
@@ -69,15 +81,7 @@ pub async fn run_orchestrate<F>(
 where
     F: FnOnce(&OrchestratorConfig) -> Vec<Router<Arc<OrchestratorState>>>,
 {
-    let mut config: OrchestratorConfig = if let Some(path) = config_path {
-        let text = std::fs::read_to_string(&path)?;
-        let cfg: OrchestratorConfig = toml::from_str(&text)?;
-        cfg
-    } else {
-        OrchestratorConfig::default()
-    };
-    config.dispatch.admission.apply_env_overrides();
-    config.validate()?;
+    let mut config = load_config(config_path.as_deref())?;
 
     if let Ok(cwd) = std::env::current_dir() {
         if config.captures_dir.is_relative() {

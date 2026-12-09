@@ -8,6 +8,19 @@ migration note.
 
 ## [Unreleased]
 
+### Changed
+
+- **Orchestrator CORS fails closed:** an empty `cors_origins` now allows no cross-origin caller (it used to allow every origin), and an entry that is not an origin stops the orchestrator at startup. Migration: list the admin UI's origin, or set `cors_origins = ["*"]` to keep the old behaviour.
+- **Orchestrator and worker configs are validated at load:** a zero `reap_interval_s`, `heartbeat_timeout_s`, `proxy_timeout_s`, `heartbeat_interval_s` or `register_timeout_s` is refused at startup.
+- **Session and turn events with an id that is not a plain file name are refused** (`400`) on `/internal/events/*`; ids are ASCII letters, digits, `-`, `_`, `.`, at most 128 bytes.
+
+### Fixed
+
+- **Path traversal in the file-backed session store:** record ids were used as file names without validation.
+- **Task leak after a session ended:** with a session duration limit set, the duration watchdog and the pacer of a finished session ran on until the limit.
+- **Session cap under a burst:** `max_sessions` is now reserved atomically when the upgrade is accepted.
+- **`voice_pipes_stt_whisper` logs in the images:** added to `RUST_LOG` in both Dockerfiles.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

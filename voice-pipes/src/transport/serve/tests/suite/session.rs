@@ -10,7 +10,7 @@ use crate::transport::{
     SessionConfig,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 /// A client that opts in gets the STT's native rate instead of its own
@@ -1808,4 +1808,41 @@ async fn an_ended_session_leaves_no_task_behind_under_a_duration_limit() {
         "{} task(s) outlived the session",
         alive() - before
     );
+}
+
+/// The session cap holds under a burst: the check and the increment are one
+/// step, so racing upgrades cannot all read "one slot left" and take it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_upgrades_never_exceed_the_session_cap() {
+    use crate::transport::serve::SessionSlot;
+
+    let state = test_state();
+    let max = state.max_sessions;
+    let start = Arc::new(tokio::sync::Barrier::new(max * 4));
+    let racers: Vec<_> = (0..max * 4)
+        .map(|_| {
+            let (state, start) = (Arc::clone(&state), Arc::clone(&start));
+            tokio::spawn(async move {
+                start.wait().await;
+                SessionSlot::try_reserve(&state)
+            })
+        })
+        .collect();
+    let mut slots = Vec::new();
+    for racer in racers {
+        slots.extend(racer.await.unwrap());
+    }
+
+    assert_eq!(slots.len(), max, "exactly the cap was admitted");
+    assert_eq!(state.active_sessions.load(Ordering::Acquire), max);
+
+    // A slot given back can be taken again, and no more than that.
+    slots.pop();
+    assert!(SessionSlot::try_reserve(&state).is_some_and(|slot| {
+        let full = SessionSlot::try_reserve(&state).is_none();
+        drop(slot);
+        full
+    }));
+    drop(slots);
+    assert_eq!(state.active_sessions.load(Ordering::Acquire), 0);
 }

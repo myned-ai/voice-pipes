@@ -13,7 +13,7 @@
 - A behaviour change visible to operators (config, CORS, auth) is noted in `CHANGELOG.md` and the reference docs in the same change.
 - Performance work (phase 5) lands only after the benchmarks of phase 5.1 exist, so each change is measured.
 
-Each item names the place, the fix and the test. `[x]` means done on this branch.
+Each item names the place, the fix and the test. ✅ marks an item done on this branch.
 
 ---
 
@@ -21,13 +21,13 @@ Each item names the place, the fix and the test. `[x]` means done on this branch
 
 | # | Item | Fix | Test |
 |---|---|---|---|
-| 1.1 | `every_logging_workspace_crate_is_named_in_the_images_rust_log` fails: `voice_pipes_stt_whisper` missing from `RUST_LOG` in both Dockerfiles | Add the target | The existing test |
-| 1.2 | Path traversal: `FsSessionStore` builds file names from unvalidated record ids (`audit/store.rs`) | Validate ids at the store (`valid_record_id`: no separators, no `..`, bounded length) and reject them with 400 at `/internal/events/{session,turn}` | Store ignores a hostile id; handler returns 400 |
-| 1.3 | CORS fails open: empty `cors_origins` allows any origin; unparseable origins are dropped silently (`api/orchestrator/router.rs`) | Empty list = no cross-origin access; `"*"` must be explicit; a bad origin is a startup error | Unit tests on `build_cors` |
-| 1.4 | No `#![forbid(unsafe_code)]` on the engine, SDK, onnx, CLI and the component-server binary | Add it; remove the `unsafe { set_var }` in `api/tests/auth.rs` by injecting the env lookup; extend the workspace rule to every crate root | Workspace rule |
-| 1.5 | Duration watchdog (and the pacer it keeps alive) outlives every normally-ended session (`serve/runner/mod.rs`, `realtime_runner/mod.rs`) | Cancel `pump_cancel` on every exit path (drop guard) | Paused-clock test: after a normal end the watchdog task has finished |
-| 1.6 | Session cap is check-then-act (`serve/router.rs`) | Reserve the slot atomically in the upgrade handler (`fetch_update`/semaphore permit moved into the session) | Concurrent upgrades never exceed the cap |
-| 1.7 | `reap_interval_s = 0` / `heartbeat_interval_s = 0` panic `tokio::time::interval` in a spawned task; orchestrator and worker configs are never validated | `OrchestratorConfig::validate()` / `WorkerConfig::validate()` called at load; `deny_unknown_fields` on the nested tables | Table-driven validation tests |
+| 1.1 ✅ | `every_logging_workspace_crate_is_named_in_the_images_rust_log` fails: `voice_pipes_stt_whisper` missing from `RUST_LOG` in both Dockerfiles | Add the target | The existing test |
+| 1.2 ✅ | Path traversal: `FsSessionStore` builds file names from unvalidated record ids (`audit/store.rs`) | Validate ids at the store (`valid_record_id`: no separators, no `..`, bounded length) and reject them with 400 at `/internal/events/{session,turn}` | Store ignores a hostile id; handler returns 400 |
+| 1.3 ✅ | CORS fails open: empty `cors_origins` allows any origin; unparseable origins are dropped silently (`api/orchestrator/router.rs`) | Empty list = no cross-origin access; `"*"` must be explicit; a bad origin is a startup error | Unit tests on `build_cors` |
+| 1.4 ✅ | No `#![forbid(unsafe_code)]` on the engine, SDK, onnx, CLI and the component-server binary | Add it; remove the `unsafe { set_var }` in `api/tests/auth.rs` by injecting the env lookup; extend the workspace rule to every crate root | Workspace rule |
+| 1.5 ✅ | Duration watchdog (and the pacer it keeps alive) outlives every normally-ended session (`serve/runner/mod.rs`, `realtime_runner/mod.rs`) | Cancel `pump_cancel` on every exit path (drop guard) | Paused-clock test: after a normal end the watchdog task has finished |
+| 1.6 ✅ | Session cap is check-then-act (`serve/router.rs`) | Reserve the slot atomically in the upgrade handler (`fetch_update`/semaphore permit moved into the session) | Concurrent upgrades never exceed the cap |
+| 1.7 (part) | `reap_interval_s = 0` / `heartbeat_interval_s = 0` panic `tokio::time::interval` in a spawned task; orchestrator and worker configs are never validated | `OrchestratorConfig::validate()` / `WorkerConfig::validate()` called at load; `deny_unknown_fields` on the nested tables | Table-driven validation tests |
 | 1.8 | Admission "ghost sessions": entries are removed only by one un-retried session-end POST (`admission.rs`, `commands/serve.rs`) | Reaper purges sessions of dead/evicted workers; worker retries the end event with backoff | Kill a worker in a test fleet; capacity recovers |
 | 1.9 | `Configure` strings (`voice`, `language`, `turn_detection_mode`) are logged and stored before any size check (`serve/setup.rs`) | Cap them (128 bytes) and count them in `handshake_extra_bytes`; log after validation | Oversized `voice` is rejected |
 | 1.10 | `TtsOnlySynthesize` is unbounded and does blocking file I/O (`serve/runner/utils.rs`) | Per-session semaphore, text cap, `spawn_blocking`, tasks joined at session end | Flood test |
@@ -93,7 +93,7 @@ Each item names the place, the fix and the test. `[x]` means done on this branch
 
 ## 7. Progress
 
-- [ ] Phase 1
+- [ ] Phase 1 — done: 1.1–1.6, and the zero-interval validation of 1.7 (`deny_unknown_fields` on the nested tables still open). Open: 1.8–1.15.
 - [ ] Phase 2
 - [ ] Phase 3
 - [ ] Phase 4
