@@ -209,10 +209,10 @@ Usage: voice-pipes bench-ab [OPTIONS] --a <A>
 
 Options:
       --a <A>
-          Variant A spec: piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
+          Variant A spec: piper:<onnx>, kokoro:<dir>, pocket-candle:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
 
       --b <B>
-          Optional Variant B spec (omit to benchmark a single model): piper:<onnx>, kokoro:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
+          Optional Variant B spec (omit to benchmark a single model): piper:<onnx>, kokoro:<dir>, pocket-candle:<dir>, openai:<url>, pocket-http:<url>, elevenlabs:<voice>, gemini:<voice>, or <path.toml>
 
       --name-a <NAME_A>
           Display name for Variant A
@@ -230,6 +230,12 @@ Options:
       --voice-b <VOICE_B>
           Optional voice override for Variant B (provider-specific default when omitted)
 
+      --normalize-a
+          Enable `[pipeline.tts_normalize]` text normalization for Variant A
+
+      --normalize-b
+          Enable `[pipeline.tts_normalize]` text normalization for Variant B
+
       --preset <PRESET>
           Built-in corpus preset (used when --corpus is not specified)
 
@@ -244,7 +250,7 @@ Options:
           Path to a custom corpus TOML file (overrides --preset)
 
       --judges <JUDGES>
-          Comma-separated ASR judges (whisper, parakeet, moonshine, or none)
+          Comma-separated ASR judges (whisper, parakeet, moonshine, assemblyai, or none)
           
           [default: whisper,parakeet]
 

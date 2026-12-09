@@ -15,6 +15,8 @@
 //! ```
 
 pub mod espeak;
+pub mod normalize;
+pub mod normalize_lexicon;
 
 #[cfg(feature = "tts-grpc")]
 pub mod grpc;

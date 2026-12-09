@@ -160,13 +160,28 @@ pub fn build_tts_provider(
         &super::credentials::process_env,
     );
 
-    Ok(factory.build(
+    let provider = factory.build(
         &effective,
         &voice_pipes_sdk::BuildContext::new()
             .with_audit(audit_tx)
             .with_params(param_store)
             .with_text_chunking(cfg.pipeline.text_chunking.clone()),
-    )?)
+    )?;
+    if cfg.pipeline.tts_normalize.enabled {
+        info!(
+            provider = provider.name(),
+            overrides = cfg.pipeline.tts_normalize.overrides.len(),
+            "wrapping TTS provider with pipeline.tts_normalize"
+        );
+        Ok(Box::new(
+            crate::tts::normalize::NormalizingTtsProvider::new(
+                provider,
+                &cfg.pipeline.tts_normalize,
+            ),
+        ))
+    } else {
+        Ok(provider)
+    }
 }
 
 /// Build the canonical [`AtomicParamStore`] for the TTS component, populated

@@ -2,30 +2,24 @@
 
 from __future__ import annotations
 
-import os
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
 
+from app.test_auth import _fresh_app
+
 
 class BenchmarkScorersProxyTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._env_patch = patch.dict(
-            os.environ,
+        main = _fresh_app(
             {
                 "ADMIN_UI_AUTH_REQUIRED": "false",
                 "FEATURE_BENCHMARKS": "true",
-            },
+            }
         )
-        self._env_patch.start()
-        from app.main import app
-
-        self.client = TestClient(app)
-
-    def tearDown(self) -> None:
-        self._env_patch.stop()
+        self.client = TestClient(main.app)
 
     def test_list_scorers_proxies_orchestrator(self) -> None:
         fake_resp = MagicMock()

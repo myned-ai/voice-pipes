@@ -55,6 +55,14 @@ pub(crate) struct BenchAbArgs {
     #[arg(long)]
     pub(crate) voice_b: Option<String>,
 
+    /// Enable `[pipeline.tts_normalize]` text normalization for Variant A
+    #[arg(long)]
+    pub(crate) normalize_a: bool,
+
+    /// Enable `[pipeline.tts_normalize]` text normalization for Variant B
+    #[arg(long)]
+    pub(crate) normalize_b: bool,
+
     /// Built-in corpus preset (used when --corpus is not specified)
     #[arg(long, value_enum, default_value_t = CorpusPreset::HardNumerics)]
     pub(crate) preset: CorpusPreset,
@@ -474,11 +482,16 @@ fn build_remote_tts_variant(
     ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "variant preparation wires independent CLI overrides without an extra builder struct"
+)]
 fn prepare_variant(
     spec: &str,
     label: &str,
     custom_name: &str,
     voice: Option<&str>,
+    normalize: bool,
     tmp_dir: &Path,
     orch_url: &str,
     advertise_host: Option<&str>,
@@ -498,12 +511,15 @@ fn prepare_variant(
         ("toml".to_string(), spec)
     };
 
-    let (display_name, pipeline_body) = match kind.as_str() {
+    let (display_name, mut pipeline_body) = match kind.as_str() {
         "toml" | "piper" | "kokoro" => {
             build_local_tts_variant(&kind, value, label, custom_name, voice, ws_port)?
         }
         _ => build_remote_tts_variant(&kind, value, spec, label, custom_name, voice, ws_port)?,
     };
+    if normalize && !pipeline_body.contains("[pipeline.tts_normalize]") {
+        pipeline_body.push_str("\n[pipeline.tts_normalize]\nenabled = true\n");
+    }
 
     std::fs::write(&pipeline_toml, pipeline_body)?;
     let (debug_bind, adv_lines) = match advertise_host {
@@ -973,6 +989,7 @@ async fn start_bench_workers(
         "A",
         &args.name_a,
         args.voice_a.as_deref(),
+        args.normalize_a,
         tmp_dir,
         orch_url,
         effective_advertise,
@@ -986,6 +1003,7 @@ async fn start_bench_workers(
                 "B",
                 &args.name_b,
                 args.voice_b.as_deref(),
+                args.normalize_b,
                 tmp_dir,
                 orch_url,
                 effective_advertise,
@@ -1133,76 +1151,5 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::Parser;
-
-    #[derive(Parser)]
-    struct TestCli {
-        #[command(flatten)]
-        bench: BenchAbArgs,
-    }
-
-    #[test]
-    fn bench_ab_args_allows_single_model_without_b() {
-        let parsed = TestCli::try_parse_from([
-            "bench-ab",
-            "--a",
-            "piper:models/en_US-lessac-medium.onnx",
-            "--preset",
-            "plain",
-        ])
-        .expect("single-model args should parse");
-        assert_eq!(parsed.bench.a, "piper:models/en_US-lessac-medium.onnx");
-        assert!(parsed.bench.b.is_none());
-    }
-
-    #[test]
-    fn bench_ab_args_parses_two_models() {
-        let parsed = TestCli::try_parse_from([
-            "bench-ab",
-            "--a",
-            "piper:models/a.onnx",
-            "--b",
-            "kokoro:models/kokoro",
-        ])
-        .expect("two-model args should parse");
-        assert_eq!(parsed.bench.a, "piper:models/a.onnx");
-        assert_eq!(parsed.bench.b.as_deref(), Some("kokoro:models/kokoro"));
-    }
-
-    #[test]
-    fn compute_winner_line_single_model_summary() {
-        let results = json!({
-            "variant_results": [{
-                "variant_name": "Piper (lessac)",
-                "summary": {
-                    "scenarios_failed": 0,
-                    "avg_wer": 0.025,
-                    "p50_tts_audible_ttfb_ms": 142.4,
-                    "avg_tts_rtf": 0.185
-                }
-            }]
-        });
-        assert_eq!(
-            compute_winner_line(&results),
-            "Piper (lessac): Avg WER 2.5%, P50 TTFB 142 ms, Avg RTF 0.185"
-        );
-    }
-
-    #[test]
-    fn compute_winner_line_single_model_failure() {
-        let results = json!({
-            "variant_results": [{
-                "variant_name": "Piper (lessac)",
-                "summary": {
-                    "scenarios_failed": 1
-                }
-            }]
-        });
-        assert_eq!(
-            compute_winner_line(&results),
-            "Benchmark failed — see error details above"
-        );
-    }
-}
+#[path = "tests/bench_ab.rs"]
+mod tests;
