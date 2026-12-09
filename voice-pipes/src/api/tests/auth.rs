@@ -95,7 +95,7 @@ fn query_token_is_found_after_a_pair_without_a_value() {
 /// admin API takes.
 #[tokio::test]
 async fn cors_preflight_is_answered_on_an_enforced_surface() {
-    let cors = crate::api::orchestrator::build_cors(&["http://ui.example".to_string()]);
+    let cors = crate::api::orchestrator::build_cors(&["http://ui.example".to_string()]).unwrap();
     let router = app(&authed(Some("s3cret"))).layer(cors);
     let base = serve(router).await;
     let client = reqwest::Client::new();
@@ -223,10 +223,12 @@ fn required_without_token_aborts_startup() {
 
 #[test]
 fn resolve_treats_empty_env_as_unset() {
-    // SAFETY: test-local env var name; tests touching distinct vars.
-    unsafe { std::env::set_var("VP_TEST_EMPTY_TOKEN", "   ") };
-    let auth = SurfaceAuth::resolve("VP_TEST_EMPTY_TOKEN", "test");
+    let auth = SurfaceAuth::from_value("VP_TEST_EMPTY_TOKEN", "test", Some("   ".into()));
     assert!(!auth.enabled());
+    let auth = SurfaceAuth::from_value("VP_TEST_EMPTY_TOKEN", "test", None);
+    assert!(!auth.enabled());
+    let auth = SurfaceAuth::from_value("VP_TEST_EMPTY_TOKEN", "test", Some(" t ".into()));
+    assert!(auth.enabled());
 }
 
 #[test]
@@ -397,4 +399,56 @@ async fn dual_mode_surface_accepts_both_static_token_and_jwt() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
+}
+
+/// What a preflight from `origin` is told about its origin by a CORS layer
+/// built from `origins`.
+async fn preflight_allow_origin(origins: &[&str], origin: &str) -> Option<String> {
+    let origins: Vec<String> = origins.iter().map(ToString::to_string).collect();
+    let cors = crate::api::orchestrator::build_cors(&origins).unwrap();
+    let base = serve(app(&authed(None)).layer(cors)).await;
+    let resp = reqwest::Client::new()
+        .request(reqwest::Method::OPTIONS, format!("{base}/secret"))
+        .header("Origin", origin)
+        .header("Access-Control-Request-Method", "GET")
+        .send()
+        .await
+        .unwrap();
+    resp.headers()
+        .get("access-control-allow-origin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+/// CORS fails closed: no list means no cross-origin caller, and only an
+/// explicit `"*"` opens the surface to every origin.
+#[tokio::test]
+async fn cors_allows_only_what_the_list_names() {
+    assert_eq!(
+        preflight_allow_origin(&[], "http://evil.example").await,
+        None
+    );
+    assert_eq!(
+        preflight_allow_origin(&["http://ui.example"], "http://evil.example").await,
+        None
+    );
+    assert_eq!(
+        preflight_allow_origin(&["http://ui.example"], "http://ui.example").await,
+        Some("http://ui.example".into())
+    );
+    assert_eq!(
+        preflight_allow_origin(&["*"], "http://evil.example").await,
+        Some("*".into())
+    );
+}
+
+/// An entry that is not an origin stops startup; it is not dropped to leave
+/// a shorter list than the operator wrote.
+#[test]
+fn cors_refuses_an_entry_that_is_not_an_origin() {
+    for bad in ["localhost:3000", "ui.example", "", "http://ui.example\nx"] {
+        let err = crate::api::orchestrator::build_cors(&[bad.to_string()]);
+        assert!(err.is_err(), "{bad:?} accepted");
+    }
+    assert!(crate::api::orchestrator::build_cors(&[" https://ui.example ".to_string()]).is_ok());
 }

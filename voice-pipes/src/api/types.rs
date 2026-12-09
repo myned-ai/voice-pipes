@@ -792,6 +792,28 @@ impl Default for OrchestratorConfig {
     }
 }
 
+impl OrchestratorConfig {
+    /// Refuse values the orchestrator cannot run with, at load.
+    ///
+    /// A zero interval panics `tokio::time::interval` inside the background
+    /// task that uses it, which then dies without stopping the process: the
+    /// orchestrator would keep serving with no reaper.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        require_nonzero("[workers] reap_interval_s", self.workers.reap_interval_s)?;
+        require_nonzero(
+            "[workers] heartbeat_timeout_s",
+            self.workers.heartbeat_timeout_s,
+        )?;
+        require_nonzero("[workers] proxy_timeout_s", self.workers.proxy_timeout_s)?;
+        crate::api::orchestrator::build_cors(&self.cors_origins).map(drop)
+    }
+}
+
+fn require_nonzero(key: &str, value: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(value > 0, "{key} must be at least 1 second, got 0");
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OrchestratorWorkersConfig {
@@ -1025,6 +1047,23 @@ impl Default for WorkerConfig {
             orchestrator: WorkerOrchestratorConfig::default(),
             tags: Vec::new(),
         }
+    }
+}
+
+impl WorkerConfig {
+    /// Refuse values the worker cannot run with, at load. A zero heartbeat
+    /// interval panics the heartbeat task, and the worker would then drop
+    /// out of the fleet while still serving.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        require_nonzero(
+            "[orchestrator] heartbeat_interval_s",
+            self.orchestrator.heartbeat_interval_s,
+        )?;
+        require_nonzero(
+            "[orchestrator] register_timeout_s",
+            self.orchestrator.register_timeout_s,
+        )?;
+        Ok(())
     }
 }
 
@@ -1282,3 +1321,7 @@ pub struct DiffEntry {
     pub a: Option<serde_json::Value>,
     pub b: Option<serde_json::Value>,
 }
+
+#[cfg(test)]
+#[path = "tests/types.rs"]
+mod tests;

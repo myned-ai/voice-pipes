@@ -426,3 +426,33 @@ async fn a_deregistered_worker_is_dead_at_once() {
     .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+/// A record id that is not one plain path component is refused before it
+/// reaches a store: the file-backed store names files after ids.
+#[tokio::test]
+async fn events_with_a_traversal_id_are_refused() {
+    let state = state_with(Vec::new(), OrchestratorConfig::default());
+
+    let resp = session_lifecycle_event(
+        State(Arc::clone(&state)),
+        Json(session_record("../../escaped")),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(state.sessions.sessions(None, 10, 0).await.is_empty());
+
+    let event: SessionCompleteEvent = serde_json::from_value(serde_json::json!({
+        "worker_id": "w1",
+        "session": {
+            "id": "..\\escaped",
+            "worker_id": "w1",
+            "started_at": chrono::Utc::now(),
+            "completed_at": null,
+            "status": "completed",
+        },
+    }))
+    .unwrap();
+    let resp = turn_event(State(Arc::clone(&state)), Json(event)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(state.sessions.entries().await.is_empty());
+}

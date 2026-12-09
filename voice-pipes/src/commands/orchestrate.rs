@@ -77,6 +77,7 @@ where
         OrchestratorConfig::default()
     };
     config.dispatch.admission.apply_env_overrides();
+    config.validate()?;
 
     if let Ok(cwd) = std::env::current_dir() {
         if config.captures_dir.is_relative() {
@@ -175,7 +176,7 @@ where
     // CORS sits outside auth so preflights (which carry no token) are
     // answered; the internal surface is never called from a browser and is
     // unaffected by it.
-    let cors = api::orchestrator::build_cors(&state.config.cors_origins);
+    let cors = api::orchestrator::build_cors(&state.config.cors_origins)?;
     let app = admin_router.merge(internal_router).layer(cors);
 
     let (listener, actual_port) =

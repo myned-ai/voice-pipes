@@ -338,6 +338,25 @@ impl LocalFsAuditStore {
     }
 }
 
+/// Longest session or turn id a store accepts.
+pub const MAX_RECORD_ID_LEN: usize = 128;
+
+/// Whether `id` is safe to use as a session or turn record id.
+///
+/// Record ids arrive over the internal API and the file-backed store uses
+/// them as file names, so an id is one plain path component: ASCII letters,
+/// digits, `-`, `_` and `.`, not starting with a dot, at most
+/// [`MAX_RECORD_ID_LEN`] bytes. The engine's own ids (a UUID, or
+/// `<uuid>-<utterance>`) all fit.
+pub fn valid_record_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_RECORD_ID_LEN
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// Shared blob-key validation for filesystem-backed stores.
 pub fn validate_blob_key(key: &str) -> anyhow::Result<()> {
     if key.is_empty() {
@@ -580,6 +599,10 @@ impl FsSessionStore {
     }
 
     async fn write_session(&self, record: &SessionRecord) {
+        if !valid_record_id(&record.id) {
+            tracing::warn!("session record with an invalid id was not written to disk");
+            return;
+        }
         let path = self
             .base_dir
             .join("sessions")
@@ -598,6 +621,10 @@ impl FsSessionStore {
     }
 
     async fn write_turn(&self, record: &TurnRecord) {
+        if !valid_record_id(&record.id) {
+            tracing::warn!("turn record with an invalid id was not written to disk");
+            return;
+        }
         let path = self
             .base_dir
             .join("turns")
@@ -617,6 +644,9 @@ impl FsSessionStore {
     /// the index is the source of truth, so a leftover file would only
     /// come back at the next load and be evicted again.
     fn remove_record_file(&self, subdir: &str, id: &str) {
+        if !valid_record_id(id) {
+            return;
+        }
         let path = self.base_dir.join(subdir).join(format!("{id}.json"));
         tokio::task::spawn_blocking(move || {
             let _ = std::fs::remove_file(path);

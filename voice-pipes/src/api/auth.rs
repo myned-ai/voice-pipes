@@ -141,8 +141,13 @@ impl SurfaceAuth {
     /// [`log_status`](Self::log_status) once at startup for the
     /// "authentication enabled" line.
     pub fn resolve(env_name: &str, surface: &'static str) -> Self {
-        let token = std::env::var(env_name)
-            .ok()
+        Self::from_value(env_name, surface, std::env::var(env_name).ok())
+    }
+
+    /// [`resolve`](Self::resolve) with the variable's value already read:
+    /// `value` is what `env_name` held, `None` when it was unset.
+    pub(crate) fn from_value(env_name: &str, surface: &'static str, value: Option<String>) -> Self {
+        let token = value
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(Arc::from);

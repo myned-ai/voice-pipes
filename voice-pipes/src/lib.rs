@@ -3,6 +3,8 @@
 //! Chains speech-to-text, text processing, and text-to-speech stages
 //! into configurable pipelines that run entirely on-device.
 
+#![forbid(unsafe_code)]
+
 pub mod agent;
 pub mod api;
 pub mod audio;

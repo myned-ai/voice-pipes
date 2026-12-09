@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![expect(
     clippy::doc_markdown,
     reason = "doc comments on the clap types are the --help text, where backticks would print literally"

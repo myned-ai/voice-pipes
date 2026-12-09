@@ -1758,3 +1758,54 @@ async fn configure_barge_in_turn_detection_and_commit_input() {
     drop(client);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
 }
+
+/// A session that ends leaves nothing running. With a duration limit set,
+/// the duration watchdog used to sleep on until the limit, holding the
+/// outbound channel (and so the pacer) of a session that was long gone.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ended_session_leaves_no_task_behind_under_a_duration_limit() {
+    let state = test_state_customised(true, true, None, |state| {
+        let cfg = Arc::make_mut(&mut state.config);
+        cfg.transport
+            .get_or_insert_with(Default::default)
+            .max_session_duration_s = 3600;
+    });
+    let alive = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = alive();
+
+    let (client, server) = channel_pair();
+    let state2 = Arc::clone(&state);
+    let handle = tokio::spawn(async move {
+        run_session(Box::new(server), state2).await;
+    });
+    handshake(&client).await;
+    assert!(alive() > before, "the session runs tasks while it is open");
+
+    state.shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while client.recv_server().await.unwrap().is_some() {}
+    })
+    .await
+    .expect("the session did not end on shutdown");
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("the session task ended")
+        .unwrap();
+    drop(client);
+
+    let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while alive() > before {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        settled.is_ok(),
+        "{} task(s) outlived the session",
+        alive() - before
+    );
+}

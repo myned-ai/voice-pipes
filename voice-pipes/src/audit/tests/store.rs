@@ -806,3 +806,55 @@ async fn sqlite_session_store_migrates_legacy_database_without_tenant_id() {
 
     rm_db(&path);
 }
+
+/// Record ids become file names in the file-backed store, so only one plain
+/// path component is an id.
+#[test]
+fn record_ids_are_one_plain_path_component() {
+    for good in [
+        "6f1c2d3e-0000-4000-8000-000000000001",
+        "6f1c2d3e-0000-4000-8000-000000000001-12",
+        "turn_1",
+        "a.b",
+    ] {
+        assert!(valid_record_id(good), "{good:?} refused");
+    }
+    let long = "a".repeat(MAX_RECORD_ID_LEN + 1);
+    for bad in [
+        "",
+        "..",
+        ".hidden",
+        "../x",
+        "a/b",
+        "a\\b",
+        "C:x",
+        "/etc/passwd",
+        "a b",
+        "a\0b",
+        long.as_str(),
+    ] {
+        assert!(!valid_record_id(bad), "{bad:?} accepted");
+    }
+}
+
+/// A record whose id would leave the store's directory is never written to
+/// disk, whoever pushed it.
+#[tokio::test]
+async fn fs_session_store_writes_nothing_for_a_traversal_id() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("store");
+    let store = FsSessionStore::new(dir.clone(), 10);
+
+    store
+        .push_session(mk_session("../../escaped", SessionStatus::Completed))
+        .await;
+    store
+        .push(mk_turn("../../escaped", "s0", SessionStatus::Completed))
+        .await;
+
+    assert!(!root.path().join("escaped.json").exists());
+    assert!(!root.path().join("escaped.json.tmp").exists());
+    let written = |sub: &str| std::fs::read_dir(dir.join(sub)).map_or(0, Iterator::count);
+    assert_eq!(written("sessions"), 0);
+    assert_eq!(written("turns"), 0);
+}

@@ -1,0 +1,100 @@
+# Plan: Engine Hardening (`voice-pipes` core crate)
+
+**Branch:** `chore/engine-hardening`  
+**Status:** In progress  
+**Scope:** Fix the defects and close the gaps found by the December 2026 review of the `voice-pipes` engine crate: security, metric accuracy, task cleanup, performance on the per-frame path, readability of the session loops, and test organisation.
+
+---
+
+## 1. Ground rules
+
+- One phase per pull request where possible; each phase leaves `cargo clippy --workspace -- -D warnings`, the engine tests and `workspace_rules` green.
+- Every fix ships with a test that fails without it. A metric fix ships with a slow-fake conformance test (invariant 6).
+- A behaviour change visible to operators (config, CORS, auth) is noted in `CHANGELOG.md` and the reference docs in the same change.
+- Performance work (phase 5) lands only after the benchmarks of phase 5.1 exist, so each change is measured.
+
+Each item names the place, the fix and the test. `[x]` means done on this branch.
+
+---
+
+## 2. Phase 1 — Defects (small, isolated)
+
+| # | Item | Fix | Test |
+|---|---|---|---|
+| 1.1 | `every_logging_workspace_crate_is_named_in_the_images_rust_log` fails: `voice_pipes_stt_whisper` missing from `RUST_LOG` in both Dockerfiles | Add the target | The existing test |
+| 1.2 | Path traversal: `FsSessionStore` builds file names from unvalidated record ids (`audit/store.rs`) | Validate ids at the store (`valid_record_id`: no separators, no `..`, bounded length) and reject them with 400 at `/internal/events/{session,turn}` | Store ignores a hostile id; handler returns 400 |
+| 1.3 | CORS fails open: empty `cors_origins` allows any origin; unparseable origins are dropped silently (`api/orchestrator/router.rs`) | Empty list = no cross-origin access; `"*"` must be explicit; a bad origin is a startup error | Unit tests on `build_cors` |
+| 1.4 | No `#![forbid(unsafe_code)]` on the engine, SDK, onnx, CLI and the component-server binary | Add it; remove the `unsafe { set_var }` in `api/tests/auth.rs` by injecting the env lookup; extend the workspace rule to every crate root | Workspace rule |
+| 1.5 | Duration watchdog (and the pacer it keeps alive) outlives every normally-ended session (`serve/runner/mod.rs`, `realtime_runner/mod.rs`) | Cancel `pump_cancel` on every exit path (drop guard) | Paused-clock test: after a normal end the watchdog task has finished |
+| 1.6 | Session cap is check-then-act (`serve/router.rs`) | Reserve the slot atomically in the upgrade handler (`fetch_update`/semaphore permit moved into the session) | Concurrent upgrades never exceed the cap |
+| 1.7 | `reap_interval_s = 0` / `heartbeat_interval_s = 0` panic `tokio::time::interval` in a spawned task; orchestrator and worker configs are never validated | `OrchestratorConfig::validate()` / `WorkerConfig::validate()` called at load; `deny_unknown_fields` on the nested tables | Table-driven validation tests |
+| 1.8 | Admission "ghost sessions": entries are removed only by one un-retried session-end POST (`admission.rs`, `commands/serve.rs`) | Reaper purges sessions of dead/evicted workers; worker retries the end event with backoff | Kill a worker in a test fleet; capacity recovers |
+| 1.9 | `Configure` strings (`voice`, `language`, `turn_detection_mode`) are logged and stored before any size check (`serve/setup.rs`) | Cap them (128 bytes) and count them in `handshake_extra_bytes`; log after validation | Oversized `voice` is rejected |
+| 1.10 | `TtsOnlySynthesize` is unbounded and does blocking file I/O (`serve/runner/utils.rs`) | Per-session semaphore, text cap, `spawn_blocking`, tasks joined at session end | Flood test |
+| 1.11 | Lost updates on session records: read-modify-write across awaits (`api/internal.rs`) | Atomic `increment_turn_count` / `finish_session` on `SessionStore` | Concurrent turn events keep the count |
+| 1.12 | Internal bearer forwarded to worker-chosen addresses when `allowed_hosts` is empty; `name` interpolated unencoded in the probe proxy | Require `allowed_hosts` when auth is required; block link-local; percent-encode | Handler tests |
+| 1.13 | JWT: no minimum secret length, no `aud`, `ct_eq` copied three times; query-string tokens accepted on admin/internal surfaces | 32-byte minimum at startup; one `ct_eq`; query tokens on `/ws` only | Extend `jwt` and `auth` tests |
+| 1.14 | HF token sent on a substring host match; download without timeout (`config_wizard/registry.rs`) | Compare the parsed host; add a timeout | Unit test on the host check |
+| 1.15 | MediaStream transport has no heartbeat or inbound rate limit | Share the WS heartbeat and limiter, or an inbound-idle timeout | Half-open leg is closed |
+
+## 3. Phase 2 — Metric integrity (invariant 6)
+
+| # | Item | Fix |
+|---|---|---|
+| 2.1 | `synthesis_ms`/RTF sum per-fragment spans that overlap (prefetch) and include downstream send-wait (`pipeline/tts.rs`) | One wall span, first synth start to last frame received; send-wait excluded |
+| 2.2 | Bridge task aborted before it reports LLM timing, tokens and the `LlmOutput` audit (`pipeline/orchestrate.rs`) | Bounded join, abort only on timeout |
+| 2.3 | Zeros where null belongs: `AuditMetrics` hard-coded `0`, `rtf`/`rtfx` fallback `0.0`, SQLite failures reported as `0` | `Option`; `SessionStore` methods return `Result` |
+| 2.4 | gRPC TTS records a success latency sample for a cancelled synthesis (`tts/grpc.rs`) | Return before recording |
+| 2.5 | Pacer drops audio at DEBUG with no counter | Per-turn dropped-audio counter |
+| 2.6 | No conformance tests at the engine seam | Slow-connect / slow-ingest / slow-first-chunk fakes for the in-tree gRPC STT/TTS/text clients and the cascade; extend `every_provider_runs_the_metrics_conformance_helper` to the engine |
+| 2.7 | Realtime runner drops session tags; classic keeps them | Return the tags |
+
+## 4. Phase 3 — Lints and test organisation
+
+| # | Item |
+|---|---|
+| 3.1 | Deny `unwrap_used`, `expect_used`, `indexing_slicing` outside tests in the engine (as every plugin does); convert the ~20 remaining sites to errors or `let-else` |
+| 3.2 | Move the 12 inline test modules to `tests/` files; add a workspace rule that forbids inline test bodies |
+| 3.3 | One crate-level test-support module: configurable fake STT/TTS/LLM (delay, fail, hang), `AudioChunk` builders. Replace the triplicated `MockStt`/`MockTts`/`EchoProcessor` |
+| 3.4 | Timing tests on the paused clock (`speculative.rs`, `stt.rs`, `pipeline/tests/tts.rs`, `interrupts.rs`, session drain loops) |
+| 3.5 | `tempfile::tempdir()` in place of fixed-name temp directories |
+| 3.6 | Tests for the untested untrusted-input surfaces: `agent/link.rs`, `api/worker_debug.rs`, media-stream decode/inbound, `tts/grpc.rs`, `grpc/params.rs`, `grpc/text_server.rs` |
+| 3.7 | Property tests (`proptest`) for `ws/codec` decode, JWT verify, G.711 round-trip, media-stream decode; a `cargo fuzz` target for the WS codec |
+
+## 5. Phase 4 — Structure and readability
+
+| # | Item |
+|---|---|
+| 4.1 | `ClassicSession` / `RealtimeSession` structs replace `make_ctx!`; `run()` holds only the `select!`, each arm a one-line `self.on_*()` |
+| 4.2 | `enum TurnPhase` replaces the bool flags (`going_away`, `kick_pending`, `eou_sent`, `current_cancel.is_some()` …) |
+| 4.3 | `process_utterance` / `tts_task`: a `TurnContext` struct, metrics assembly split out, `AudioChunk::audio(..)` / `::sentinel(..)` constructors |
+| 4.4 | Shared helpers for the duplicated blocks: warm-up tasks, mic-capture flush, post-terminal drain, the four worker-proxy handlers (one helper, one shared HTTP client) |
+| 4.5 | Typed errors (`thiserror`) at the library's public seams (`AuditStore`, config load, session outcome); no `msg.contains(..)` classification |
+| 4.6 | Enums for closed config sets (`dispatch.policy`, `sessions.store.provider`, `log_format`) and for drop/skip reasons |
+| 4.7 | Split `audit/store.rs` per backend and `api/types.rs` into wire / config / state |
+| 4.8 | Narrow the public surface to `pub(crate)` where nothing outside uses it; move `commands/` and the wizard to `voice-pipes-cli` (separate change, touches the CLI and bench) |
+| 4.9 | Doc comments attached to the wrong items (`pipeline/vad.rs`, `tts.rs`, `stt.rs`) |
+
+## 6. Phase 5 — Performance
+
+| # | Item |
+|---|---|
+| 5.1 | `criterion` benches: resample, G.711, WS codec encode/decode, pacer, `send_fixed_chunks`, one end-to-end fake turn |
+| 5.2 | Mic chunk cloned per 20 ms frame (`pipeline/stt.rs`): `tx.reserve()` then move |
+| 5.3 | `send_fixed_chunks` quadratic re-copy: `chunks_exact` + one `drain` |
+| 5.4 | TTS frame copied 2–3×; fragment audio buffered with audit off: `Arc<[i16]>` samples, accumulate only under audit |
+| 5.5 | WS codec, realtime uplink/downlink and `make_ctx!` per-frame allocations |
+| 5.6 | Session loop blocked 500 ms on metrics at turn end; barge-in waits on the TTS lock before silencing; silence-tick timer recreated per iteration; stuck recogniser stalls the mic path |
+| 5.7 | Blocking I/O on async threads (`api/probe.rs`, `reconcile_sessions_from_captures`, `inject.rs`) |
+| 5.8 | Admission O(n) work under one mutex: per-worker/tenant counters, expiry from a heap |
+| 5.9 | `[profile.release]`: thin LTO and `codegen-units = 1`, measured against 5.1 |
+
+---
+
+## 7. Progress
+
+- [ ] Phase 1
+- [ ] Phase 2
+- [ ] Phase 3
+- [ ] Phase 4
+- [ ] Phase 5

@@ -64,6 +64,11 @@ pub async fn run_realtime_session_inner(
     else {
         return (None, Ok(Vec::new()));
     };
+    // Cancelled on every way out of this function. The duration watchdog and
+    // the pump wait on this token, and the watchdog holds an `out_tx` clone
+    // that keeps the pacer alive: without this, a session that ended by
+    // itself left them running until the session duration limit.
+    let _pump_cancel_on_exit = pump_cancel.clone().drop_guard();
     // The pump polls the raw flag; the runner drives it through the gate so
     // suppression is always tied to a `ClearAudio` the client will answer.
     let suppress_audio = turn::SuppressGate::new(suppress_audio);

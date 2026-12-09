@@ -289,6 +289,18 @@ async fn deregister_worker(
     }
 }
 
+/// 400 for a session or turn event whose id the stores would not accept.
+/// The file-backed store names files after record ids, so an id is checked
+/// here, before it reaches any store.
+fn invalid_record_id(kind: &str) -> Response {
+    tracing::warn!(kind, "rejected an event with an invalid record id");
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiResponse::<()>::bad_request(format!("invalid {kind} id"))),
+    )
+        .into_response()
+}
+
 // ── POST /internal/events/session ────────────────────────────
 
 /// Receives session lifecycle events (start / end) from workers.
@@ -296,6 +308,9 @@ async fn session_lifecycle_event(
     State(state): State<Arc<OrchestratorState>>,
     Json(record): Json<SessionRecord>,
 ) -> Response {
+    if !crate::audit::store::valid_record_id(&record.id) {
+        return invalid_record_id("session");
+    }
     let session_id = record.id.clone();
 
     // If this is a session-end event (ended_at is set), merge with the
@@ -372,6 +387,9 @@ async fn turn_event(
     State(state): State<Arc<OrchestratorState>>,
     Json(event): Json<SessionCompleteEvent>,
 ) -> Response {
+    if !crate::audit::store::valid_record_id(&event.session.id) {
+        return invalid_record_id("turn");
+    }
     let turn_id = event.session.id.clone();
     let worker_id = event.worker_id.clone();
 

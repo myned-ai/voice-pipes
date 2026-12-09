@@ -221,6 +221,11 @@ async fn run_session_inner(
     else {
         return (None, Ok(Vec::new()));
     };
+    // Cancelled on every way out of this function. The duration watchdog and
+    // the pump wait on this token, and the watchdog holds an `out_tx` clone
+    // that keeps the pacer alive: without this, a session that ended by
+    // itself left them running until the session duration limit.
+    let _pump_cancel_on_exit = pump_cancel.clone().drop_guard();
 
     // Precondition: what the session needs depends on its mode, not on the
     // engine. `SessionMode::TextInVoiceOut` and `Text` take no audio input, so

@@ -827,6 +827,44 @@ fn every_provider_forbids_unsafe_code() {
     }
 }
 
+/// The crate roots of `member`: its library, its main binary and every
+/// `src/bin/*.rs`. Each is the top of its own crate, so each needs the
+/// forbid for itself.
+fn crate_roots(member: &str) -> Vec<PathBuf> {
+    let src = member_dir(member).join("src");
+    let mut roots: Vec<PathBuf> = ["lib.rs", "main.rs"]
+        .iter()
+        .map(|f| src.join(f))
+        .filter(|f| f.is_file())
+        .collect();
+    if let Ok(bins) = std::fs::read_dir(src.join("bin")) {
+        roots.extend(
+            bins.flatten()
+                .map(|e| e.path())
+                .filter(|f| f.extension().is_some_and(|x| x == "rs")),
+        );
+    }
+    roots
+}
+
+/// The rule is the workspace's, not only the providers': the engine, the SDK
+/// and the binaries forbid `unsafe` at every crate root too.
+#[test]
+fn every_workspace_crate_root_forbids_unsafe_code() {
+    for m in members() {
+        let roots = crate_roots(&m);
+        assert!(!roots.is_empty(), "{m}: no crate root found");
+        for root in roots {
+            let file = parse(&read(&root), &root);
+            assert!(
+                has_lint(&file.attrs, "forbid", "unsafe_code"),
+                "{}: the crate root does not declare #![forbid(unsafe_code)]",
+                root.display()
+            );
+        }
+    }
+}
+
 #[test]
 fn the_unsafe_rule_reads_attributes_and_code_not_text() {
     assert!(unsafe_problems(&syntax("#![forbid(unsafe_code)]\nfn f() {}"), true).is_empty());

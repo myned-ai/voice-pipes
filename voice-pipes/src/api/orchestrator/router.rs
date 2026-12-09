@@ -97,7 +97,11 @@ pub fn router(
 /// headers cover what the admin API actually takes (`PATCH` for params,
 /// `PUT`/`DELETE` for the benchmark extension, `Authorization` for the
 /// token).
-pub fn build_cors(origins: &[String]) -> CorsLayer {
+///
+/// Fails closed: an empty list allows no cross-origin caller, any origin
+/// must be asked for with an explicit `"*"`, and an entry that is not an
+/// origin is an error at startup, not a silently shorter list.
+pub fn build_cors(origins: &[String]) -> anyhow::Result<CorsLayer> {
     use axum::http::{Method, header};
     let methods = [
         Method::GET,
@@ -113,16 +117,25 @@ pub fn build_cors(origins: &[String]) -> CorsLayer {
         header::AUTHORIZATION,
         header::HeaderName::from_static("x-api-key"),
     ];
-    if origins.is_empty() || origins.iter().any(|o| o == "*") {
-        CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods(methods)
-            .allow_headers(headers)
-    } else {
-        let origins: Vec<_> = origins.iter().filter_map(|o| o.parse().ok()).collect();
-        CorsLayer::new()
-            .allow_origin(origins)
-            .allow_methods(methods)
-            .allow_headers(headers)
+    let layer = CorsLayer::new()
+        .allow_methods(methods)
+        .allow_headers(headers);
+    if origins.iter().any(|o| o.trim() == "*") {
+        return Ok(layer.allow_origin(Any));
     }
+    let origins = origins
+        .iter()
+        .map(|o| {
+            let o = o.trim();
+            o.parse::<header::HeaderValue>()
+                .ok()
+                .filter(|_| o.starts_with("http://") || o.starts_with("https://"))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "cors_origins: {o:?} is not an origin (expected e.g. \"http://localhost:3000\", or \"*\" for any)"
+                    )
+                })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(layer.allow_origin(origins))
 }

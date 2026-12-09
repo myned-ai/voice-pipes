@@ -88,6 +88,7 @@
 
 // Every public item of the plugin contract is documented; the workspace
 // policy does not require it of the other crates.
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 /// `with_<field>` setters for a `#[non_exhaustive]` struct, which a plugin

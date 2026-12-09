@@ -218,6 +218,7 @@ fn build_worker_state(
     } else {
         WorkerConfig::default()
     };
+    worker_config.validate()?;
 
     let worker_id = worker_config
         .id
