@@ -1334,9 +1334,10 @@ pub async fn run_realtime_session_inner(
         recorder.finish().await;
     }
 
+    // The tags go into the final session record, as in the classic runner.
     let result = match loop_err {
         Some(e) => Err(e),
-        None => Ok(Vec::new()),
+        None => Ok(client_config.map(|c| c.tags).unwrap_or_default()),
     };
     (Some(session_id), result)
 }

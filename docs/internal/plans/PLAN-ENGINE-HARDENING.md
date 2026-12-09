@@ -41,13 +41,13 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 
 | # | Item | Fix |
 |---|---|---|
-| 2.1 | `synthesis_ms`/RTF sum per-fragment spans that overlap (prefetch) and include downstream send-wait (`pipeline/tts.rs`) | One wall span, first synth start to last frame received; send-wait excluded |
-| 2.2 | Bridge task aborted before it reports LLM timing, tokens and the `LlmOutput` audit (`pipeline/orchestrate.rs`) | Bounded join, abort only on timeout |
+| 2.1 (needs a decision) | `synthesis_ms`/RTF sum per-fragment spans that overlap (prefetch) and include downstream send-wait (`pipeline/tts.rs`) | One wall span, first synth start to last frame received; send-wait excluded |
+| 2.2 ✅ | Bridge task aborted before it reports LLM timing, tokens and the `LlmOutput` audit (`pipeline/orchestrate.rs`) | Bounded join, abort only on timeout |
 | 2.3 | Zeros where null belongs: `AuditMetrics` hard-coded `0`, `rtf`/`rtfx` fallback `0.0`, SQLite failures reported as `0` | `Option`; `SessionStore` methods return `Result` |
-| 2.4 | gRPC TTS records a success latency sample for a cancelled synthesis (`tts/grpc.rs`) | Return before recording |
+| 2.4 ✅ | gRPC TTS records a success latency sample for a cancelled synthesis (`tts/grpc.rs`) | Return before recording |
 | 2.5 | Pacer drops audio at DEBUG with no counter | Per-turn dropped-audio counter |
 | 2.6 | No conformance tests at the engine seam | Slow-connect / slow-ingest / slow-first-chunk fakes for the in-tree gRPC STT/TTS/text clients and the cascade; extend `every_provider_runs_the_metrics_conformance_helper` to the engine |
-| 2.7 | Realtime runner drops session tags; classic keeps them | Return the tags |
+| 2.7 ✅ | Realtime runner drops session tags; classic keeps them | Return the tags |
 
 ## 4. Phase 3 — Lints and test organisation
 
@@ -80,8 +80,8 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 | # | Item |
 |---|---|
 | 5.1 | `criterion` benches: resample, G.711, WS codec encode/decode, pacer, `send_fixed_chunks`, one end-to-end fake turn |
-| 5.2 | Mic chunk cloned per 20 ms frame (`pipeline/stt.rs`): `tx.reserve()` then move |
-| 5.3 | `send_fixed_chunks` quadratic re-copy: `chunks_exact` + one `drain` |
+| 5.2 ✅ | Mic chunk cloned per 20 ms frame (`pipeline/stt.rs`): `tx.reserve()` then move |
+| 5.3 ✅ | `send_fixed_chunks` quadratic re-copy: `chunks_exact` + one `drain` |
 | 5.4 | TTS frame copied 2–3×; fragment audio buffered with audit off: `Arc<[i16]>` samples, accumulate only under audit |
 | 5.5 | WS codec, realtime uplink/downlink and `make_ctx!` per-frame allocations |
 | 5.6 | Session loop blocked 500 ms on metrics at turn end; barge-in waits on the TTS lock before silencing; silence-tick timer recreated per iteration; stuck recogniser stalls the mic path |
@@ -94,7 +94,7 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 ## 7. Progress
 
 - [ ] Phase 1 — done: 1.1–1.6, and the zero-interval validation of 1.7 (`deny_unknown_fields` on the nested tables still open). Also done: 1.8, 1.9. Open: 1.10–1.15.
-- [ ] Phase 2
+- [ ] Phase 2 — done: 2.2, 2.4, 2.7. 2.1 waits on a definition: the glossary says `synthesis_ms` is provider compute time without consumer backpressure, the code sums per-fragment spans that include forwarding and overlap under prefetch, and the fast path gives the engine no seam to separate the two.
 - [ ] Phase 3
 - [ ] Phase 4
-- [ ] Phase 5
+- [ ] Phase 5 — done ahead of the benchmarks because they only remove copies: 5.2, 5.3.

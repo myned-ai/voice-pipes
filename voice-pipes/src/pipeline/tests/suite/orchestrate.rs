@@ -489,6 +489,63 @@ async fn eou_sentinel_does_not_wait_for_the_llm_stream_to_close() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), task).await;
 }
 
+/// Metric conformance for `generation_ms`: an LLM whose stream stays open
+/// for 1.5 s after its last fragment took at least that long to generate,
+/// and the turn says so. The task that reports it used to be aborted as soon
+/// as the audio was done, so the number went missing for exactly these LLMs.
+///
+/// On the real clock: the engine times the LLM with `std::time::Instant`,
+/// which a paused tokio clock does not move.
+#[tokio::test]
+async fn llm_generation_time_survives_a_stream_that_closes_after_the_audio() {
+    let (audio_tx, mut audio_rx) = mpsc::channel(32);
+    let (event_tx, _flag) = test_event_channel();
+    let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(SlowCloseLlm)]);
+    let utterance = Utterance {
+        text: "hi".into(),
+        utterance_id: 1,
+        confidence: None,
+        stt_latency: None,
+        source: UtteranceSource::default(),
+        endpointing_latency: None,
+        inference_metrics: None,
+        committed_at: None,
+    };
+    let drain = tokio::spawn(async move { while audio_rx.recv().await.is_some() {} });
+    let snap = process_utterance(
+        &utterance,
+        audio_tx,
+        event_tx,
+        processors,
+        Arc::new(vec![]),
+        Arc::new(MockTts { sample_rate: 16000 }),
+        None,
+        None,
+        None,
+        CancellationToken::new(),
+        None,
+        None,
+        Arc::new(parking_lot::Mutex::new(AudioLedger::default())),
+        Arc::new(AtomicBool::new(false)),
+        None,
+        None,
+        None,
+    )
+    .await;
+    let _ = drain.await;
+
+    let llm = snap.component_by_kind("llm").expect("llm component span");
+    let generation_ms = llm
+        .extras
+        .get("generation_ms")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or_else(|| panic!("generation_ms is missing: {:?}", llm.extras));
+    assert!(
+        (1500.0..3000.0).contains(&generation_ms),
+        "the 1.5 s the stream stayed open is in generation_ms: {generation_ms}"
+    );
+}
+
 #[tokio::test]
 async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
     let (audio_tx, mut audio_rx) = mpsc::channel(32);

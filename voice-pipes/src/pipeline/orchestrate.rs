@@ -71,6 +71,10 @@ impl FragmentTally {
     }
 }
 
+/// How long the LLM-to-TTS bridge gets to report after the LLM stream has
+/// closed or the turn was cancelled, before it is aborted.
+const BRIDGE_REPORT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Process a single utterance through LLM -> TTS, streaming audio chunks
 /// to `audio_tx`.  Returns timing metrics.  Returns when generation is
 /// complete or when `cancel` is triggered (user interruption).
@@ -715,7 +719,6 @@ pub async fn process_utterance(
     // Ensure spawned tasks finish. Give `llm_handle` a brief window to finish
     // recording partial assistant history upon cooperative cancellation before
     // force-aborting it.
-    bridge_handle.abort();
     tts_handle.abort();
     if cancel.is_cancelled() {
         if tokio::time::timeout(std::time::Duration::from_millis(250), &mut llm_handle)
@@ -728,7 +731,18 @@ pub async fn process_utterance(
     } else {
         let _ = llm_handle.await;
     }
-    let _ = bridge_handle.await;
+    // The bridge reports the LLM timing, the token counts and the `LlmOutput`
+    // audit record after its loop, and the loop ends when the LLM stream
+    // closes (joined above) or on cancel. Aborting it before that dropped
+    // all three at random; it is aborted only if it does not finish.
+    let mut bridge_handle = bridge_handle;
+    if tokio::time::timeout(BRIDGE_REPORT_GRACE, &mut bridge_handle)
+        .await
+        .is_err()
+    {
+        bridge_handle.abort();
+        let _ = bridge_handle.await;
+    }
     let _ = tts_handle.await;
     if let Some(ref tx) = pe_tx {
         let _ = tx.send(PipelineEvent::TtsCompleted { utterance_id });

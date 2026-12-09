@@ -189,9 +189,10 @@ impl TtsProvider for GrpcTtsProvider {
         let mut stream = response.into_inner();
         loop {
             tokio::select! {
-                () = cancel.cancelled() => {
-                    break;
-                }
+                // An interrupted synthesis is neither a success nor an
+                // error: its duration says when the caller barged in, not
+                // how long the provider takes, so it is not a latency sample.
+                () = cancel.cancelled() => return Ok(()),
                 msg_res = stream.message() => {
                     match msg_res.map_err(grpc_to_tts_error) {
                         Ok(Some(frame)) => {

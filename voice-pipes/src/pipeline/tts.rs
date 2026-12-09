@@ -349,11 +349,16 @@ async fn send_fixed_chunks(
     pending_caption: &mut Option<super::types::CaptionMeta>,
     utterance_id: u32,
 ) -> bool {
-    while buffer.len() >= target_samples {
-        let remainder = buffer.split_off(target_samples);
-        let samples = std::mem::replace(buffer, remainder);
+    if target_samples == 0 {
+        return true;
+    }
+    // One copy per chunk and one shift of the remainder at the end. Splitting
+    // the buffer per chunk copied the whole remainder each time, which is
+    // quadratic when a batch provider returns an utterance in one frame.
+    let whole = buffer.len() - buffer.len() % target_samples;
+    for samples in buffer.chunks_exact(target_samples) {
         let chunk = AudioChunk {
-            samples,
+            samples: samples.to_vec(),
             sample_rate,
             channels,
             is_end_of_utterance: false,
@@ -368,6 +373,7 @@ async fn send_fixed_chunks(
             return false;
         }
     }
+    buffer.drain(..whole);
     true
 }
 

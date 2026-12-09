@@ -368,3 +368,33 @@ mod tts_session_tests {
         assert!(*cancelled.lock().await);
     }
 }
+
+/// Fixed-size chunking sends every whole chunk in order and leaves only the
+/// tail in the buffer, however large the frame it was handed.
+#[tokio::test]
+async fn fixed_chunks_keep_order_and_leave_the_tail() {
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut buffer: Vec<i16> = (0..2_500).collect();
+    let mut caption = None;
+
+    assert!(send_fixed_chunks(&tx, &mut buffer, 1_000, 16_000, 1, &mut caption, 7).await);
+
+    let first = rx.try_recv().unwrap();
+    let second = rx.try_recv().unwrap();
+    assert!(rx.try_recv().is_err(), "the tail is not sent");
+    assert_eq!(first.samples, (0..1_000).collect::<Vec<i16>>());
+    assert_eq!(second.samples, (1_000..2_000).collect::<Vec<i16>>());
+    assert_eq!((first.utterance_id, first.sample_rate), (7, 16_000));
+    assert_eq!(buffer, (2_000..2_500).collect::<Vec<i16>>());
+
+    // Less than a chunk, or no chunk size at all: nothing is sent or lost.
+    assert!(send_fixed_chunks(&tx, &mut buffer, 1_000, 16_000, 1, &mut caption, 7).await);
+    assert!(send_fixed_chunks(&tx, &mut buffer, 0, 16_000, 1, &mut caption, 7).await);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(buffer.len(), 500);
+
+    // A closed receiver is reported.
+    drop(rx);
+    buffer.extend(0..1_000);
+    assert!(!send_fixed_chunks(&tx, &mut buffer, 1_000, 16_000, 1, &mut caption, 7).await);
+}

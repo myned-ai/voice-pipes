@@ -20,6 +20,10 @@ migration note.
 - **Task leak after a session ended:** with a session duration limit set, the duration watchdog and the pacer of a finished session ran on until the limit.
 - **Admission slots of a dead worker:** sessions of a worker that died or deregistered no longer count against the fleet limit and tenant caps until restart; workers retry a session event that failed to reach the orchestrator.
 - **Oversized `Configure` name fields:** `voice`, `language` and `turn_detection_mode` over 128 bytes are refused at the handshake, before anything is logged.
+- **LLM `generation_ms`, token counts and the `LlmOutput` audit record going missing:** the task that reports them was aborted as soon as the audio was done; it now gets a bounded window to finish.
+- **Cancelled gRPC TTS counted as a success sample:** an interrupted synthesis no longer records a latency sample.
+- **Realtime sessions lost their tags** in the final session record.
+- **Per-frame copies:** the microphone chunk is no longer cloned on every send to the recogniser, and fixed-size TTS chunking no longer re-copies the remaining buffer per chunk.
 - **Session cap under a burst:** `max_sessions` is now reserved atomically when the upgrade is accepted.
 - **`voice_pipes_stt_whisper` logs in the images:** added to `RUST_LOG` in both Dockerfiles.
 

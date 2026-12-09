@@ -568,21 +568,28 @@ impl Worker {
         let Some(tx) = &self.chunk_tx else {
             return;
         };
-        match tokio::time::timeout(STT_SEND_DEADLINE, tx.send(chunk.clone())).await {
-            Ok(Ok(())) => return,
-            Ok(Err(_closed)) => {}
-            Err(_stalled) => {
-                tracing::warn!(
-                    utterance_id,
-                    "stt_task: the recogniser took no audio for {STT_SEND_DEADLINE:?}; \
-                     dropping the chunk and restarting it"
-                );
-                // Closing its input first lets a worker that is only slow
-                // finish; one that is stuck is aborted by the respawn.
-                self.chunk_tx = None;
-                self.respawn().await;
+        // Wait for room, then move the chunk in. Sending a clone, to keep
+        // the chunk for the retry below, copied every microphone frame of
+        // every session for a path taken only when the worker has died.
+        let stalled = match tokio::time::timeout(STT_SEND_DEADLINE, tx.reserve()).await {
+            Ok(Ok(permit)) => {
+                permit.send(chunk);
                 return;
             }
+            Ok(Err(_closed)) => false,
+            Err(_stalled) => true,
+        };
+        if stalled {
+            tracing::warn!(
+                utterance_id,
+                "stt_task: the recogniser took no audio for {STT_SEND_DEADLINE:?}; \
+                 dropping the chunk and restarting it"
+            );
+            // Closing its input first lets a worker that is only slow
+            // finish; one that is stuck is aborted by the respawn.
+            self.chunk_tx = None;
+            self.respawn().await;
+            return;
         }
         tracing::warn!(
             utterance_id,
