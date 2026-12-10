@@ -146,8 +146,7 @@ pub fn encode_server_message(msg: &ServerMessage, seq: u32) -> Result<Message, T
                 chunk.is_end_of_utterance,
                 false, // is_end_of_response -- set when we know
             );
-            let pcm = wire::encode_pcm_i16(&chunk.samples);
-            let frame = header.encode_with_payload(&pcm);
+            let frame = header.encode_with_pcm(&chunk.samples);
             Ok(Message::Binary(frame.into()))
         }
         ServerMessage::Message(msg) => {

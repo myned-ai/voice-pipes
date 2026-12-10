@@ -27,6 +27,11 @@ use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_mai
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use voice_pipes::api::orchestrator::admission::acquire_dispatch;
+use voice_pipes::api::types::{
+    AcquireDispatchRequest, AdmissionConfig, OrchestratorConfig, OrchestratorState, WorkerCapacity,
+    WorkerRecord, WorkerStatus,
+};
 use voice_pipes::audio::{AudioFrame, g711, resample};
 use voice_pipes::config::OutputChunkingConfig;
 use voice_pipes::pipeline::{AudioChunk, tts_task};
@@ -251,8 +256,126 @@ fn bench_tts_turn(c: &mut Criterion) {
     group.finish();
 }
 
+/// An orchestrator with `workers` workers, admission on, and `leases`
+/// callers already admitted and not yet connected.
+async fn orchestrator_with(workers: usize, leases: usize) -> Arc<OrchestratorState> {
+    let map = dashmap::DashMap::new();
+    for i in 0..workers {
+        let id = format!("worker-{i:04}");
+        map.insert(
+            id.clone(),
+            WorkerRecord {
+                id,
+                address: "127.0.0.1:8085".into(),
+                transport_address: Some("127.0.0.1:8800".into()),
+                public_transport_address: None,
+                registered_at: chrono::Utc::now(),
+                last_heartbeat: chrono::Utc::now(),
+                status: WorkerStatus::Active,
+                capacity: WorkerCapacity {
+                    active_sessions: 0,
+                    max_concurrent: 100_000,
+                },
+                pipeline_config_hash: "hash".into(),
+                pipeline_name: Some("bench".into()),
+                version: "0".into(),
+                tags: Vec::new(),
+                sessions_processed: 0,
+                errors_total: 0,
+                pipeline_config: None,
+                available_configs: Vec::new(),
+                components: Vec::new(),
+                aggregate_health: None,
+            },
+        );
+    }
+    let mut config = OrchestratorConfig::default();
+    config.dispatch.admission = AdmissionConfig {
+        enabled: true,
+        max_active_sessions: 0,
+        max_per_tenant: 0,
+        max_queue_size: 16,
+        queue_timeout_s: 60,
+        lease_ttl_s: 600,
+        avg_session_duration_hint_s: 60,
+    };
+    let state = Arc::new(OrchestratorState {
+        config,
+        workers: Arc::new(map),
+        sessions: Arc::new(voice_pipes::audit::InMemorySessionStore::new(32)),
+        audit_store: Arc::new(voice_pipes::audit::LocalFsAuditStore::new(
+            std::env::temp_dir().join("vp_bench_admission"),
+        )),
+        tap_store: None,
+        start_time: std::time::Instant::now(),
+        admission: Arc::default(),
+        worker_client: voice_pipes::api::orchestrator::WorkerClient::default(),
+    });
+    for i in 0..leases {
+        acquire(&state, i).await;
+    }
+    state
+}
+
+async fn acquire(state: &Arc<OrchestratorState>, caller: usize) {
+    let response = acquire_dispatch(
+        axum::extract::State(Arc::clone(state)),
+        axum::http::HeaderMap::new(),
+        axum::Json(AcquireDispatchRequest {
+            tenant_id: Some(format!("tenant-{}", caller % 50)),
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::OK,
+        "caller {caller} was not admitted"
+    );
+}
+
+/// One caller asking for a worker, at fleet sizes from a laptop to a large
+/// deployment. Everything in it happens under the admission lock, so this
+/// is also how long every other caller waits.
+///
+/// Every admission adds a lease, so the state would grow under the
+/// measurement. Each sample therefore starts from a fresh orchestrator and
+/// times only as many callers as add a tenth to its leases, scaled up to
+/// the iteration count criterion asked for.
+fn bench_admission(c: &mut Criterion) {
+    let rt = runtime();
+    let mut group = c.benchmark_group("admission");
+    group.sample_size(10);
+    for (workers, leases) in [
+        (4, 10),
+        (100, 1_000),
+        (1_000, 10_000),
+        // The two terms apart: many workers, then many leases.
+        (1_000, 10),
+        (4, 10_000),
+    ] {
+        group.bench_function(format!("acquire/{workers}_workers_{leases}_leases"), |b| {
+            b.iter_custom(|iters| {
+                if iters == 0 {
+                    return std::time::Duration::ZERO;
+                }
+                let state = rt.block_on(orchestrator_with(workers, leases));
+                let timed = iters.min((leases as u64 / 10).max(1));
+                let start = std::time::Instant::now();
+                for i in 0..timed {
+                    rt.block_on(acquire(&state, leases + i as usize));
+                }
+                let per_call = start.elapsed().as_secs_f64() / timed as f64;
+                std::time::Duration::from_secs_f64(per_call * iters as f64)
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     hot_paths,
+    bench_admission,
     bench_resample,
     bench_g711,
     bench_wire,

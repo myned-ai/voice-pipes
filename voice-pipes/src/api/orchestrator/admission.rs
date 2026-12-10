@@ -134,14 +134,15 @@ impl Default for AdmissionController {
     }
 }
 
+/// A worker a request could go to: what choosing among them needs and no
+/// more. Every request builds one of these for every worker, so what only
+/// the chosen one needs (its address, its pipeline) is read from its record
+/// when the lease is granted.
 #[derive(Debug, Clone)]
 struct CandidateWorker {
     id: String,
     effective_active: u32,
     max_concurrent: u32,
-    pipeline_name: Option<String>,
-    pipeline_config_hash: String,
-    ws_url: String,
 }
 
 impl AdmissionController {
@@ -290,18 +291,10 @@ fn matching_candidates(
         if !required_tags.is_empty() && !required_tags.iter().all(|t| w.tags.contains(t)) {
             continue;
         }
-        let raw_addr = w
-            .public_transport_address
-            .as_deref()
-            .or(w.transport_address.as_deref())
-            .unwrap_or(&w.address);
         out.push(CandidateWorker {
             id: w.id.clone(),
             effective_active: w.capacity.active_sessions,
             max_concurrent: w.capacity.max_concurrent,
-            pipeline_name: w.pipeline_name.clone(),
-            pipeline_config_hash: w.pipeline_config_hash.clone(),
-            ws_url: format!("ws://{}/ws", connectable_addr(raw_addr)),
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -354,10 +347,26 @@ fn grant_lease(
 ) -> AcquireDispatchResponse {
     let ttl_s = state.config.dispatch.admission.lease_ttl_s.max(3);
     let lease_id = AdmissionController::next_id("vp_lease");
-    if let Some(mut entry) = state.workers.get_mut(&chosen.id) {
-        let cap = &mut entry.value_mut().capacity;
-        cap.active_sessions = cap.active_sessions.saturating_add(1);
-    }
+    // A worker that deregistered since it was chosen leaves these blank: the
+    // caller could not have reached it at any address.
+    let (ws_url, pipeline_name, pipeline_config_hash) = state
+        .workers
+        .get_mut(&chosen.id)
+        .map(|mut entry| {
+            let w = entry.value_mut();
+            w.capacity.active_sessions = w.capacity.active_sessions.saturating_add(1);
+            let raw_addr = w
+                .public_transport_address
+                .as_deref()
+                .or(w.transport_address.as_deref())
+                .unwrap_or(&w.address);
+            (
+                format!("ws://{}/ws", connectable_addr(raw_addr)),
+                w.pipeline_name.clone(),
+                w.pipeline_config_hash.clone(),
+            )
+        })
+        .unwrap_or_default();
     inner.leases.insert(
         lease_id.clone(),
         LeaseEntry {
@@ -370,9 +379,9 @@ fn grant_lease(
     inner.peaks.record(now, active.saturating_add(leased));
     AcquireDispatchResponse::Granted {
         worker_id: chosen.id.clone(),
-        ws_url: chosen.ws_url.clone(),
-        pipeline_name: chosen.pipeline_name.clone(),
-        pipeline_config_hash: chosen.pipeline_config_hash.clone(),
+        ws_url,
+        pipeline_name,
+        pipeline_config_hash,
         lease_id,
         expires_in_s: ttl_s,
     }

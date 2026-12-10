@@ -112,6 +112,21 @@ impl BinaryHeader {
         buf
     }
 
+    /// Encode this header followed by `samples` as little-endian PCM: the
+    /// same bytes as [`encode_pcm_i16`] passed to
+    /// [`encode_with_payload`](Self::encode_with_payload), built in one
+    /// buffer where that pair allocates and copies the audio twice.
+    pub fn encode_with_pcm(self, samples: &[i16]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(HEADER_SIZE + samples.len() * 2);
+        buf.push(self.msg_type);
+        buf.push(self.flags);
+        buf.extend_from_slice(&self.seq_num.to_le_bytes());
+        for &sample in samples {
+            buf.extend_from_slice(&sample.to_le_bytes());
+        }
+        buf
+    }
+
     /// Decode a header from a byte slice, returning the header and payload.
     pub fn decode(data: &[u8]) -> Result<(Self, &[u8]), TransportError> {
         if data.len() < HEADER_SIZE {

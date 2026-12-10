@@ -803,7 +803,12 @@ pub async fn tts_task(
             .flatten();
 
         // ── Step 2: stream audio frames immediately ──
+        // The fragment's audio is kept only for the audit record. Without an
+        // audit sink it is counted and passed on, not held: a long reply
+        // would otherwise sit in memory a second time for nobody.
+        let keep_fragment_audio = audit.is_some();
         let mut fragment_samples: Vec<i16> = Vec::new();
+        let mut frag_sample_count: usize = 0;
         let mut frag_channels: u16 = 1;
         let mut cancelled_mid_synthesis = false;
 
@@ -850,7 +855,10 @@ pub async fn tts_task(
                         } else {
                             f.samples
                         };
-                        fragment_samples.extend_from_slice(&samples);
+                        frag_sample_count += samples.len();
+                        if keep_fragment_audio {
+                            fragment_samples.extend_from_slice(&samples);
+                        }
 
                         // Drain any word boundaries that arrived so far.
                         if let Some(ref mut wrx) = word_rx {
@@ -890,7 +898,7 @@ pub async fn tts_task(
                                 return;
                             }
                         } else {
-                            let chunk = AudioChunk::audio(samples.clone(), target_rate)
+                            let chunk = AudioChunk::audio(samples, target_rate)
                                 .with_channels(frag_channels)
                                 .with_caption(pending_caption.take())
                                 .with_utterance_id(utterance_id);
@@ -979,7 +987,10 @@ pub async fn tts_task(
             .map(super::super::audio::resample::StreamingResampler::flush)
             .unwrap_or_default();
         if !tail_samples.is_empty() {
-            fragment_samples.extend_from_slice(&tail_samples);
+            frag_sample_count += tail_samples.len();
+            if keep_fragment_audio {
+                fragment_samples.extend_from_slice(&tail_samples);
+            }
             if let Some(target_samples) = fixed_chunk_samples {
                 rechunk_buffer.extend_from_slice(&tail_samples);
                 if !synth_clock
@@ -1023,9 +1034,9 @@ pub async fn tts_task(
             return;
         }
 
-        let audio_dur_ms =
-            (fragment_samples.len() as f64 / (target_rate as f64 * frag_channels as f64) * 1000.0)
-                .round() as u32;
+        let audio_dur_ms = (frag_sample_count as f64 / (target_rate as f64 * frag_channels as f64)
+            * 1000.0)
+            .round() as u32;
         let mut total_fragment_duration_ms = audio_dur_ms;
         if !collected_word_timings.is_empty()
             && let Some(last_word) = collected_word_timings.last()
@@ -1077,7 +1088,6 @@ pub async fn tts_task(
         }
 
         // Emit TTS fragment audit event.
-        let frag_sample_count = fragment_samples.len();
         if let Some(ref sink) = audit {
             sink.record(crate::audit::AuditEvent::TtsFragment {
                 utterance_id,

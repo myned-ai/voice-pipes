@@ -78,15 +78,15 @@ fn shipped_orchestrator_configs_parse_and_validate() {
     for (name, text) in [
         (
             "config/orchestrator.toml",
-            include_str!("../../../config/orchestrator.toml"),
+            include_str!("../../../../config/orchestrator.toml"),
         ),
         (
             "deploy/docker/config/orchestrator.toml",
-            include_str!("../../../deploy/docker/config/orchestrator.toml"),
+            include_str!("../../../../deploy/docker/config/orchestrator.toml"),
         ),
         (
             "examples/orchestrate/orchestrator.toml",
-            include_str!("../../../examples/orchestrate/orchestrator.toml"),
+            include_str!("../../../../examples/orchestrate/orchestrator.toml"),
         ),
     ] {
         let config: OrchestratorConfig =

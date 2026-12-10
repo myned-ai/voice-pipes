@@ -10,6 +10,7 @@ migration note.
 
 ### Changed
 
+- **Library errors are typed where callers decide on them:** `AuditStore` methods return `AuditStoreError` (`InvalidKey`, `Io`, `Backend`) in place of `anyhow::Error`, `config::load` returns `ConfigLoadError` (`NotFound`, `Read`, `Parse`), and `AudioPostProcessorError` has a `kind` (`Timeout` or `Failure`). Migration for code built on the engine: an `AuditStore` implementation returns `StoreResult<T>`, and a hand-built `AudioPostProcessorError` names its `kind`. Messages are unchanged, and each still converts into `anyhow::Error` with `?`.
 - **Closed config values are checked when the config is read:** `[dispatch] policy` (`least-connections`, `round-robin`, `random`), `[sessions.store] provider` (`memory`, `fs`, `sqlite`) and `[pipeline] log_format` (`compact`, `json`) refuse any other value at load. A misspelt `policy` used to mean `least-connections` without saying so; it now stops the orchestrator at startup, and an unknown `policy` on `GET /api/v1/dispatch` or `POST /api/v1/dispatch/acquire` is refused as a bad request. Migration: correct the spelling.
 - **`policy = "random"` applies to admission too:** `POST /api/v1/dispatch/acquire` and queued tickets used to treat `random` as `least-connections`; only `GET /api/v1/dispatch` honoured it.
 - **Orchestrator CORS fails closed:** an empty `cors_origins` now allows no cross-origin caller (it used to allow every origin), and an entry that is not an origin stops the orchestrator at startup. Migration: list the admin UI's origin, or set `cors_origins = ["*"]` to keep the old behaviour.
@@ -30,6 +31,8 @@ migration note.
 
 ### Fixed
 
+- **Audio post-processor timeouts are counted by what happened, not by the wording of the error:** a failure whose message mentioned a timeout was counted under `timeouts`, and a gRPC `DeadlineExceeded` from the processor under `failures`. Both are now counted correctly in the `audio_post:<name>` turn component.
+- **An empty file name on the audit download routes is a `400`,** as every other malformed name already was; it used to be a `500`.
 - **Barge-in kept playing while a stateful TTS session cancelled:** on a server barge-in the runner cancelled the synthesis session, waiting on its lock and on the provider, before it suppressed output and sent `ClearAudio`. Output is now suppressed and the client told to flush first, on server barge-in, client cancel and a superseded turn alike.
 - **Silence timeout not noticed while audio kept arriving:** the timer that re-asks the turn detector was started afresh on every pass of the recognition loop, so it never fired while microphone frames kept coming and the turn committed only once they stopped. It now ticks every 100 ms on its own clock.
 - **Recognition latency of zero that was never measured:** an utterance delivered whole in one chunk (audio and end marker together, as injected audio shorter than one chunk is) started no timer and reported `stt_latency` as `0`; it is now timed from that chunk like any other. A final for a turn that carried no audio, and every speech-to-speech turn, recorded `"latency_ms": 0` in `NNN_stt.json`; they now record `null`. Migration: readers of `NNN_stt.json` must accept `latency_ms: null`.

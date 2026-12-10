@@ -71,3 +71,25 @@ fn binary_header_seq_num_max() {
     let (decoded, _) = BinaryHeader::decode(&encoded).unwrap();
     assert_eq!(decoded.seq_num, u32::MAX);
 }
+
+/// The one-buffer encoder writes the bytes the two-step one does, for every
+/// length including none, and they decode back to the samples.
+#[test]
+fn encode_with_pcm_matches_the_two_step_encoding() {
+    let all: Vec<i16> = vec![0, 1, -1, i16::MAX, i16::MIN, 12_345, -12_345];
+    for len in 0..=all.len() {
+        let samples = all.get(..len).unwrap();
+        for header in [
+            BinaryHeader::audio_pcm(0, false, false),
+            BinaryHeader::audio_pcm(u32::MAX, true, true),
+        ] {
+            let one_buffer = header.encode_with_pcm(samples);
+            let two_step = header.encode_with_payload(&encode_pcm_i16(samples));
+            assert_eq!(one_buffer, two_step, "{len} samples");
+
+            let (decoded, payload) = BinaryHeader::decode(&one_buffer).unwrap();
+            assert_eq!(decoded.seq_num, header.seq_num);
+            assert_eq!(decode_pcm_i16(payload).unwrap(), samples);
+        }
+    }
+}
