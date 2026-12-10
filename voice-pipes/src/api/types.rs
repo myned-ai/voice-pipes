@@ -831,7 +831,7 @@ fn require_nonzero(key: &str, value: u64) -> anyhow::Result<()> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OrchestratorWorkersConfig {
     pub heartbeat_timeout_s: u64,
     pub reap_interval_s: u64,
@@ -866,7 +866,7 @@ impl Default for OrchestratorWorkersConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OrchestratorSessionsConfig {
     pub max_entries: usize,
     #[serde(default)]
@@ -884,7 +884,7 @@ impl Default for OrchestratorSessionsConfig {
 
 /// Configuration for the session/turn store backend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SessionPersistenceConfig {
     /// Backend for the session/turn index:
     /// - `"memory"` (default) — bounded in-RAM ring buffer, lost on restart.
@@ -907,7 +907,7 @@ impl Default for SessionPersistenceConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct DispatchConfig {
     /// Routing policy: "least-connections" (default), "round-robin", "random".
     pub policy: String,
@@ -929,7 +929,7 @@ impl Default for DispatchConfig {
 
 /// Admission control, per-tenant quota, and FIFO queue settings (`[dispatch.admission]`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AdmissionConfig {
     /// Enable admission quotas and queueing. Default `false` (unbounded local dev).
     pub enabled: bool,
@@ -1001,7 +1001,7 @@ impl AdmissionConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OrchestratorAuditConfig {
     pub shared_dir: PathBuf,
 }

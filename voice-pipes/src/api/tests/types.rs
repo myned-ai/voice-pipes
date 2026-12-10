@@ -51,3 +51,46 @@ fn a_bad_cors_origin_is_refused_at_load() {
     let err = cfg.validate().unwrap_err().to_string();
     assert!(err.contains("cors_origins"), "{err}");
 }
+
+/// A misspelt key in a nested table used to parse and leave the default in
+/// force, which reads as "my setting is ignored".
+#[test]
+fn a_misspelt_key_in_a_nested_orchestrator_table_is_an_error() {
+    for (table, key) in [
+        ("workers", "heartbeat_timeout"),
+        ("sessions", "max_entry"),
+        ("sessions.store", "providr"),
+        ("dispatch", "polcy"),
+        ("dispatch.admission", "max_concurent"),
+        ("audit", "enable"),
+    ] {
+        let toml = format!("[{table}]\n{key} = 1\n");
+        let error = toml::from_str::<OrchestratorConfig>(&toml)
+            .expect_err(&format!("[{table}] {key} should be refused"))
+            .to_string();
+        assert!(error.contains(key), "{table}.{key}: {error}");
+    }
+}
+
+/// The configs the repository ships must load under the strict tables.
+#[test]
+fn shipped_orchestrator_configs_parse_and_validate() {
+    for (name, text) in [
+        (
+            "config/orchestrator.toml",
+            include_str!("../../../config/orchestrator.toml"),
+        ),
+        (
+            "deploy/docker/config/orchestrator.toml",
+            include_str!("../../../deploy/docker/config/orchestrator.toml"),
+        ),
+        (
+            "examples/orchestrate/orchestrator.toml",
+            include_str!("../../../examples/orchestrate/orchestrator.toml"),
+        ),
+    ] {
+        let config: OrchestratorConfig =
+            toml::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"));
+        config.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
