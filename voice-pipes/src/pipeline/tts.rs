@@ -98,7 +98,7 @@ fn fixed_chunk_samples(
 /// follows the Open ASR Leaderboard / paper convention
 /// (`audio / wall`, higher = faster) and is also added to emitted audit
 /// events as the `rtfx` sibling field.
-pub fn compute_rtf(wall_duration_ms: f64, audio_duration_s: f64) -> f64 {
+pub(super) fn compute_rtf(wall_duration_ms: f64, audio_duration_s: f64) -> f64 {
     if audio_duration_s > 0.0 {
         let synth_s = wall_duration_ms / 1000.0;
         (synth_s / audio_duration_s * 100.0).round() / 100.0
@@ -113,7 +113,7 @@ pub fn compute_rtf(wall_duration_ms: f64, audio_duration_s: f64) -> f64 {
 /// paper (arXiv:2604.14493v2  3.2) and the Open ASR Leaderboard. Emit
 /// this alongside [`compute_rtf`] so future consumers have a single
 /// canonical "speed" number across STT and TTS.
-pub fn compute_rtfx(wall_duration_ms: f64, audio_duration_s: f64) -> f64 {
+pub(super) fn compute_rtfx(wall_duration_ms: f64, audio_duration_s: f64) -> f64 {
     let wall_s = wall_duration_ms / 1000.0;
     if wall_s > 0.0 {
         (audio_duration_s / wall_s * 100.0).round() / 100.0

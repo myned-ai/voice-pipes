@@ -7,7 +7,7 @@ use anyhow::Result;
 use dialoguer::{Confirm, Input, Password, Select, theme::ColorfulTheme};
 
 /// Interactive questions the wizard can ask.
-pub trait Prompt {
+pub(super) trait Prompt {
     /// Menu selection; returns the chosen item index.
     fn select(&self, prompt: &str, items: &[&str], default: usize) -> Result<usize>;
 
@@ -24,7 +24,7 @@ pub trait Prompt {
 
 /// Production implementation backed by `dialoguer`.
 #[derive(Debug, Default)]
-pub struct DialoguerPrompt;
+pub(super) struct DialoguerPrompt;
 
 impl Prompt for DialoguerPrompt {
     fn select(&self, prompt: &str, items: &[&str], default: usize) -> Result<usize> {

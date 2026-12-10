@@ -8,7 +8,7 @@ use crate::transport::{ErrorCode, ServerControl, ServerMessage, SessionConfig};
 
 use super::turn::TurnTracker;
 
-pub fn effective_output_chunking(
+pub(crate) fn effective_output_chunking(
     cfg: &PipelineConfig,
     client_config: &Option<SessionConfig>,
 ) -> Option<OutputChunkingConfig> {
@@ -39,7 +39,7 @@ pub fn effective_output_chunking(
     output_chunking
 }
 
-pub async fn inject_text_utterance(
+pub(crate) async fn inject_text_utterance(
     text: &str,
     tracker: &mut TurnTracker,
     text_utt_tx: &mpsc::Sender<crate::pipeline::Utterance>,
@@ -61,7 +61,7 @@ pub async fn inject_text_utterance(
     let _ = text_utt_tx.send(utterance).await;
 }
 
-pub fn handle_inject_audio(
+pub(crate) fn handle_inject_audio(
     session_id: &str,
     source: String,
     scenario_id: Option<String>,
@@ -154,7 +154,7 @@ pub(crate) const MAX_TTS_ONLY_IN_FLIGHT: usize = 4;
 /// it a client could start one synthesis, one buffered utterance and one WAV
 /// per frame it sent.
 #[derive(Debug, Clone)]
-pub struct TtsOnlyGate(Arc<tokio::sync::Semaphore>);
+pub(crate) struct TtsOnlyGate(Arc<tokio::sync::Semaphore>);
 
 impl Default for TtsOnlyGate {
     fn default() -> Self {
@@ -198,7 +198,7 @@ async fn store_tts_only_wav(
     .unwrap_or_else(|e| Err(format!("writing the wav panicked: {e}")))
 }
 
-pub fn handle_tts_only(
+pub(crate) fn handle_tts_only(
     session_id: String,
     request_id: String,
     text: String,

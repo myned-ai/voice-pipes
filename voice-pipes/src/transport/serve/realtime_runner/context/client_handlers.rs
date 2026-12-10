@@ -15,7 +15,7 @@ use super::*;
 const MAX_PENDING_INPUT_SECONDS: usize = 120;
 
 impl RealtimeSessionContext<'_> {
-    pub async fn handle_client_audio(
+    pub(crate) async fn handle_client_audio(
         &mut self,
         mut chunk: AudioChunk,
     ) -> Result<(), anyhow::Error> {
@@ -73,7 +73,7 @@ impl RealtimeSessionContext<'_> {
     /// a `ClearAudio` actually went out; with no turn to flush there is
     /// nothing in flight to suppress and nothing the client would ever
     /// acknowledge.
-    pub async fn handle_client_cancel(&mut self) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_client_cancel(&mut self) -> Result<(), anyhow::Error> {
         debug!(session_id = %self.session_id, "client cancel forwarded to realtime provider");
         // Cancel during the post-completion playback tail: no active turn
         // to flush, but the client stops playback and sends a
@@ -136,7 +136,10 @@ impl RealtimeSessionContext<'_> {
         self.cancel_turn().await
     }
 
-    pub async fn handle_client_ping(&mut self, timestamp_ms: u64) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_client_ping(
+        &mut self,
+        timestamp_ms: u64,
+    ) -> Result<(), anyhow::Error> {
         crate::transport::serve::gateway::shared_handlers::handle_ping(self.out_tx, timestamp_ms)
             .await;
         Ok(())
@@ -146,7 +149,7 @@ impl RealtimeSessionContext<'_> {
         clippy::needless_pass_by_value,
         reason = "runner dispatch hands the event over by value; the enum is trivially small"
     )]
-    pub fn handle_client_timing_report(
+    pub(crate) fn handle_client_timing_report(
         &mut self,
         utterance_id: u32,
         event: crate::transport::TimingEventKind,
@@ -179,7 +182,7 @@ impl RealtimeSessionContext<'_> {
         );
     }
 
-    pub async fn handle_client_playback_report(
+    pub(crate) async fn handle_client_playback_report(
         &mut self,
         utterance_id: u32,
         last_played_offset_ms: u32,
@@ -273,7 +276,7 @@ impl RealtimeSessionContext<'_> {
     /// Store client-reported playback health (underruns / inserted silence)
     /// for the turn record and write the `NNN_playback.json` capture
     /// artifact.
-    pub fn handle_client_playback_quality(
+    pub(crate) fn handle_client_playback_quality(
         &self,
         utterance_id: u32,
         health: crate::api::types::PlaybackHealth,
@@ -301,7 +304,7 @@ impl RealtimeSessionContext<'_> {
         clippy::unnecessary_wraps,
         reason = "fallible signature kept for uniformity with the sibling client handlers"
     )]
-    pub fn handle_client_playback_complete(
+    pub(crate) fn handle_client_playback_complete(
         &mut self,
         utterance_id: u32,
     ) -> Result<(), anyhow::Error> {
@@ -325,7 +328,7 @@ impl RealtimeSessionContext<'_> {
         Ok(())
     }
 
-    pub async fn handle_client_message(
+    pub(crate) async fn handle_client_message(
         &mut self,
         pm: PipelineMessage,
     ) -> Result<(), anyhow::Error> {
@@ -372,7 +375,7 @@ impl RealtimeSessionContext<'_> {
         Ok(())
     }
 
-    pub async fn flush_pending_user_transcript(&mut self) -> Result<(), anyhow::Error> {
+    pub(crate) async fn flush_pending_user_transcript(&mut self) -> Result<(), anyhow::Error> {
         if *self.pending_user_transcript_flushed {
             return Ok(());
         }

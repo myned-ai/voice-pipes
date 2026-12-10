@@ -106,7 +106,7 @@ fn push_post_chain_edges(
     });
 }
 
-pub fn build_pipeline_graph(cfg: Option<&PipelineConfig>) -> PipelineGraphResponse {
+pub(super) fn build_pipeline_graph(cfg: Option<&PipelineConfig>) -> PipelineGraphResponse {
     let Some(cfg) = cfg else {
         return PipelineGraphResponse {
             name: "unknown".to_string(),

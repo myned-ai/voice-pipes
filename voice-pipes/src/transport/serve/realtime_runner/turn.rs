@@ -21,7 +21,7 @@ use crate::realtime::{RealtimeClient, RealtimeProtocol, SessionConfig as Realtim
 /// *arrival* (often after response audio already started), so without
 /// this stamp the reader has no valid end-of-speech wallclock.
 #[derive(Debug, Clone, Copy)]
-pub struct RequestAnchor {
+pub(crate) struct RequestAnchor {
     pub instant: Instant,
     pub epoch_ms: u64,
     /// Where the anchor came from — on the wire as `ttfb_anchor_source`.
@@ -33,7 +33,7 @@ pub struct RequestAnchor {
 /// `e2e_perceived_ms` are instead of printing a proxy as if it were the
 /// user's end of speech.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AnchorSource {
+pub(crate) enum AnchorSource {
     /// The provider reported end-of-speech (`InputSpeechStopped`; `OpenAI`).
     ProviderSpeechStopped,
     /// Last input-transcript delta before the response (Gemini Live has no
@@ -50,7 +50,7 @@ pub enum AnchorSource {
 
 impl AnchorSource {
     /// Stable wire name.
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::ProviderSpeechStopped => "provider_speech_stopped",
             Self::InputTranscriptProxy => "input_transcript_proxy",
@@ -62,7 +62,7 @@ impl AnchorSource {
 
     /// Anchors the *provider* produced — the ones `provider_endpointing_ms`
     /// is measured against.
-    pub fn is_provider(self) -> bool {
+    pub(crate) fn is_provider(self) -> bool {
         matches!(
             self,
             Self::ProviderSpeechStopped | Self::InputTranscriptProxy
@@ -77,7 +77,7 @@ fn epoch_ms_now() -> u64 {
 }
 
 impl RequestAnchor {
-    pub fn now(source: AnchorSource) -> Self {
+    pub(crate) fn now(source: AnchorSource) -> Self {
         Self {
             instant: Instant::now(),
             epoch_ms: epoch_ms_now(),
@@ -86,7 +86,7 @@ impl RequestAnchor {
     }
 
     /// An anchor at an already-captured instant (vp observer stamps).
-    pub fn at(stamp: SpeechEndStamp, source: AnchorSource) -> Self {
+    pub(crate) fn at(stamp: SpeechEndStamp, source: AnchorSource) -> Self {
         Self {
             instant: stamp.instant,
             epoch_ms: stamp.epoch_ms,
@@ -97,7 +97,7 @@ impl RequestAnchor {
     /// An input-transcript proxy that landed with the model's first output
     /// (reply audio, text or a tool call) at `now`, rather than at the end
     /// of speech; see [`PROXY_WITH_REPLY_WINDOW`].
-    pub fn is_reply_time_proxy(&self, now: Instant) -> bool {
+    pub(crate) fn is_reply_time_proxy(&self, now: Instant) -> bool {
         self.source == AnchorSource::InputTranscriptProxy
             && now.saturating_duration_since(self.instant) <= PROXY_WITH_REPLY_WINDOW
     }
@@ -108,7 +108,7 @@ impl RequestAnchor {
 /// `vp_speech_end_epoch_ms`; the difference to a provider anchor is
 /// `provider_endpointing_ms`.
 #[derive(Debug, Clone, Copy)]
-pub struct SpeechEndStamp {
+pub(crate) struct SpeechEndStamp {
     pub instant: Instant,
     pub epoch_ms: u64,
     /// Level / noise floor / clipping of the speech that ended here,
@@ -120,10 +120,10 @@ pub struct SpeechEndStamp {
 
 /// Two observer segments whose gap is at most this are one utterance with
 /// a pause longer than the observer's hangover; their input stats pool.
-pub const SEGMENT_MERGE_GAP: std::time::Duration = std::time::Duration::from_millis(1_500);
+pub(crate) const SEGMENT_MERGE_GAP: std::time::Duration = std::time::Duration::from_millis(1_500);
 
 impl SpeechEndStamp {
-    pub fn now() -> Self {
+    pub(crate) fn now() -> Self {
         Self {
             instant: Instant::now(),
             epoch_ms: epoch_ms_now(),
@@ -136,7 +136,7 @@ impl SpeechEndStamp {
     /// `instant − speech_ms`; in-segment pauses make that later than the
     /// true start, so the gap is over- rather than under-estimated and a
     /// separate exchange is never merged.
-    pub fn absorb_earlier(&mut self, earlier: &Self) {
+    pub(crate) fn absorb_earlier(&mut self, earlier: &Self) {
         let (Some(stats), Some(prev)) = (self.input_audio.as_mut(), earlier.input_audio.as_ref())
         else {
             return;
@@ -154,18 +154,19 @@ impl SpeechEndStamp {
 /// A vp observer stamp older than this (relative to the turn's anchor or
 /// start) belongs to an earlier exchange and is dropped rather than
 /// reported as this turn's end of speech.
-pub const VP_SPEECH_END_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const VP_SPEECH_END_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// An input-transcript proxy at most this long before the model's first
 /// output arrived with the reply rather than at the end of speech. Gemini
 /// 2.5 streamed its input transcript during speech, 0.7 s or more ahead of
 /// the first output; `gemini-3.8-live` sends it 0–270 ms ahead.
-pub const PROXY_WITH_REPLY_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
+pub(crate) const PROXY_WITH_REPLY_WINDOW: std::time::Duration =
+    std::time::Duration::from_millis(400);
 
 /// Tracks one provider response (analogous to one "turn" in the classic
 /// pipeline) so the realtime runner can emit a `TurnMetricsSnapshot`
 /// shaped like `pipeline::realtime_descriptors()`.
-pub struct RealtimeTurn {
+pub(crate) struct RealtimeTurn {
     pub utterance_id: u32,
     pub started_at: Instant,
     /// Anchor for the time-to-first-byte measurement: the instant the
@@ -249,7 +250,7 @@ pub struct RealtimeTurn {
 /// One alignment-derived word with the session-cumulative audio offset
 /// (ms) at which it finishes being spoken.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AlignedWord {
+pub(crate) struct AlignedWord {
     pub word: String,
     pub end_ms: u64,
 }
@@ -264,7 +265,11 @@ pub struct AlignedWord {
 /// drift) — callers fall back to the estimate timeline. A word split
 /// across two audio chunks arrives as two partials ("Hel" + "lo");
 /// both match at the cursor without an intervening whitespace skip.
-pub fn truncate_aligned(words: &[AlignedWord], full_text: &str, played_ms: u64) -> Option<String> {
+pub(crate) fn truncate_aligned(
+    words: &[AlignedWord],
+    full_text: &str,
+    played_ms: u64,
+) -> Option<String> {
     if words.is_empty() {
         return None;
     }
@@ -292,7 +297,7 @@ pub fn truncate_aligned(words: &[AlignedWord], full_text: &str, played_ms: u64) 
 }
 
 impl RealtimeTurn {
-    pub fn new(utterance_id: u32, start_audio_ms: u64) -> Self {
+    pub(crate) fn new(utterance_id: u32, start_audio_ms: u64) -> Self {
         Self {
             utterance_id,
             started_at: Instant::now(),
@@ -323,14 +328,14 @@ impl RealtimeTurn {
     /// Instant from which time-to-first-byte is measured. Prefers the
     /// `ttfb_anchor` (end of user speech) and falls back to `started_at`
     /// (turn creation) when no anchor was captured.
-    pub fn ttfb_base(&self) -> Instant {
+    pub(crate) fn ttfb_base(&self) -> Instant {
         self.ttfb_anchor.map_or(self.started_at, |a| a.instant)
     }
 
     /// Current cumulative audio-output duration in milliseconds based
     /// on the deltas seen so far. Returns 0 before
     /// `output_sample_rate` is known.
-    pub fn audio_emitted_ms(&self) -> u64 {
+    pub(crate) fn audio_emitted_ms(&self) -> u64 {
         match self.output_sample_rate {
             Some(rate) if rate > 0 => self.audio_samples.saturating_mul(1000) / rate as u64,
             _ => 0,
@@ -341,7 +346,7 @@ impl RealtimeTurn {
     /// (in ms), return the prefix of `assistant_text` that had been
     /// emitted by that moment. Trims to a whitespace boundary when
     /// possible so the UI doesn't show a half-cut word.
-    pub fn truncate_text_at(&self, played_ms: u64) -> String {
+    pub(crate) fn truncate_text_at(&self, played_ms: u64) -> String {
         // Provider alignment (when present) is word-exact — prefer it.
         if let Some(exact) = truncate_aligned(&self.aligned_words, &self.assistant_text, played_ms)
         {
@@ -380,7 +385,7 @@ impl RealtimeTurn {
     /// [`crate::pipeline::realtime_descriptors`]. `input_audio_ms` is
     /// the total uplinked audio duration accumulated across the
     /// response window.
-    pub fn finish(
+    pub(crate) fn finish(
         self,
         interrupted: bool,
         input_audio_ms: u64,
@@ -501,7 +506,7 @@ impl RealtimeTurn {
 /// inside `flush_turn_as_interrupted` because the played-offset isn't
 /// known until the client tells us.
 #[derive(Debug, Clone)]
-pub struct PendingInterruption {
+pub(crate) struct PendingInterruption {
     pub utterance_id: u32,
     /// Full assistant text accumulated up to the cancel point. We
     /// fall back to this verbatim when the client doesn't tell us how
@@ -533,7 +538,7 @@ pub struct PendingInterruption {
 /// to the orchestrator) plus the [`PendingInterruption`] used to
 /// reconcile the client's eventual `PlaybackReport`.
 #[derive(Debug)]
-pub struct FlushedTurn {
+pub(crate) struct FlushedTurn {
     pub snapshot: TurnMetricsSnapshot,
     pub pending: PendingInterruption,
     pub user_transcript: Option<String>,
@@ -558,7 +563,7 @@ pub struct FlushedTurn {
 /// duration plus slack — so clients that never report playback can't
 /// leave a stale tail that flags long-after speech as a barge-in).
 #[derive(Debug)]
-pub struct PlaybackTail {
+pub(crate) struct PlaybackTail {
     pub pending: PendingInterruption,
     armed_at: std::time::Instant,
     max_live_ms: u64,
@@ -570,7 +575,7 @@ pub struct PlaybackTail {
 const PLAYBACK_TAIL_SLACK_MS: u64 = 2_000;
 
 impl PlaybackTail {
-    pub fn new(pending: PendingInterruption) -> Self {
+    pub(crate) fn new(pending: PendingInterruption) -> Self {
         let max_live_ms = pending.audio_emitted_ms + PLAYBACK_TAIL_SLACK_MS;
         Self {
             pending,
@@ -586,11 +591,11 @@ impl PlaybackTail {
     }
 
     /// Whether the client could plausibly still be playing this turn.
-    pub fn is_live(&self) -> bool {
+    pub(crate) fn is_live(&self) -> bool {
         u64::try_from(self.armed_at.elapsed().as_millis()).unwrap_or(u64::MAX) <= self.max_live_ms
     }
 
-    pub fn utterance_id(&self) -> u32 {
+    pub(crate) fn utterance_id(&self) -> u32 {
         self.pending.utterance_id
     }
 }
@@ -608,7 +613,7 @@ impl PlaybackTail {
     clippy::too_many_arguments,
     reason = "session-local channel/state handles; bundling them into a struct would duplicate RealtimeSessionContext for one call site"
 )]
-pub async fn flush_turn_as_interrupted(
+pub(crate) async fn flush_turn_as_interrupted(
     current_turn: &mut Option<RealtimeTurn>,
     input_audio_ms_acc: &mut u64,
     provider_label: &str,
@@ -723,14 +728,14 @@ pub async fn flush_turn_as_interrupted(
 /// a message the client has no reason to send. Only ever armed together
 /// with a `ClearAudio`: arming with nothing for the client to acknowledge
 /// would leave the session mute.
-pub struct SuppressGate {
+pub(crate) struct SuppressGate {
     flag: Arc<AtomicBool>,
     armed_for: parking_lot::Mutex<Option<u32>>,
 }
 
 impl SuppressGate {
     /// Wrap the flag the session pump polls.
-    pub fn new(flag: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(flag: Arc<AtomicBool>) -> Self {
         Self {
             flag,
             armed_for: parking_lot::Mutex::new(None),
@@ -738,13 +743,13 @@ impl SuppressGate {
     }
 
     /// Drop outbound audio until the flush of `utterance_id` is confirmed.
-    pub fn arm(&self, utterance_id: u32) {
+    pub(crate) fn arm(&self, utterance_id: u32) {
         *self.armed_for.lock() = Some(utterance_id);
         self.flag.store(true, Ordering::Release);
     }
 
     /// Let audio through again regardless of what was armed.
-    pub fn release(&self) {
+    pub(crate) fn release(&self) {
         *self.armed_for.lock() = None;
         self.flag.store(false, Ordering::Release);
     }
@@ -753,7 +758,7 @@ impl SuppressGate {
     /// gate when that confirmation covers the armed utterance (the same one
     /// or a later one); an older, stale confirmation leaves it armed.
     /// Returns whether the gate was released.
-    pub fn release_for(&self, utterance_id: u32) -> bool {
+    pub(crate) fn release_for(&self, utterance_id: u32) -> bool {
         let mut armed = self.armed_for.lock();
         match *armed {
             Some(target) if target <= utterance_id => {
@@ -787,7 +792,7 @@ impl SuppressGate {
 /// replaced before its terminal event arrived, must not be taken as "the
 /// provider is idle now".
 #[derive(Debug, Default)]
-pub struct ResponseTracker {
+pub(crate) struct ResponseTracker {
     active: bool,
     /// Id the provider gave the active response (`None` for providers
     /// without response ids, or before `ResponseStarted` arrived).
@@ -804,7 +809,7 @@ pub struct ResponseTracker {
 /// How a response terminal event (`ResponseCompleted` /
 /// `ResponseCancelled`) relates to what the runner is tracking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalVerdict {
+pub(crate) enum TerminalVerdict {
     /// The active response ended: finish its turn and release any queued
     /// agent work.
     Current,
@@ -817,24 +822,24 @@ pub enum TerminalVerdict {
 }
 
 impl ResponseTracker {
-    pub fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         self.active
     }
 
     /// The provider announced a response.
-    pub fn on_started(&mut self, response_id: Option<String>) {
+    pub(crate) fn on_started(&mut self, response_id: Option<String>) {
         self.active = true;
         self.active_id = response_id;
     }
 
     /// The runner asked the provider for a response (`response.create`).
-    pub fn on_created(&mut self) {
+    pub(crate) fn on_created(&mut self) {
         self.active = true;
     }
 
     /// The active response is about to be cancelled and immediately
     /// replaced: remember that its terminal event is still coming.
-    pub fn note_superseded(&mut self) {
+    pub(crate) fn note_superseded(&mut self) {
         if !self.active {
             return;
         }
@@ -845,7 +850,7 @@ impl ResponseTracker {
     }
 
     /// Classify a terminal event and update the active flag accordingly.
-    pub fn on_terminal(&mut self, response_id: Option<&str>) -> TerminalVerdict {
+    pub(crate) fn on_terminal(&mut self, response_id: Option<&str>) -> TerminalVerdict {
         if let Some(id) = response_id {
             if self.superseded_id.as_deref() == Some(id) {
                 self.superseded_id = None;
@@ -868,13 +873,13 @@ impl ResponseTracker {
 
     /// A completion the runner inferred itself (idle window on providers
     /// without an end-of-response event): whatever was tracked is over.
-    pub fn finish_inferred(&mut self) {
+    pub(crate) fn finish_inferred(&mut self) {
         *self = Self::default();
     }
 
     /// A fresh provider session after a reconnect: nothing from the old
     /// one is still running.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }
 }
@@ -885,15 +890,15 @@ impl ResponseTracker {
 /// question the user has moved on from. Bounded, oldest first out: a
 /// provider that withdraws calls the session never ran must not grow it.
 #[derive(Debug, Default)]
-pub struct WithdrawnCalls {
+pub(crate) struct WithdrawnCalls {
     ids: std::collections::VecDeque<String>,
 }
 
 impl WithdrawnCalls {
     /// How many withdrawn ids are remembered.
-    pub const CAPACITY: usize = 32;
+    pub(crate) const CAPACITY: usize = 32;
 
-    pub fn withdraw(&mut self, call_ids: impl IntoIterator<Item = String>) {
+    pub(crate) fn withdraw(&mut self, call_ids: impl IntoIterator<Item = String>) {
         for id in call_ids {
             if self.ids.len() == Self::CAPACITY {
                 self.ids.pop_front();
@@ -904,7 +909,7 @@ impl WithdrawnCalls {
 
     /// Whether `call_id` was withdrawn. Each id answers once: the call's
     /// result arrives once.
-    pub fn take(&mut self, call_id: &str) -> bool {
+    pub(crate) fn take(&mut self, call_id: &str) -> bool {
         match self.ids.iter().position(|id| id == call_id) {
             Some(at) => {
                 self.ids.remove(at);
@@ -915,7 +920,7 @@ impl WithdrawnCalls {
     }
 
     /// A fresh provider session after a reconnect: its calls are new.
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.ids.clear();
     }
 }
@@ -924,7 +929,7 @@ impl WithdrawnCalls {
 /// connection with its context: the latest token the provider issued,
 /// and whether a connection presenting one is still unacknowledged.
 #[derive(Debug, Default)]
-pub struct Resumption {
+pub(crate) struct Resumption {
     token: Option<voice_pipes_sdk::secrets::Secret>,
     /// A connection opened with the token has not yet had its session
     /// acknowledged.
@@ -933,7 +938,7 @@ pub struct Resumption {
 
 /// What a provider close means once [`Resumption`] has read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CloseReading {
+pub(crate) struct CloseReading {
     pub class: crate::realtime::protocol::CloseClass,
     /// The close refused a resumption: the token is spent, and the next
     /// connection starts afresh.
@@ -942,23 +947,23 @@ pub struct CloseReading {
 
 impl Resumption {
     /// The provider issued a token, superseding any before it.
-    pub fn issued(&mut self, token: voice_pipes_sdk::secrets::Secret) {
+    pub(crate) fn issued(&mut self, token: voice_pipes_sdk::secrets::Secret) {
         self.token = Some(token);
     }
 
-    pub fn can_resume(&self) -> bool {
+    pub(crate) fn can_resume(&self) -> bool {
         self.token.is_some()
     }
 
     /// The token for a new connection to present, if there is one. The
     /// connection counts as unacknowledged until [`confirmed`](Self::confirmed).
-    pub fn for_reconnect(&mut self) -> Option<voice_pipes_sdk::secrets::Secret> {
+    pub(crate) fn for_reconnect(&mut self) -> Option<voice_pipes_sdk::secrets::Secret> {
         self.unconfirmed = self.token.is_some();
         self.token.clone()
     }
 
     /// The provider acknowledged the connection's session.
-    pub fn confirmed(&mut self) {
+    pub(crate) fn confirmed(&mut self) {
         self.unconfirmed = false;
     }
 
@@ -967,7 +972,10 @@ impl Resumption {
     /// was acknowledged (a refusal can arrive without its close frame),
     /// spends the token and is answered by a fresh session; without a
     /// token to spend, a refusal is final. A fatal close stays fatal.
-    pub fn on_close(&mut self, class: crate::realtime::protocol::CloseClass) -> CloseReading {
+    pub(crate) fn on_close(
+        &mut self,
+        class: crate::realtime::protocol::CloseClass,
+    ) -> CloseReading {
         use crate::realtime::protocol::CloseClass;
         let refused = match class {
             CloseClass::Unresumable => true,
@@ -1003,7 +1011,7 @@ impl Resumption {
 /// reconnected client on success; the caller is responsible for
 /// gating audio + emitting wire-level events.
 #[cfg(feature = "realtime")]
-pub async fn try_reconnect(
+pub(crate) async fn try_reconnect(
     pipeline_cfg: &crate::config::PipelineConfig,
     session_cfg: &RealtimeSessionConfig,
     session_id: &str,

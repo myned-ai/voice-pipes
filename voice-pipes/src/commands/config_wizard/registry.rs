@@ -33,7 +33,7 @@ use serde::Deserialize;
 /// How a registry entry's `default_path` is interpreted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Layout {
+pub(crate) enum Layout {
     /// `default_path` is a directory; every file goes inside it.
     #[default]
     Dir,
@@ -42,7 +42,7 @@ pub enum Layout {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct WizardFile {
+pub(crate) struct WizardFile {
     pub name: String,
     pub url: String,
     #[serde(default)]
@@ -50,7 +50,7 @@ pub struct WizardFile {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct WizardComponent {
+pub(crate) struct WizardComponent {
     pub default_path: String,
     #[serde(default)]
     pub layout: Layout,
@@ -62,15 +62,15 @@ pub struct WizardComponent {
     pub in_default_set: bool,
 }
 
-pub type Registry = HashMap<String, WizardComponent>;
+pub(crate) type Registry = HashMap<String, WizardComponent>;
 
 /// The registry JSON compiled into the binary.
-pub const EMBEDDED_REGISTRY: &str = include_str!("../../../config/wizard_models.json");
+pub(crate) const EMBEDDED_REGISTRY: &str = include_str!("../../../config/wizard_models.json");
 
 /// Loads the registry: external `config/wizard_models.json` if present and
 /// valid, else the embedded copy (which is guaranteed to parse by tests),
 /// plus the download entries the registered plugins declare.
-pub fn load_model_registry() -> Registry {
+pub(crate) fn load_model_registry() -> Registry {
     let mut registry = load_registry_file();
     merge_plugin_downloads(&mut registry, super::plugin_wizard_choices());
     registry
@@ -100,7 +100,7 @@ fn load_registry_file() -> Registry {
 /// own name. An entry the registry file already has wins, so an operator can
 /// repoint a plugin's URLs without a rebuild; presets sharing a model add it
 /// once.
-pub fn merge_plugin_downloads(
+pub(crate) fn merge_plugin_downloads(
     registry: &mut Registry,
     choices: impl IntoIterator<Item = (String, voice_pipes_sdk::WizardChoice)>,
 ) {
@@ -115,7 +115,7 @@ pub fn merge_plugin_downloads(
 /// declares no downloads. A plain download is keyed by `provider` and
 /// defaults to the choice's first path field (no path field, no entry); a
 /// sidecar's model carries its own key and default location.
-pub fn plugin_component(
+pub(crate) fn plugin_component(
     provider: &str,
     choice: &voice_pipes_sdk::WizardChoice,
 ) -> Option<(String, WizardComponent)> {
@@ -174,7 +174,7 @@ pub struct DownloadSpec {
 }
 
 #[derive(Debug)]
-pub struct DownloadItem<'a> {
+pub(crate) struct DownloadItem<'a> {
     pub url: &'a str,
     pub dest: PathBuf,
 }
@@ -186,7 +186,7 @@ pub struct DownloadItem<'a> {
 /// For [`Layout::File`] entries, if the user redirected the primary file away
 /// from the registry's file name they are supplying their own model, so the
 /// whole entry is skipped.
-pub fn plan_missing_downloads<'a>(
+pub(crate) fn plan_missing_downloads<'a>(
     specs: &[DownloadSpec],
     registry: &'a Registry,
     root: &Path,
@@ -302,7 +302,7 @@ async fn remote_content_length(client: &reqwest::Client, url: &str) -> Option<u6
     resp.content_length()
 }
 
-pub async fn download_file(url: &str, dest: &Path) -> Result<()> {
+pub(crate) async fn download_file(url: &str, dest: &Path) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }

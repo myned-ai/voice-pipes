@@ -6,12 +6,12 @@ use super::types::{ConfigError, ConfigErrorKind, PipelineConfig, RealtimeProvide
 /// Longest system prompt, persona instruction or idle message accepted
 /// from the config. These strings go into every request or session; a
 /// longer body of material belongs in `knowledge_base_path`.
-pub const MAX_PROMPT_BYTES: usize = 32 * 1024;
+pub(super) const MAX_PROMPT_BYTES: usize = 32 * 1024;
 /// Caps on repeated tables that are instantiated per session.
-pub const MAX_TEXT_PROCESSORS: usize = 16;
-pub const MAX_POST_PROCESSORS: usize = 16;
-pub const MAX_AUDIO_FILTERS: usize = 16;
-pub const MAX_STATIC_CLIENT_TOOLS: usize = 64;
+pub(super) const MAX_TEXT_PROCESSORS: usize = 16;
+pub(super) const MAX_POST_PROCESSORS: usize = 16;
+pub(super) const MAX_AUDIO_FILTERS: usize = 16;
+pub(super) const MAX_STATIC_CLIENT_TOOLS: usize = 64;
 
 /// Validate a merged config. Returns a list of errors (empty = valid).
 pub fn validate(cfg: &PipelineConfig) -> Vec<ConfigError> {

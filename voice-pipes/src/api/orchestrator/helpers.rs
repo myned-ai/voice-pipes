@@ -10,7 +10,7 @@ use crate::audit::store::{AuditStore, StoredBlob};
 
 // ── Helpers ─────────────────────────────────────────────────
 
-pub fn worker_counts(state: &OrchestratorState) -> (usize, usize, usize, usize, usize) {
+pub(crate) fn worker_counts(state: &OrchestratorState) -> (usize, usize, usize, usize, usize) {
     let mut total = 0usize;
     let mut active = 0usize;
     let mut initializing = 0usize;
@@ -28,7 +28,7 @@ pub fn worker_counts(state: &OrchestratorState) -> (usize, usize, usize, usize, 
     (total, active, initializing, draining, dead)
 }
 
-pub fn compute_histogram(values: &[u64]) -> HistogramSummary {
+pub(crate) fn compute_histogram(values: &[u64]) -> HistogramSummary {
     if values.is_empty() {
         return HistogramSummary::default();
     }
@@ -55,7 +55,7 @@ pub fn compute_histogram(values: &[u64]) -> HistogramSummary {
     }
 }
 
-pub fn parse_audit_blobs(
+pub(crate) fn parse_audit_blobs(
     blobs: &[StoredBlob],
     session_filter: Option<&str>,
     type_filter: Option<&str>,
@@ -96,7 +96,7 @@ pub fn parse_audit_blobs(
     items
 }
 
-pub fn parse_tap_blobs(
+pub(crate) fn parse_tap_blobs(
     blobs: &[StoredBlob],
     label_filter: Option<&str>,
     tag_filter: Option<&str>,
@@ -144,7 +144,7 @@ pub fn parse_tap_blobs(
     items
 }
 
-pub async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
+pub(crate) async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
     if key.contains("..") {
         return (
             StatusCode::BAD_REQUEST,
@@ -201,7 +201,7 @@ pub async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
 }
 
 /// Recursively compare two JSON values, collecting all leaf differences.
-pub fn collect_diffs(
+pub(crate) fn collect_diffs(
     prefix: &str,
     a: &serde_json::Value,
     b: &serde_json::Value,

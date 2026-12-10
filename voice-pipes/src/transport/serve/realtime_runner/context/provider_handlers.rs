@@ -108,7 +108,7 @@ impl RealtimeSessionContext<'_> {
         }
     }
 
-    pub async fn handle_provider_audio_delta(
+    pub(crate) async fn handle_provider_audio_delta(
         &mut self,
         samples: Vec<i16>,
         sample_rate: u32,
@@ -207,7 +207,10 @@ impl RealtimeSessionContext<'_> {
         Ok(())
     }
 
-    pub async fn handle_provider_text_delta(&mut self, text: String) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_provider_text_delta(
+        &mut self,
+        text: String,
+    ) -> Result<(), anyhow::Error> {
         if *self.ignoring_stray_deltas {
             return Ok(());
         }
@@ -290,7 +293,7 @@ impl RealtimeSessionContext<'_> {
         Ok(())
     }
 
-    pub async fn handle_provider_input_transcript(
+    pub(crate) async fn handle_provider_input_transcript(
         &mut self,
         text: String,
         is_final: bool,
@@ -384,7 +387,7 @@ impl RealtimeSessionContext<'_> {
         clippy::too_many_lines,
         reason = "linear turn-finalisation sequence (withheld flush, audit, EOU sentinel, persistence, state)"
     )]
-    pub async fn handle_provider_response_completed(&mut self) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_provider_response_completed(&mut self) -> Result<(), anyhow::Error> {
         if *self.ignoring_stray_deltas {
             *self.ignoring_stray_deltas = false;
         }
@@ -629,7 +632,7 @@ impl RealtimeSessionContext<'_> {
     /// acknowledgement — nothing is sent and the gate is left alone: arming
     /// it here, after the client's `PlaybackComplete` had already released
     /// it, left every later response muted.
-    pub async fn handle_provider_response_cancelled(&mut self) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_provider_response_cancelled(&mut self) -> Result<(), anyhow::Error> {
         if *self.ignoring_stray_deltas {
             *self.ignoring_stray_deltas = false;
         }
@@ -683,7 +686,7 @@ impl RealtimeSessionContext<'_> {
 
     /// Completes immediately; it keeps the async fallible signature every
     /// provider handler shares, so the runner's dispatch stays uniform.
-    pub fn handle_provider_response_started(
+    pub(crate) fn handle_provider_response_started(
         &mut self,
     ) -> impl Future<Output = Result<(), anyhow::Error>> {
         *self.ignoring_stray_deltas = false;
@@ -777,7 +780,7 @@ impl RealtimeSessionContext<'_> {
     /// boundary is *inferred* from the next turn's events (ElevenLabs):
     /// their final turn — and with it a short single-exchange session —
     /// would otherwise never reach the session store.
-    pub fn flush_open_turn(&mut self, terminated: bool) {
+    pub(crate) fn flush_open_turn(&mut self, terminated: bool) {
         let Some(prev) = self.current_turn.take() else {
             return;
         };
@@ -815,13 +818,15 @@ impl RealtimeSessionContext<'_> {
     /// Record that the provider reported end-of-user-speech
     /// (`InputSpeechStopped`). Captures the TTFB anchor so the next
     /// assistant turn measures time-to-first-byte from this instant.
-    pub fn note_user_speech_end(&mut self) {
+    pub(crate) fn note_user_speech_end(&mut self) {
         if self.current_turn.is_none() {
             *self.request_anchor = Some(RequestAnchor::now(AnchorSource::ProviderSpeechStopped));
         }
     }
 
-    pub async fn handle_provider_input_speech_started(&mut self) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_provider_input_speech_started(
+        &mut self,
+    ) -> Result<(), anyhow::Error> {
         // New user speech: an identical final transcript from here on is
         // a genuine repeat, not a provider re-delivery.
         *self.last_flushed_user_transcript = None;
@@ -905,7 +910,10 @@ impl RealtimeSessionContext<'_> {
         clippy::unnecessary_wraps,
         reason = "all provider handlers share the fallible signature so the runner dispatch stays uniform"
     )]
-    pub fn handle_provider_item_added(&mut self, item_id: String) -> Result<(), anyhow::Error> {
+    pub(crate) fn handle_provider_item_added(
+        &mut self,
+        item_id: String,
+    ) -> Result<(), anyhow::Error> {
         if *self.ignoring_stray_deltas {
             return Ok(());
         }
@@ -925,7 +933,7 @@ impl RealtimeSessionContext<'_> {
         clippy::needless_pass_by_value,
         reason = "mirrors RealtimeEvent::ResponseUsage field-for-field; all provider handlers share the fallible signature"
     )]
-    pub fn handle_provider_usage(
+    pub(crate) fn handle_provider_usage(
         &mut self,
         response_id: Option<String>,
         total_tokens: u32,
@@ -1019,7 +1027,7 @@ impl RealtimeSessionContext<'_> {
         clippy::unnecessary_wraps,
         reason = "all provider handlers share the fallible signature so the runner dispatch stays uniform"
     )]
-    pub fn handle_provider_rate_limits(
+    pub(crate) fn handle_provider_rate_limits(
         &mut self,
         items: &[RateLimitInfo],
     ) -> Result<(), anyhow::Error> {
@@ -1070,7 +1078,7 @@ impl RealtimeSessionContext<'_> {
     /// and the client must receive it to correlate its result. The
     /// branch runs inline — it only emits a message, registers the
     /// call, and acks — so there is no task spawn per call.
-    pub async fn handle_provider_function_call(
+    pub(crate) async fn handle_provider_function_call(
         &mut self,
         call_id: String,
         name: String,
@@ -1262,7 +1270,7 @@ impl RealtimeSessionContext<'_> {
     /// [`handle_agent_event`](Self::handle_agent_event) (silent context
     /// injection, or a spoken confirmation when opted in), or `None`
     /// for interim phases and unknown/expired/duplicate ids.
-    pub fn resolve_client_tool_result(
+    pub(crate) fn resolve_client_tool_result(
         &mut self,
         call_id: &str,
         phase: crate::transport::ClientToolPhase,
@@ -1324,7 +1332,7 @@ impl RealtimeSessionContext<'_> {
                   splitting per-variant helpers would scatter the \
                   scheduling policy"
     )]
-    pub async fn handle_agent_event(
+    pub(crate) async fn handle_agent_event(
         &mut self,
         event: AgentEvent,
         responses: &mut ResponseTracker,
@@ -1530,7 +1538,7 @@ impl RealtimeSessionContext<'_> {
     /// Fire a previously-deferred `response.create` (the response that
     /// blocked it has completed). Called from the select loop's
     /// ResponseCompleted/Cancelled arms.
-    pub async fn request_deferred_kick(&mut self, responses: &mut ResponseTracker) {
+    pub(crate) async fn request_deferred_kick(&mut self, responses: &mut ResponseTracker) {
         if let Err(e) = self.client.create_response().await {
             warn!(
                 session_id = %self.session_id,
@@ -1560,7 +1568,7 @@ impl RealtimeSessionContext<'_> {
         responses.on_created();
     }
 
-    pub async fn handle_provider_error(
+    pub(crate) async fn handle_provider_error(
         &mut self,
         code: Option<String>,
         message: String,
@@ -1601,7 +1609,7 @@ impl RealtimeSessionContext<'_> {
         clippy::too_many_arguments,
         reason = "the close's facts, the loop's close counters, and what a reconnect needs"
     )]
-    pub async fn handle_provider_closed(
+    pub(crate) async fn handle_provider_closed(
         &mut self,
         code: Option<u16>,
         reason: String,
@@ -1842,7 +1850,7 @@ impl RealtimeSessionContext<'_> {
     /// quiet: move it to a new connection now, resumed, rather than lose
     /// the turn the close would cut into. Returns whether it moved; if not, the old connection carries
     /// on until the provider closes it, and the close is handled then.
-    pub async fn move_to_new_connection(
+    pub(crate) async fn move_to_new_connection(
         &mut self,
         rt_session_cfg: &RealtimeSessionConfig,
         state: &TransportState,

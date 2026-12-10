@@ -24,7 +24,7 @@ use super::pipeline_graph::build_pipeline_graph;
 
 // ── GET /api/v1/health ──────────────────────────────────────
 
-pub async fn health(
+pub(super) async fn health(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<OrchestratorHealthResponse>> {
     let uptime = state.start_time.elapsed().as_secs();
@@ -79,7 +79,7 @@ pub async fn health(
 
 /// Kubernetes liveness probe -- returns 200 if the orchestrator process is
 /// alive, 503 otherwise.
-pub async fn orch_liveness() -> impl IntoResponse {
+pub(super) async fn orch_liveness() -> impl IntoResponse {
     (
         StatusCode::OK,
         Json(serde_json::json!({ "status": "alive" })),
@@ -91,7 +91,9 @@ pub async fn orch_liveness() -> impl IntoResponse {
 /// Kubernetes readiness probe -- returns 200 when at least one active worker
 /// is registered and the orchestrator can route traffic.  Returns 503 when
 /// no workers are available.
-pub async fn orch_readiness(State(state): State<Arc<OrchestratorState>>) -> impl IntoResponse {
+pub(super) async fn orch_readiness(
+    State(state): State<Arc<OrchestratorState>>,
+) -> impl IntoResponse {
     let (_total, active, _initializing, _draining, _dead) = worker_counts(&state);
     if active == 0 {
         return (
@@ -113,7 +115,7 @@ pub async fn orch_readiness(State(state): State<Arc<OrchestratorState>>) -> impl
 
 // ── GET /api/v1/config ──────────────────────────────────────
 
-pub async fn orch_config(
+pub(super) async fn orch_config(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<serde_json::Value>> {
     let val = serde_json::json!({ "orchestrator": state.config });
@@ -122,7 +124,7 @@ pub async fn orch_config(
 
 // ── GET /api/v1/paths ──────────────────────────────────────────────
 
-pub async fn paths_config(
+pub(super) async fn paths_config(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<serde_json::Value>> {
     let mut captures_dir = None;
@@ -154,7 +156,7 @@ pub async fn paths_config(
 
 // ── GET /api/v1/config/pipeline ─────────────────────────────
 
-pub async fn pipeline_config(
+pub(super) async fn pipeline_config(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<serde_json::Value>> {
     // Return pipeline config from first registered worker
@@ -214,7 +216,7 @@ pub(super) fn parse_worker_pipeline_config(
     })
 }
 
-pub async fn pipeline_graph(
+pub(super) async fn pipeline_graph(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<PipelineQuery>,
 ) -> Json<ApiResponse<PipelineGraphResponse>> {
@@ -294,7 +296,7 @@ pub async fn pipeline_graph(
 
 // ── GET /api/v1/metrics ─────────────────────────────────────
 
-pub async fn metrics(
+pub(super) async fn metrics(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<MetricsQuery>,
 ) -> Json<ApiResponse<MetricsResponse>> {
@@ -410,7 +412,7 @@ fn page_offset(page: usize, per_page: usize) -> usize {
 
 // ── GET /api/v1/workers ─────────────────────────────────────
 
-pub async fn list_workers(
+pub(super) async fn list_workers(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<WorkersListResponse>> {
     let items: Vec<WorkerListItem> = state
@@ -439,7 +441,7 @@ pub async fn list_workers(
 
 // ── GET /api/v1/workers/{id} ────────────────────────────────
 
-pub async fn get_worker(
+pub(super) async fn get_worker(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -488,7 +490,7 @@ pub async fn get_worker(
 /// Empty `components` + `aggregate_health: None` means the worker has not
 /// yet sent component data (e.g. an old binary, or a worker that just
 /// registered and hasn't ticked the heartbeat loop yet).
-pub async fn get_worker_components(
+pub(super) async fn get_worker_components(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -518,7 +520,7 @@ pub async fn get_worker_components(
 /// UI's fleet-wide health panel without N follow-up requests. Workers that
 /// have not yet reported components are still included with empty data so
 /// the UI can show "no data yet" instead of dropping the row.
-pub async fn list_components(
+pub(super) async fn list_components(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<Vec<WorkerComponentsRollup>>> {
     let mut items: Vec<WorkerComponentsRollup> = state
@@ -570,7 +572,7 @@ fn collect_components_rollup(
 
 // ── POST /api/v1/workers/{id}/drain ─────────────────────────
 
-pub async fn drain_worker(
+pub(super) async fn drain_worker(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -699,7 +701,7 @@ fn worker_unreachable(worker_id: &str, what: &str, error: &reqwest::Error) -> Re
 /// The orchestrator does not validate or transform the body -- Layer 2's
 /// schema-driven validation runs inside the worker (and on the component
 /// server in the gRPC case).
-pub async fn proxy_worker_params(
+pub(super) async fn proxy_worker_params(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<serde_json::Value>,
@@ -768,7 +770,7 @@ fn probe_json_response(worker_id: &str, status: StatusCode, body: axum::body::By
 /// Separate from the POST proxy below because it takes no body and reads the
 /// worker's committed manifest, which is what stops a caller's fixture list
 /// drifting from the fixtures that actually exist.
-pub async fn proxy_worker_probe_fixtures(
+pub(super) async fn proxy_worker_probe_fixtures(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -802,7 +804,7 @@ pub async fn proxy_worker_probe_fixtures(
 /// Unlike the JSON proxies above, this passes the worker's content type
 /// through rather than stamping `application/json` on it: the body is a WAV,
 /// and relabelling it would make a browser refuse to play it.
-pub async fn proxy_worker_probe_audio(
+pub(super) async fn proxy_worker_probe_audio(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path((id, name)): axum::extract::Path<(String, String)>,
 ) -> Response {
@@ -857,7 +859,7 @@ pub async fn proxy_worker_probe_audio(
 /// `kind` is restricted here rather than forwarded blindly: it is caller input
 /// that becomes part of a URL, and an open proxy into a worker's debug surface
 /// is a larger thing than a probe.
-pub async fn proxy_worker_probe(
+pub(super) async fn proxy_worker_probe(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path((id, kind)): axum::extract::Path<(String, String)>,
     query: Query<std::collections::HashMap<String, String>>,
@@ -912,7 +914,7 @@ pub async fn proxy_worker_probe(
 
 // ── GET /api/v1/sessions ────────────────────────────────────
 
-pub async fn list_sessions(
+pub(super) async fn list_sessions(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<SessionsQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<SessionRecord>>> {
@@ -971,7 +973,7 @@ pub async fn list_sessions(
 
 // ── GET /api/v1/sessions/{id} ───────────────────────────────
 
-pub async fn get_session(
+pub(super) async fn get_session(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -992,7 +994,7 @@ pub async fn get_session(
 
 // ── GET /api/v1/sessions/{id}/turns ─────────────────────────
 
-pub async fn session_turns(
+pub(super) async fn session_turns(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -1013,7 +1015,7 @@ pub async fn session_turns(
 
 // ── GET /api/v1/turns ───────────────────────────────────────
 
-pub async fn list_turns(
+pub(super) async fn list_turns(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<SessionsQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<TurnRecord>>> {
@@ -1052,7 +1054,7 @@ pub async fn list_turns(
 
 // ── GET /api/v1/turns/{id} ──────────────────────────────────
 
-pub async fn get_turn(
+pub(super) async fn get_turn(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -1080,7 +1082,7 @@ fn select_dispatch_index<T>(
     })
 }
 
-pub async fn dispatch(
+pub(super) async fn dispatch(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<DispatchQuery>,
 ) -> Response {
@@ -1192,7 +1194,7 @@ pub async fn dispatch(
 
 // ── GET /api/v1/pipelines ───────────────────────────────────
 
-pub async fn list_pipelines(
+pub(super) async fn list_pipelines(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<PipelineGroupsResponse>> {
     let mut groups: std::collections::HashMap<String, PipelineGroup> =
@@ -1227,7 +1229,7 @@ pub async fn list_pipelines(
 
 // ── GET /api/v1/pipelines/diff ──────────────────────────────
 
-pub async fn pipeline_diff(
+pub(super) async fn pipeline_diff(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<DiffQuery>,
 ) -> Response {
@@ -1272,7 +1274,7 @@ pub async fn pipeline_diff(
 
 // ── GET /api/v1/audit/files ─────────────────────────────────
 
-pub async fn audit_files(
+pub(super) async fn audit_files(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<AuditFilesQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<AuditFileItem>>> {
@@ -1295,7 +1297,7 @@ pub async fn audit_files(
 
 // ── GET /api/v1/audit/files/{filename} ──────────────────────
 
-pub async fn audit_file_download(
+pub(super) async fn audit_file_download(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(filename): axum::extract::Path<String>,
 ) -> Response {
@@ -1304,7 +1306,7 @@ pub async fn audit_file_download(
 
 // ── GET /api/v1/audit/taps ──────────────────────────────────
 
-pub async fn audit_taps(
+pub(super) async fn audit_taps(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<AuditTapsQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<AuditTapItem>>> {
@@ -1329,7 +1331,7 @@ pub async fn audit_taps(
 
 // ── GET /api/v1/audit/taps/{filename} ───────────────────────
 
-pub async fn audit_tap_download(
+pub(super) async fn audit_tap_download(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(filename): axum::extract::Path<String>,
 ) -> Response {

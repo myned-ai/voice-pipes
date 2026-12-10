@@ -27,11 +27,11 @@
 use std::fmt::Write as _;
 
 /// Manifest file name, under `deploy/docker/config/`.
-pub const MANIFEST_FILE: &str = "stack-manifest.env";
+pub(super) const MANIFEST_FILE: &str = "stack-manifest.env";
 
 /// Flag files written by older wizard versions, superseded by the manifest.
 /// The wizard removes them so a stale flag can't confuse an old launcher.
-pub const LEGACY_FLAG_FILES: &[&str] = &[
+pub(super) const LEGACY_FLAG_FILES: &[&str] = &[
     ".llama-server-model",
     ".pocket-tts-enabled",
     ".vibevoice-enabled",
@@ -46,7 +46,7 @@ pub const LEGACY_FLAG_FILES: &[&str] = &[
         reason = "contract constant; consumed by the round-trip coverage tests"
     )
 )]
-pub const RESERVED_KEYS: &[&str] = &[
+pub(super) const RESERVED_KEYS: &[&str] = &[
     "COMPOSE_PROFILES",
     "SIDECAR_SERVICES",
     "REQUIRES_GPU",

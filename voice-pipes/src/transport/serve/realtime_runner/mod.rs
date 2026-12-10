@@ -7,9 +7,9 @@
 //! round-trip; this runner is essentially a bidirectional bridge
 //! between the transport session and the [`RealtimeClient`].
 
-pub mod context;
-pub mod endpoint_observer;
-pub mod turn;
+pub(super) mod context;
+pub(super) mod endpoint_observer;
+pub(super) mod turn;
 
 #[cfg(test)]
 #[path = "tests/suite/mod.rs"]
@@ -43,7 +43,7 @@ use turn::{PendingInterruption, PlaybackTail, RealtimeTurn};
     clippy::similar_names,
     reason = "single select-loop owning the whole session lifecycle; the opt_f32/opt_u32/opt_str helper trio is intentionally parallel"
 )]
-pub async fn run_realtime_session_inner(
+pub(super) async fn run_realtime_session_inner(
     session: Box<dyn TransportSession + Send>,
     state: &TransportState,
     proto: Box<dyn RealtimeProtocol>,

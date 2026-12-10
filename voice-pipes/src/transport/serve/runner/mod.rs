@@ -3,8 +3,8 @@
 //! Wires transport sessions into the voice pipeline, providing the
 //! full audio round-trip: client audio -> STT -> LLM -> TTS -> client audio.
 
-pub mod context;
-pub mod utils;
+pub(super) mod context;
+pub(super) mod utils;
 mod warmup;
 
 use std::sync::Arc;

@@ -377,7 +377,7 @@ pub struct PipelineSettings {
 // so external plugin crates can use it without depending on the binary.
 pub use voice_pipes_sdk::TextChunkingConfig;
 
-pub use crate::tts::normalize::TtsNormalizeConfig;
+pub(super) use crate::tts::normalize::TtsNormalizeConfig;
 
 fn default_min_utterance_chars() -> usize {
     2
@@ -746,7 +746,7 @@ fn default_output_chunk_frame_ms() -> u32 {
 /// startup rather than a target that silently never applies. A test in the
 /// console's backend reads this list out of the source and fails if the two
 /// drift apart.
-pub const GRADING_TARGET_KEYS: &[&str] = &[
+pub(super) const GRADING_TARGET_KEYS: &[&str] = &[
     "ttft_ms",
     "ttfb_ms",
     "tts_leading_silence_ms",
@@ -961,7 +961,7 @@ fn default_turn_mode() -> String {
 
 /// The silence that ends a turn when `[turn_detection] silence_timeout_ms`
 /// is not set, whether the section is there or not.
-pub const DEFAULT_SILENCE_TIMEOUT_MS: u64 = 1000;
+pub(super) const DEFAULT_SILENCE_TIMEOUT_MS: u64 = 1000;
 
 fn default_silence_timeout_ms() -> u64 {
     DEFAULT_SILENCE_TIMEOUT_MS

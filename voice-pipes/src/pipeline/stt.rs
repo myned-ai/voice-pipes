@@ -906,7 +906,7 @@ const WORKER_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Most mic audio retained for the current turn's capture. Sized in
 /// seconds of the incoming rate; the newest audio is kept.
-pub const MAX_AUDIT_BUFFER_SECONDS: usize = 120;
+pub(super) const MAX_AUDIT_BUFFER_SECONDS: usize = 120;
 
 /// The microphone audio waiting to be recorded with a turn, and where each
 /// utterance in it ends. Audio arrives ahead of the recogniser's answer, so

@@ -89,7 +89,7 @@ pub(crate) fn parse_extras_json(
 
 // ── Processor ───────────────────────────────────────────────
 
-pub struct GrpcPostProcessor {
+pub(super) struct GrpcPostProcessor {
     name: String,
     endpoint: String,
     client: AudioPostProcessorClient<AuthedChannel>,
@@ -187,7 +187,7 @@ impl AudioPostProcessor for GrpcPostProcessor {
 // ── Factory ─────────────────────────────────────────────────
 
 #[derive(Debug)]
-pub struct GrpcPostProcessorFactory;
+pub(super) struct GrpcPostProcessorFactory;
 
 impl GrpcPostProcessorFactory {
     fn endpoint(cfg: &AudioPostProcessorConfig) -> Option<String> {
