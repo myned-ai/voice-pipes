@@ -14,4 +14,5 @@ mod router;
 mod tests;
 pub mod tokens;
 
+pub use handlers::WorkerClient;
 pub use router::{build_cors, router};

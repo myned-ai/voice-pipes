@@ -598,6 +598,103 @@ pub async fn drain_worker(
     }
 }
 
+/// A registered worker's debug API as the proxy handlers reach it.
+struct WorkerProxy {
+    base: String,
+    client: reqwest::Client,
+}
+
+impl WorkerProxy {
+    /// The worker registered as `id`, or the response that says why it
+    /// cannot be reached: 404 for an unknown id, 500 when the orchestrator's
+    /// own credential cannot be put in a header.
+    fn to(state: &OrchestratorState, id: &str) -> Result<Self, Box<Response>> {
+        let Some(address) = state.workers.get(id).map(|w| w.value().address.clone()) else {
+            return Err(Box::new(
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(ApiResponse::<()>::not_found(format!(
+                        "Worker {id} not found"
+                    ))),
+                )
+                    .into_response(),
+            ));
+        };
+        let client = state
+            .worker_client
+            .get(&state.config.auth.internal_token_env)
+            .map_err(|e| Box::new(fleet_client_unavailable(&e)))?;
+        // The debug API listens on `address`; rewrite a wildcard bind to a
+        // host that can be connected to.
+        Ok(Self {
+            base: format!("http://{}", connectable_addr(&address)),
+            client,
+        })
+    }
+
+    /// A request to `path` on the worker, bounded by `timeout`.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        timeout: std::time::Duration,
+    ) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.base))
+            .timeout(timeout)
+    }
+}
+
+/// The one HTTP client every worker proxy shares, so proxied requests reuse
+/// connections instead of building a client (and a pool) per request. It
+/// carries the internal credential the worker debug surface enforces.
+#[derive(Debug, Default, Clone)]
+pub struct WorkerClient(std::sync::OnceLock<reqwest::Client>);
+
+impl WorkerClient {
+    fn get(&self, token_env: &str) -> Result<reqwest::Client, crate::api::auth::FleetClientError> {
+        if let Some(client) = self.0.get() {
+            return Ok(client.clone());
+        }
+        let auth = crate::api::auth::SurfaceAuth::resolve(token_env, "worker debug proxy");
+        // Each request sets its own bound; this one is only the ceiling.
+        let client = crate::api::auth::http_client_with_bearer_and_timeout(
+            &auth,
+            std::time::Duration::from_mins(5),
+        )?;
+        Ok(self.0.get_or_init(|| client).clone())
+    }
+}
+
+/// True for a bare file name that is safe to place in a URL path as is.
+fn plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// The 502 for a worker that did not answer. The error's Display carries the
+/// worker URL, so the caller gets the kind of failure and the log the detail.
+fn worker_unreachable(worker_id: &str, what: &str, error: &reqwest::Error) -> Response {
+    let kind = if error.is_timeout() {
+        "timed out"
+    } else if error.is_connect() {
+        "connection refused"
+    } else {
+        "request failed"
+    };
+    tracing::warn!(worker_id = %worker_id, error = %error, "{what} failed");
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(ApiResponse::<()>::internal_error(format!(
+            "worker {worker_id} unreachable: {kind}"
+        ))),
+    )
+        .into_response()
+}
+
 // ── PATCH /api/v1/workers/{id}/params ───────────────────────
 
 /// Transparent proxy: forwards the body to the worker's `PATCH /debug/params`.
@@ -610,63 +707,27 @@ pub async fn proxy_worker_params(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
-
-    // Worker debug API listens on `address`; rewrite to a connectable host.
-    let connect_host = connectable_addr(&address);
-    let url = format!("http://{connect_host}/debug/params");
-
-    // The worker debug surface enforces the shared internal credential;
-    // attach it so proxying keeps working when auth is on.
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker debug proxy",
-    );
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_secs(state.config.workers.proxy_timeout_s),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
-    };
-    let result = client.patch(&url).json(&body).send().await;
-    match result {
+    let sent = worker
+        .request(
+            reqwest::Method::PATCH,
+            "/debug/params",
+            state.proxy_timeout(),
+        )
+        .json(&body)
+        .send()
+        .await;
+    match sent {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let bytes = resp.bytes().await.unwrap_or_default();
             (status, [("content-type", "application/json")], bytes).into_response()
         }
-        Err(e) => {
-            // The error's Display carries the worker URL; the caller gets
-            // the kind of failure, the log gets the detail.
-            let kind = if e.is_timeout() {
-                "timed out"
-            } else if e.is_connect() {
-                "connection refused"
-            } else {
-                "request failed"
-            };
-            tracing::warn!(worker_id = %id, error = %e, "params proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable: {kind}"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "params proxy", &e),
     }
 }
 
@@ -714,47 +775,26 @@ pub async fn proxy_worker_probe_fixtures(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
-    let url = format!("http://{}/debug/probe/fixtures", connectable_addr(&address));
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker probe proxy",
-    );
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_secs(state.config.workers.proxy_timeout_s),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
-    };
-    match client.get(&url).send().await {
+    let sent = worker
+        .request(
+            reqwest::Method::GET,
+            "/debug/probe/fixtures",
+            state.proxy_timeout(),
+        )
+        .send()
+        .await;
+    match sent {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let bytes = resp.bytes().await.unwrap_or_default();
             probe_json_response(&id, status, bytes)
         }
-        Err(e) => {
-            tracing::warn!(worker_id = %id, error = %e, "fixture list proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "fixture list proxy", &e),
     }
 }
 
@@ -769,43 +809,29 @@ pub async fn proxy_worker_probe_audio(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path((id, name)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
-    };
     // The worker validates the name against the one shape its probe writes;
-    // this layer only refuses separators so the name cannot become a path.
-    if name.contains(['/', '\\']) || name.contains("..") {
+    // this layer keeps anything that could change the URL's meaning (a
+    // separator, `?`, `#`, `%`) out of the path it builds.
+    if !plain_file_name(&name) {
         return (
             StatusCode::BAD_REQUEST,
             Json(ApiResponse::<()>::bad_request("invalid audio name")),
         )
             .into_response();
     }
-    let url = format!(
-        "http://{}/debug/probe/audio/{name}",
-        connectable_addr(&address)
-    );
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker probe proxy",
-    );
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_secs(state.config.workers.proxy_timeout_s),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
-    match client.get(&url).send().await {
+    let sent = worker
+        .request(
+            reqwest::Method::GET,
+            &format!("/debug/probe/audio/{name}"),
+            state.proxy_timeout(),
+        )
+        .send()
+        .await;
+    match sent {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -818,16 +844,7 @@ pub async fn proxy_worker_probe_audio(
             let bytes = resp.bytes().await.unwrap_or_default();
             (status, [("content-type", content_type)], bytes).into_response()
         }
-        Err(e) => {
-            tracing::warn!(worker_id = %id, error = %e, "probe audio proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "probe audio proxy", &e),
     }
 }
 
@@ -861,34 +878,9 @@ pub async fn proxy_worker_probe(
             .into_response();
     }
 
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
-    };
-
-    let connect_host = connectable_addr(&address);
-    let url = format!("http://{connect_host}/debug/probe/{kind}");
-
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker probe proxy",
-    );
-    // A probe may load a model on its first call, which outlasts the ordinary
-    // proxy timeout; the worker caps its own run and frees the permit.
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_mins(3),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
 
     let content_type = if kind == "vad" || kind == "stt" {
@@ -896,8 +888,14 @@ pub async fn proxy_worker_probe(
     } else {
         "application/json"
     };
-    let result = client
-        .post(&url)
+    // A probe may load a model on its first call, which outlasts the ordinary
+    // proxy timeout; the worker caps its own run and frees the permit.
+    let result = worker
+        .request(
+            reqwest::Method::POST,
+            &format!("/debug/probe/{kind}"),
+            std::time::Duration::from_mins(3),
+        )
         .query(&query.0)
         .header("content-type", content_type)
         .body(body)
@@ -911,23 +909,7 @@ pub async fn proxy_worker_probe(
             let bytes = resp.bytes().await.unwrap_or_default();
             probe_json_response(&id, status, bytes)
         }
-        Err(e) => {
-            let kind_of_failure = if e.is_timeout() {
-                "timed out"
-            } else if e.is_connect() {
-                "connection refused"
-            } else {
-                "request failed"
-            };
-            tracing::warn!(worker_id = %id, probe = %kind, error = %e, "probe proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable: {kind_of_failure}"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "probe proxy", &e),
     }
 }
 

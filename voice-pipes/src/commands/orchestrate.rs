@@ -135,6 +135,7 @@ where
         tap_store: None,
         start_time: Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     });
 
     // Background task: mark silent workers dead, then remove them.

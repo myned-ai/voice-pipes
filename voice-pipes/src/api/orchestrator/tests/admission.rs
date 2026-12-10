@@ -61,6 +61,7 @@ fn state_with_admission(
         tap_store: None,
         start_time: std::time::Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     })
 }
 

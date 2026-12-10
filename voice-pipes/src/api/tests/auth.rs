@@ -157,6 +157,7 @@ async fn admin_token_cannot_call_internal_endpoints() {
         tap_store: None,
         start_time: std::time::Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     });
     let admin = protect_router(
         crate::api::orchestrator::router(Arc::clone(&state), Vec::new()),

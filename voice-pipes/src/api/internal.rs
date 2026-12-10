@@ -46,7 +46,28 @@ fn valid_worker_address(addr: &str, allowed_hosts: &[String]) -> bool {
     if host.is_empty() || port.parse::<u16>().is_err() {
         return false;
     }
-    allowed_hosts.is_empty() || allowed_hosts.iter().any(|h| h == host)
+    if allowed_hosts.iter().any(|h| h == host) {
+        return true;
+    }
+    // Link-local is where cloud metadata services live; no worker listens
+    // there, so it takes an explicit allowlist entry to advertise it.
+    allowed_hosts.is_empty() && !is_link_local(host)
+}
+
+/// True when `host` is a link-local IP literal (`169.254.0.0/16`,
+/// `fe80::/10`), with or without the brackets of an IPv6 authority.
+fn is_link_local(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+        }
+        Err(_) => false,
+    }
 }
 
 /// The host part of a validated `host:port` address.

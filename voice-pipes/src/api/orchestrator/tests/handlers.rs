@@ -1,4 +1,4 @@
-use super::{connectable_addr, probe_json_response};
+use super::{connectable_addr, plain_file_name, probe_json_response};
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -59,6 +59,7 @@ fn state_with(workers: Vec<WorkerRecord>) -> Arc<OrchestratorState> {
         tap_store: None,
         start_time: std::time::Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     })
 }
 
@@ -195,6 +196,7 @@ async fn params_proxy_gives_up_on_a_silent_worker() {
         tap_store: None,
         start_time: std::time::Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     });
 
     let started = std::time::Instant::now();
@@ -359,4 +361,37 @@ async fn burst_dispatch_round_robin_cycles_across_workers() {
     assert_ne!(chosen[0], chosen[1]);
     assert_eq!(chosen[0], chosen[2]);
     assert_eq!(chosen[1], chosen[3]);
+}
+
+/// The audio name becomes part of the URL the orchestrator calls with its
+/// internal credential, so nothing that changes a URL's meaning gets in.
+#[test]
+fn only_a_plain_file_name_reaches_the_probe_audio_url() {
+    assert!(plain_file_name(
+        "probe-tts-0b5f6c3e-6f0a-4c59-9d59-0d3c6a7b1e11.wav"
+    ));
+    for bad in [
+        "",
+        "..",
+        "a/b.wav",
+        "a\\b.wav",
+        "a.wav?x=1",
+        "a.wav#frag",
+        "%2e%2e%2fparams",
+        "a b.wav",
+        "a..wav",
+    ] {
+        assert!(!plain_file_name(bad), "{bad:?} should be refused");
+    }
+}
+
+#[tokio::test]
+async fn a_probe_audio_name_that_is_not_a_file_name_is_refused_before_any_request() {
+    let state = state_with(vec![worker("w1", "default", "127.0.0.1:1")]);
+    let resp = crate::api::orchestrator::handlers::proxy_worker_probe_audio(
+        State(state),
+        axum::extract::Path(("w1".to_string(), "%2e%2e%2fparams".to_string())),
+    )
+    .await;
+    assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
 }

@@ -751,6 +751,15 @@ pub struct OrchestratorState {
     pub tap_store: Option<Arc<dyn AuditStore>>,
     pub start_time: Instant,
     pub admission: Arc<crate::api::orchestrator::admission::AdmissionController>,
+    /// Shared client for requests proxied to workers.
+    pub worker_client: crate::api::orchestrator::WorkerClient,
+}
+
+impl OrchestratorState {
+    /// Bound on one ordinary proxied request to a worker.
+    pub(crate) fn proxy_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.config.workers.proxy_timeout_s)
+    }
 }
 
 // ── Orchestrator config ─────────────────────────────────────
@@ -805,6 +814,13 @@ impl OrchestratorConfig {
             self.workers.heartbeat_timeout_s,
         )?;
         require_nonzero("[workers] proxy_timeout_s", self.workers.proxy_timeout_s)?;
+        if self.auth.required && self.workers.allowed_hosts.is_empty() {
+            tracing::warn!(
+                "[auth] required = true with an empty [workers] allowed_hosts: the orchestrator \
+                 sends its internal credential to whatever address a worker registers; list the \
+                 worker hosts to pin it"
+            );
+        }
         crate::api::orchestrator::build_cors(&self.cors_origins).map(drop)
     }
 }
