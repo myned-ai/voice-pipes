@@ -5,6 +5,7 @@
 
 pub mod context;
 pub mod utils;
+mod warmup;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,6 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::audit::streaming::AuditEvent;
-use crate::component::HealthStatus;
 use crate::pipeline;
 use crate::pipeline::events::PipelineEvent;
 use crate::transport::session::TransportSession;
@@ -583,199 +583,71 @@ async fn run_session_inner(
         .await;
 
     // ── Component warm-ups ──────────────────────────────────
-    // Spawn STT / LLM / TTS warm-ups in parallel as background tasks.
-    // Goal: amortise the cold-start tax (TLS handshake + provider-side
-    // model load + voice-model load) off the user's first turn.  Each
-    // task is fire-and-forget -- the orchestration loop starts immediately
-    // and races against the first audio frame.  Per-component elapsed
-    // time is emitted as a `warmup_completed` audit trace event so the
-    // diagnostic report can show whether utt-0 actually overlapped a
-    // pending warm-up.  Default no-op trait impls mean providers without
-    // a meaningful warm-up cost effectively nothing.
-    fn emit_warmup(
-        audit: &Option<crate::audit::StreamingAuditSink>,
-        component: &str,
-        provider: &str,
-        elapsed_ms: u64,
-        ok: bool,
-        err: Option<String>,
-    ) {
-        if let Some(a) = audit {
-            a.record(crate::audit::AuditEvent::Trace(
-                crate::audit::TraceEvent::new(
-                    component,
-                    "warmup_completed",
-                    serde_json::json!({
-                        "component": component,
-                        "provider": provider,
-                        "elapsed_ms": elapsed_ms,
-                        "ok": ok,
-                        "error": err,
-                    }),
-                ),
-            ));
-        }
-    }
+    // Warm the STT, the TTS and the text processors in parallel, in the
+    // background, so the cold-start cost (TLS handshake, provider-side model
+    // load) is not paid on the user's first turn. The orchestration loop
+    // starts at once and races against the first audio frame; what each
+    // warm-up took goes to the capture (see `warmup`). A provider with
+    // nothing to warm has a no-op `warm_up` and costs nothing.
+    let warm = warmup::Reporter {
+        session_id: session_id.clone(),
+        out_tx: out_tx.clone(),
+        audit: streaming_audit.clone(),
+    };
 
     // Skipped entirely for text-input modes, which have no STT to warm.
     if let Some(stt_root) = stt_root.as_ref() {
-        // STT warm-up. A provider whose warm-up is per process was warmed by
-        // the worker at start and must not be warmed here, where it would
-        // hold an inference set against the caller's first utterance.
-        let stt_provider = Arc::clone(stt_root);
-        if stt_provider.warm_up_scope() == crate::stt::WarmUpScope::PerProcess {
-            emit_warmup(&streaming_audit, "stt", &stt_name, 0, true, None);
+        // A provider whose warm-up is per process was warmed by the worker
+        // at start and must not be warmed here, where it would hold an
+        // inference set against the caller's first utterance.
+        if stt_root.warm_up_scope() == crate::stt::WarmUpScope::PerProcess {
+            warm.already_warm(&warmup::Stage::STT, &stt_name);
         } else {
-            let audit = streaming_audit.clone();
-            let stt_label = stt_name.clone();
-            let warm_session_id = session_id.clone();
-            let out_tx_warm = out_tx.clone();
+            let (stt, name, warm) = (Arc::clone(stt_root), stt_name.clone(), warm.clone());
             tokio::spawn(async move {
-                let t0 = std::time::Instant::now();
-                let res = stt_provider.warm_up().await;
-                let elapsed = t0.elapsed().as_millis() as u64;
-                let (ok, err) = match res {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(e.to_string())),
-                };
-                tracing::debug!(
-                    session_id = %warm_session_id,
-                    component = "stt",
-                    provider = %stt_label,
-                    elapsed_ms = elapsed,
-                    ok,
-                    "stt warm-up done"
-                );
-                if let Some(reason) = err.as_deref() {
-                    // A failed warm-up means the backend is unreachable/unloaded.
-                    // Flip the component Unhealthy (so /health reports it) and warn
-                    // the client at connect time instead of waiting for the first
-                    // turn to fail.
-                    if let Some(component) = stt_provider.as_component() {
-                        component.set_health(HealthStatus::unhealthy(format!(
-                            "warm-up failed: {reason}"
-                        )));
-                    }
-                    let _ = out_tx_warm
-                        .send(ServerMessage::Control(ServerControl::Error {
-                            code: ErrorCode::SttWarmupFailed,
-                            message: format!("STT provider '{stt_label}' is unavailable: {reason}"),
-                            severity: ErrorSeverity::Warning,
-                            turn_id: None,
-                            component: Some(ErrorComponent::Stt),
-                        }))
-                        .await;
-                } else if let Some(component) = stt_provider.as_component() {
-                    // Warm-up succeeded: clear a prior warm-up/connection Unhealthy
-                    // mark so a recovered backend is reflected in /health. Leave
-                    // Degraded/Healthy (owned by the auto-degrader) untouched.
-                    if component.health().state == crate::component::HealthState::Unhealthy {
-                        component.set_health(HealthStatus::healthy());
-                    }
-                }
-                emit_warmup(&audit, "stt", &stt_label, elapsed, ok, err);
+                let started = std::time::Instant::now();
+                let result = stt.warm_up().await;
+                warm.finished(
+                    &warmup::Stage::STT,
+                    &name,
+                    started,
+                    result,
+                    stt.as_component(),
+                )
+                .await;
             });
         }
     }
     {
-        // TTS warm-up
-        let tts_provider = Arc::clone(&tts_root);
-        let audit = streaming_audit.clone();
-        let tts_label = tts_name.clone();
-        let warm_session_id = session_id.clone();
-        let out_tx_warm = out_tx.clone();
+        let (tts, name, warm) = (Arc::clone(&tts_root), tts_name.clone(), warm.clone());
         tokio::spawn(async move {
-            let t0 = std::time::Instant::now();
-            let res = tts_provider.warm_up().await;
-            let elapsed = t0.elapsed().as_millis() as u64;
-            let (ok, err) = match res {
-                Ok(()) => (true, None),
-                Err(e) => (false, Some(e.to_string())),
-            };
-            tracing::debug!(
-                session_id = %warm_session_id,
-                component = "tts",
-                provider = %tts_label,
-                elapsed_ms = elapsed,
-                ok,
-                "tts warm-up done"
-            );
-            if let Some(reason) = err.as_deref() {
-                // See the STT warm-up above: surface an unreachable TTS backend
-                // (e.g. the VibeVoice sidecar not running) at connect time.
-                if let Some(component) = tts_provider.as_component() {
-                    component
-                        .set_health(HealthStatus::unhealthy(format!("warm-up failed: {reason}")));
-                }
-                let _ = out_tx_warm
-                    .send(ServerMessage::Control(ServerControl::Error {
-                        code: ErrorCode::TtsWarmupFailed,
-                        message: format!("TTS provider '{tts_label}' is unavailable: {reason}"),
-                        severity: ErrorSeverity::Warning,
-                        turn_id: None,
-                        component: Some(ErrorComponent::Tts),
-                    }))
-                    .await;
-            } else if let Some(component) = tts_provider.as_component() {
-                // See the STT warm-up above: clear a prior warm-up Unhealthy
-                // mark on recovery.
-                if component.health().state == crate::component::HealthState::Unhealthy {
-                    component.set_health(HealthStatus::healthy());
-                }
-            }
-            emit_warmup(&audit, "tts", &tts_label, elapsed, ok, err);
+            let started = std::time::Instant::now();
+            let result = tts.warm_up().await;
+            warm.finished(
+                &warmup::Stage::TTS,
+                &name,
+                started,
+                result,
+                tts.as_component(),
+            )
+            .await;
         })
     };
     {
-        // Text-processor / LLM chain warm-up.  session_processors is an
-        // Arc<Vec<...>>, so we can share it with the background task.
-        let procs = Arc::clone(&session_processors);
-        let audit = streaming_audit.clone();
-        let warm_session_id = session_id.clone();
-        let out_tx_warm = out_tx.clone();
+        // One after another: a chain's processors often share a backend.
+        let processors = Arc::clone(&session_processors);
         tokio::spawn(async move {
-            for proc in procs.iter() {
-                let name = proc.name().to_string();
-                let t0 = std::time::Instant::now();
-                let res = proc.warm_up().await;
-                let elapsed = t0.elapsed().as_millis() as u64;
-                let (ok, err) = match res {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(e.to_string())),
-                };
-                tracing::debug!(
-                    session_id = %warm_session_id,
-                    component = "llm",
-                    processor = %name,
-                    elapsed_ms = elapsed,
-                    ok,
-                    "llm warm-up done"
-                );
-                if let Some(reason) = err.as_deref() {
-                    // See the STT warm-up above: surface an unreachable LLM
-                    // backend at connect time rather than on the first turn.
-                    if let Some(component) = proc.as_component() {
-                        component.set_health(HealthStatus::unhealthy(format!(
-                            "warm-up failed: {reason}"
-                        )));
-                    }
-                    let _ = out_tx_warm
-                        .send(ServerMessage::Control(ServerControl::Error {
-                            code: ErrorCode::LlmWarmupFailed,
-                            message: format!("text processor '{name}' is unavailable: {reason}"),
-                            severity: ErrorSeverity::Warning,
-                            turn_id: None,
-                            component: Some(ErrorComponent::Llm),
-                        }))
-                        .await;
-                } else if let Some(component) = proc.as_component() {
-                    // See the STT warm-up above: clear a prior warm-up Unhealthy
-                    // mark on recovery.
-                    if component.health().state == crate::component::HealthState::Unhealthy {
-                        component.set_health(HealthStatus::healthy());
-                    }
-                }
-                emit_warmup(&audit, "llm", &name, elapsed, ok, err);
+            for processor in processors.iter() {
+                let started = std::time::Instant::now();
+                let result = processor.warm_up().await;
+                warm.finished(
+                    &warmup::Stage::LLM,
+                    processor.name(),
+                    started,
+                    result,
+                    processor.as_component(),
+                )
+                .await;
             }
         })
     };

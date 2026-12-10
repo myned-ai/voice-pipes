@@ -243,3 +243,7 @@ readme = "README.md"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+# One codegen unit with thin LTO measured 4-8% faster on the audio hot paths
+# (voice-pipes/benches/hot_paths.rs) for a several-times longer build, which
+# is why it is here and not on `release`.
+codegen-units = 1
