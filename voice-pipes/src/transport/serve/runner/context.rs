@@ -216,29 +216,11 @@ impl ClassicSessionContext<'_> {
         }
         let already_complete = self.tracker.metrics_emitted;
 
+        // The listener first: stop audio going out and tell the client to
+        // flush what it holds. Cancelling the work behind it comes after,
+        // because a stateful synthesis session can take as long to cancel
+        // as its provider takes to answer.
         self.suppress_audio.store(true, Ordering::Release);
-        let _ = self.cancel_turn().await;
-        if let Some(ref manager) = self.spec_manager {
-            manager.cancel().await;
-        }
-
-        // Cancel stateful TTS session on client cancel
-        {
-            let mut s_lock = self.tts_session.lock().await;
-            if let Some(s) = s_lock.as_mut()
-                && let Err(e) = s.cancel().await
-            {
-                warn!(session_id = %self.session_id, error = %e, "failed to cancel stateful TTS session during client cancel");
-            }
-        }
-        self.tracker.last_interruption_trigger = Some(InterruptionTrigger::ClientCancel);
-        // Recorded once, by the session's event recorder (`session_events`).
-        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
-            utterance_id,
-            trigger: InterruptionTrigger::ClientCancel,
-            played_ms: None,
-        });
-        self.annotators.cancel(utterance_id);
         let _ = self
             .out_tx
             .send(ServerMessage::Control(ServerControl::ClearAudio {
@@ -247,6 +229,20 @@ impl ClassicSessionContext<'_> {
             }))
             .await;
         *self.barge_in_sent_at = Some(std::time::Instant::now());
+
+        let _ = self.cancel_turn().await;
+        if let Some(ref manager) = self.spec_manager {
+            manager.cancel().await;
+        }
+        self.cancel_tts_session("client cancel").await;
+        self.tracker.last_interruption_trigger = Some(InterruptionTrigger::ClientCancel);
+        // Recorded once, by the session's event recorder (`session_events`).
+        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
+            utterance_id,
+            trigger: InterruptionTrigger::ClientCancel,
+            played_ms: None,
+        });
+        self.annotators.cancel(utterance_id);
         if !already_complete {
             let mut metrics = turn::collect_metrics(self.metrics_rx, true, utterance_id).await;
             metrics
@@ -697,6 +693,26 @@ impl ClassicSessionContext<'_> {
         );
     }
 
+    /// Cancel the stateful synthesis session's response, if there is one.
+    ///
+    /// This waits for the session: on its lock, which the synthesis task
+    /// holds while it speaks, and on the provider acknowledging. Call it
+    /// after the listener has been served (output suppressed, client told
+    /// to flush), never before.
+    async fn cancel_tts_session(&self, during: &str) {
+        let mut session = self.tts_session.lock().await;
+        if let Some(s) = session.as_mut()
+            && let Err(e) = s.cancel().await
+        {
+            warn!(
+                session_id = %self.session_id,
+                error = %e,
+                during,
+                "failed to cancel stateful TTS session"
+            );
+        }
+    }
+
     pub async fn handle_server_barge_in(&mut self) {
         self.tracker.current_cancel = None;
         let barge_in_start = std::time::Instant::now();
@@ -714,36 +730,18 @@ impl ClassicSessionContext<'_> {
         };
         let played_ms_opt = is_early.then_some(0);
 
-        // Cancel stateful TTS session on server barge-in
-        {
-            let mut s_lock = self.tts_session.lock().await;
-            if let Some(s) = s_lock.as_mut()
-                && let Err(e) = s.cancel().await
-            {
-                warn!(session_id = %self.session_id, error = %e, "failed to cancel stateful TTS session during server barge-in");
-            }
-        }
-
         info!(
             session_id = %self.session_id,
             utterance_id = self.tracker.current_utterance_id,
             is_early,
             "server-side barge-in: utterance interrupted"
         );
+        // The listener first: stop audio going out and tell the client to
+        // flush what it holds. Cancelling the work behind it comes after,
+        // because a stateful synthesis session can take as long to cancel
+        // as its provider takes to answer, and the user is already talking.
         self.suppress_audio.store(true, Ordering::Release);
-        self.annotators.cancel(self.tracker.current_utterance_id);
-        if let Some(ref manager) = self.spec_manager {
-            manager.cancel().await;
-        }
         debug!(session_id = %self.session_id, "barge-in: suppress_audio = true");
-        self.tracker.last_interruption_trigger = Some(trigger.clone());
-        // Recorded once, by the session's event recorder (`session_events`).
-        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
-            utterance_id: self.tracker.current_utterance_id,
-            trigger: trigger.clone(),
-            played_ms: played_ms_opt,
-        });
-
         if !is_early {
             let _ = self
                 .out_tx
@@ -759,6 +757,19 @@ impl ClassicSessionContext<'_> {
                 "barge-in: ClearAudio sent to client"
             );
         }
+
+        self.annotators.cancel(self.tracker.current_utterance_id);
+        if let Some(ref manager) = self.spec_manager {
+            manager.cancel().await;
+        }
+        self.cancel_tts_session("server barge-in").await;
+        self.tracker.last_interruption_trigger = Some(trigger.clone());
+        // Recorded once, by the session's event recorder (`session_events`).
+        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
+            utterance_id: self.tracker.current_utterance_id,
+            trigger: trigger.clone(),
+            played_ms: played_ms_opt,
+        });
 
         if !already_complete {
             let mut metrics =
@@ -858,19 +869,6 @@ impl ClassicSessionContext<'_> {
         }
         self.annotators.cancel(prev_id);
 
-        {
-            let mut s_lock = self.tts_session.lock().await;
-            if let Some(s) = s_lock.as_mut()
-                && let Err(e) = s.cancel().await
-            {
-                warn!(
-                    session_id = %self.session_id,
-                    error = %e,
-                    "failed to cancel stateful TTS session while superseding turn"
-                );
-            }
-        }
-
         if sent_audio {
             let _ = self
                 .out_tx
@@ -880,6 +878,7 @@ impl ClassicSessionContext<'_> {
                 }))
                 .await;
         }
+        self.cancel_tts_session("superseded turn").await;
 
         let mut metrics = turn::collect_metrics(self.metrics_rx, true, prev_id).await;
         metrics

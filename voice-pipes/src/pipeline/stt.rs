@@ -56,6 +56,9 @@ pub async fn stt_task(
     // behind it — alive indefinitely.
     let mut audio_input_closed = false;
     let mut drain_deadline = tokio::time::Instant::now() + WORKER_JOIN_TIMEOUT;
+    // Ticks that came due while no turn was waiting are not made up for.
+    let mut silence_tick = tokio::time::interval(SILENCE_TICK);
+    silence_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -104,11 +107,12 @@ pub async fn stt_task(
                     worker.respawn().await;
                 }
             },
-            // After audio stops flowing (VAD end-of-utterance), the turn
-            // detector is never re-evaluated because no new STT results
-            // arrive. This timer polls while a turn has text, giving the
-            // detector a chance to fire once enough real silence has passed.
-            () = tokio::time::sleep(std::time::Duration::from_millis(100)),
+            // With no new result from the recogniser the turn detector is
+            // not asked again, so this tick asks it while a turn has text,
+            // giving it the chance to fire once enough silence has passed.
+            // The tick keeps its own time: a timer started afresh in each
+            // pass of this loop never fired while audio kept arriving.
+            _ = silence_tick.tick(),
                 if !task.turn.text.trim().is_empty() && task.turn.last_final_result.is_some() =>
             {
                 if !task.on_silence_tick(&sink).await {
@@ -173,6 +177,10 @@ const STT_FINAL_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(4
 /// `stt_timeout` and the recogniser is restarted, since one that answers
 /// nothing for this long will not answer the next utterance either.
 const STT_FINAL_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How often the turn detector is asked again while a turn has text and no
+/// new result is arriving. It bounds how late a silence timeout is noticed.
+const SILENCE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The STT task's state between events: the turn being heard, the audio
 /// conversion, and whether a final is overdue.

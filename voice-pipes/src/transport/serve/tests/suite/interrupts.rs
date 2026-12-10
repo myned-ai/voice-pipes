@@ -425,3 +425,113 @@ async fn collect_metrics_skips_stale_superseded_snapshot() {
     assert_eq!(got.utterance_id, 3);
     assert_eq!(got.total_ms, 190);
 }
+
+// ── Barge-in silences first, cancels the synthesiser after ──
+
+/// A stateful synthesis session whose `cancel` takes ten seconds, as one
+/// does when its provider socket is slow. On entry it notes what the
+/// runner had already done for the listener.
+struct SlowCancelSession {
+    suppress_audio: Arc<std::sync::atomic::AtomicBool>,
+    clear_audio_seen: Arc<std::sync::atomic::AtomicBool>,
+    /// `(output suppressed, ClearAudio delivered)` when `cancel` began.
+    at_cancel: Arc<parking_lot::Mutex<Option<(bool, bool)>>>,
+}
+
+#[async_trait::async_trait]
+impl crate::tts::TtsSession for SlowCancelSession {
+    async fn push_user_audio(
+        &mut self,
+        _frame: &crate::audio::AudioFrame,
+    ) -> Result<(), crate::tts::TtsError> {
+        Ok(())
+    }
+
+    async fn commit_user_turn(&mut self) -> Result<(), crate::tts::TtsError> {
+        Ok(())
+    }
+
+    async fn synthesize_turn(
+        &mut self,
+        _text: &str,
+        _hints: Option<&crate::tts::SynthesisHints>,
+        _tx: mpsc::Sender<crate::audio::AudioFrame>,
+    ) -> Result<(), crate::tts::TtsError> {
+        Ok(())
+    }
+
+    async fn cancel(&mut self) -> Result<(), crate::tts::TtsError> {
+        // Let the task reading the client's side of the channel run.
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        use std::sync::atomic::Ordering;
+        *self.at_cancel.lock() = Some((
+            self.suppress_audio.load(Ordering::Acquire),
+            self.clear_audio_seen.load(Ordering::Acquire),
+        ));
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        Ok(())
+    }
+
+    async fn close(self: Box<Self>) -> Result<(), crate::tts::TtsError> {
+        Ok(())
+    }
+}
+
+/// Run `interrupt` on a bed whose synthesis session is slow to cancel,
+/// and report what the listener already had when that cancel began.
+async fn listener_state_when_the_slow_cancel_began(
+    interrupt: impl AsyncFnOnce(&mut AgentTestBed),
+) -> (bool, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut bed = AgentTestBed::new(vec![]);
+    bed.fake_turn(7, TurnState::Speaking);
+
+    // Stand in for the client: note when `ClearAudio` reaches it.
+    let clear_audio_seen = Arc::new(AtomicBool::new(false));
+    let (out_tx, mut out_rx) = mpsc::channel(100);
+    bed.out_tx = out_tx;
+    let seen = Arc::clone(&clear_audio_seen);
+    tokio::spawn(async move {
+        while let Some(message) = out_rx.recv().await {
+            if matches!(
+                message,
+                ServerMessage::Control(ServerControl::ClearAudio { .. })
+            ) {
+                seen.store(true, Ordering::Release);
+            }
+        }
+    });
+
+    let at_cancel = Arc::new(parking_lot::Mutex::new(None));
+    *bed.tts_session.lock().await = Some(Box::new(SlowCancelSession {
+        suppress_audio: Arc::clone(&bed.suppress_audio),
+        clear_audio_seen,
+        at_cancel: Arc::clone(&at_cancel),
+    }));
+
+    interrupt(&mut bed).await;
+    at_cancel
+        .lock()
+        .expect("the interrupt cancels the synthesis session")
+}
+
+/// The listener is served before the synthesiser: output is suppressed and
+/// the client told to flush before the runner waits on a session that may
+/// take seconds to cancel. In the other order a barge-in keeps playing
+/// for as long as the provider takes to acknowledge.
+#[tokio::test(start_paused = true)]
+async fn a_server_barge_in_silences_before_it_cancels_the_synthesiser() {
+    let (suppressed, cleared) =
+        listener_state_when_the_slow_cancel_began(async |bed| bed.barge_in().await).await;
+    assert!(suppressed, "audio was still going out while the cancel ran");
+    assert!(cleared, "the client had not been told to flush yet");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_cancel_silences_before_it_cancels_the_synthesiser() {
+    let (suppressed, cleared) =
+        listener_state_when_the_slow_cancel_began(async |bed| bed.cancel().await).await;
+    assert!(suppressed, "audio was still going out while the cancel ran");
+    assert!(cleared, "the client had not been told to flush yet");
+}

@@ -842,6 +842,102 @@ async fn a_slow_recogniser_shows_in_stt_latency_however_the_audio_arrives() {
     }
 }
 
+/// Hears "still here" in the first chunk it is given, and nothing after.
+struct FinalOnFirstChunkStt;
+
+#[async_trait]
+impl SttProvider for FinalOnFirstChunkStt {
+    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
+        unimplemented!("streaming only")
+    }
+
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SttError> {
+        let mut said = false;
+        while audio_rx.recv().await.is_some() {
+            if !said {
+                said = true;
+                let _ = tx
+                    .send(TranscriptionResult::new("still here", true).with_confidence(Some(0.9)))
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    fn expected_sample_rate(&self) -> u32 {
+        16000
+    }
+    fn name(&self) -> &'static str {
+        "final-on-first-chunk-stt"
+    }
+    fn capabilities(&self) -> std::collections::HashSet<crate::stt::SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// The silence timer runs on its own clock, whatever else the task is
+/// doing. Here the microphone keeps delivering frames every 20 ms after
+/// the speech ended (a VAD passing its hangover through, stamped with when
+/// speech was last heard), and the turn still commits once the silence
+/// timeout has passed. A timer started afresh on every frame never got to
+/// fire while frames kept coming, and the turn waited for the audio to stop.
+#[tokio::test]
+async fn the_silence_timer_fires_while_audio_keeps_arriving() {
+    const SILENCE_TIMEOUT_MS: u64 = 200;
+    const FRAMES_FOR: std::time::Duration = std::time::Duration::from_millis(2_000);
+
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(64);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(
+        SILENCE_TIMEOUT_MS,
+    ));
+    tokio::spawn(stt_task(
+        mic_rx,
+        text_tx,
+        None,
+        Arc::new(FinalOnFirstChunkStt),
+        td,
+        None,
+        None,
+        0,
+        None,
+        None,
+    ));
+
+    let speech_ended = std::time::Instant::now();
+    let feeder = tokio::spawn(async move {
+        while speech_ended.elapsed() < FRAMES_FOR {
+            let frame =
+                AudioChunk::audio(vec![0i16; 320], 16000).with_last_speech_at(Some(speech_ended));
+            if mic_tx.send(frame).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+
+    let utt = tokio::time::timeout(
+        FRAMES_FOR + std::time::Duration::from_secs(5),
+        text_rx.recv(),
+    )
+    .await
+    .expect("an utterance")
+    .expect("the channel stays open");
+    let committed_after = speech_ended.elapsed();
+    assert_eq!(utt.text, "still here");
+    assert!(
+        !feeder.is_finished(),
+        "the turn committed only after the audio stopped, {committed_after:?} after speech ended"
+    );
+    feeder.abort();
+}
+
 #[tokio::test]
 async fn test_stt_watchdog_timer_correctness() {
     tokio::time::pause();
