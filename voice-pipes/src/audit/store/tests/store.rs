@@ -1,5 +1,4 @@
 use super::*;
-use std::path::Path;
 
 #[tokio::test]
 async fn local_fs_put_get_list() {
@@ -410,7 +409,7 @@ fn mk_session(id: &str, status: SessionStatus) -> SessionRecord {
 }
 
 #[cfg(feature = "session-sqlite")]
-fn rm_db(path: &Path) {
+fn rm_db(path: &std::path::Path) {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("db-wal"));
     let _ = std::fs::remove_file(path.with_extension("db-shm"));
