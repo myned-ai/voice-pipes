@@ -127,7 +127,8 @@ pub struct SttProbeResponse {
     pub input_duration_ms: u64,
     pub processing_ms: f64,
     /// Audio seconds per wall second. Below 1.0 means slower than real time.
-    pub rtfx: f64,
+    /// `null` when no processing time was measured.
+    pub rtfx: Option<f64>,
     /// True when the transcript holds no alphanumeric character -- speech went
     /// in and nothing came back. Called out here so a caller does not have to
     /// eyeball `".."` and decide what it means.
@@ -140,7 +141,9 @@ pub struct TtsProbeResponse {
     pub chars: usize,
     pub audio_duration_ms: u64,
     pub synthesis_ms: f64,
-    pub rtf: f64,
+    /// Synthesis time over audio duration. `null` when no audio came back:
+    /// there is no ratio to report, and `0` would read as instant.
+    pub rtf: Option<f64>,
     pub sample_rate: u32,
     /// Name of the synthesised audio, fetchable via
     /// `GET /debug/probe/audio/{name}`. Not inlined: a reply of any length
@@ -284,6 +287,14 @@ pub async fn probe_fixtures() -> Result<Json<serde_json::Value>, ProbeError> {
 
 /// Prefix every probe-written audio file carries.
 const PROBE_AUDIO_PREFIX: &str = "probe-tts-";
+
+/// `numerator / denominator`, or `None` when the denominator is not a
+/// positive number. A ratio over nothing is missing, not 0: an `rtf` of 0
+/// reads as instant synthesis and an `rtfx` of 0 as a recogniser that never
+/// finished.
+fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
+    (denominator > 0.0).then(|| numerator / denominator)
+}
 
 /// Is `name` exactly a file the TTS probe could have written?
 ///
@@ -595,11 +606,7 @@ pub async fn probe_stt(
         transcript,
         input_duration_ms,
         processing_ms,
-        rtfx: if processing_ms > 0.0 {
-            input_duration_ms as f64 / processing_ms
-        } else {
-            0.0
-        },
+        rtfx: ratio(input_duration_ms as f64, processing_ms),
     })))
 }
 
@@ -660,11 +667,7 @@ pub async fn probe_tts(
         chars: input.text.chars().count(),
         audio_duration_ms,
         synthesis_ms,
-        rtf: if audio_duration_ms > 0 {
-            synthesis_ms / audio_duration_ms as f64
-        } else {
-            0.0
-        },
+        rtf: ratio(synthesis_ms, audio_duration_ms as f64),
         sample_rate: frame.sample_rate,
         audio_file,
     })))
@@ -723,6 +726,28 @@ pub async fn probe_llm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ratio over nothing is missing. `0` would read as instant synthesis
+    /// (`rtf`) or as a recogniser that never finished (`rtfx`).
+    #[test]
+    fn a_ratio_without_a_denominator_is_missing_not_zero() {
+        assert_eq!(ratio(250.0, 1000.0), Some(0.25));
+        assert_eq!(ratio(250.0, 0.0), None);
+        assert_eq!(ratio(0.0, 0.0), None);
+        assert_eq!(ratio(0.0, 1000.0), Some(0.0));
+
+        let json = serde_json::to_value(TtsProbeResponse {
+            provider: "p".into(),
+            chars: 2,
+            audio_duration_ms: 0,
+            synthesis_ms: 40.0,
+            rtf: ratio(40.0, 0.0),
+            sample_rate: 16_000,
+            audio_file: None,
+        })
+        .unwrap();
+        assert!(json["rtf"].is_null(), "{json}");
+    }
 
     #[test]
     fn a_transcript_of_punctuation_counts_as_empty() {

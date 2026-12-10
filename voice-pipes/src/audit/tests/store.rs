@@ -197,8 +197,8 @@ async fn in_memory_session_store() {
             .await;
     }
 
-    assert_eq!(store.total_processed().await, 5);
-    assert_eq!(store.errors_total().await, 1);
+    assert_eq!(store.total_processed().await, Some(5));
+    assert_eq!(store.errors_total().await, Some(1));
 
     // Only 3 entries kept (newest first)
     let entries = store.entries().await;
@@ -460,8 +460,8 @@ async fn sqlite_session_store_roundtrip() {
             .push(mk_turn(&format!("t-{i}"), "sess-0", status))
             .await;
     }
-    assert_eq!(store.total_processed().await, 4);
-    assert_eq!(store.errors_total().await, 1);
+    assert_eq!(store.total_processed().await, Some(4));
+    assert_eq!(store.errors_total().await, Some(1));
     assert_eq!(store.turns_for_session("sess-0").await.len(), 4);
     assert!(store.find("t-1").await.is_some());
 
@@ -469,14 +469,14 @@ async fn sqlite_session_store_roundtrip() {
     store
         .push(mk_turn("t-0", "sess-0", SessionStatus::Completed))
         .await;
-    assert_eq!(store.total_processed().await, 4);
-    assert_eq!(store.errors_total().await, 0);
+    assert_eq!(store.total_processed().await, Some(4));
+    assert_eq!(store.errors_total().await, Some(0));
 
     // Reopen the file: data must survive the restart.
     drop(store);
     let reopened = SqliteSessionStore::new(path.clone(), 100).unwrap();
     assert_eq!(reopened.sessions(None, 10, 0).await.len(), 3);
-    assert_eq!(reopened.total_processed().await, 4);
+    assert_eq!(reopened.total_processed().await, Some(4));
 
     drop(reopened);
     rm_db(&path);
@@ -884,4 +884,27 @@ async fn concurrent_turn_counts_are_all_kept() {
     let stored = store.find_session("s1").await.expect("session");
     assert_eq!(stored.turn_count, 40);
     assert!(!store.increment_turn_count("missing").await);
+}
+
+/// A count the store cannot read is unknown. It used to come back as 0,
+/// which a dashboard shows as "no turns, no errors".
+#[cfg(feature = "session-sqlite")]
+#[tokio::test]
+async fn a_failed_sqlite_count_is_unknown_not_zero() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sessions.db");
+    let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
+    store
+        .push(mk_turn("t1", "s1", SessionStatus::Completed))
+        .await;
+    assert_eq!(store.total_processed().await, Some(1));
+    assert_eq!(store.errors_total().await, Some(0));
+
+    // Break the table from a second connection.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE turns;")
+        .unwrap();
+    assert_eq!(store.total_processed().await, None);
+    assert_eq!(store.errors_total().await, None);
 }

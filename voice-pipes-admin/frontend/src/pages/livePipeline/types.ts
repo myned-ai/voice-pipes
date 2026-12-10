@@ -12,7 +12,7 @@ export interface HealthSnapshot {
   uptime_s?: number;
   version?: string;
   workers?: { total: number; active: number; initializing?: number; draining: number; dead: number };
-  sessions?: { total_processed: number; active: number; errors_total: number };
+  sessions?: { total_processed: number | null; active: number; errors_total: number | null };
 }
 
 /** `HistogramSummary` — every field is a u64 on the wire. */

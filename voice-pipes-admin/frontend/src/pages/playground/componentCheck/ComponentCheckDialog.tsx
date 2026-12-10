@@ -280,7 +280,7 @@ export default function ComponentCheckDialog({
         // The probe transcribes the whole input, so what it misses is its own.
         assessment = assessStt(r, expectedText, { inputWasSegmented: false });
         output = r.transcript;
-        detail = `${r.provider} · ${Math.round(r.processing_ms)} ms · rtfx ${r.rtfx.toFixed(1)}`;
+        detail = `${r.provider} · ${Math.round(r.processing_ms)} ms · rtfx ${r.rtfx != null ? r.rtfx.toFixed(1) : "—"}`;
       } else if (kind === "tts") {
         const r = data as TtsResult;
         assessment = assessTts(r);

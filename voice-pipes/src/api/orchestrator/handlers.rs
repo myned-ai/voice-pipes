@@ -371,10 +371,7 @@ pub async fn metrics(
         tts: ComponentMetrics {
             latency_ms: compute_histogram(&tts_latencies),
         },
-        audit: AuditMetrics {
-            records_total: 0,
-            records_dropped: 0,
-        },
+        audit: AuditMetrics::default(),
         components: collect_components_rollup(&state, q.worker_id.as_deref()),
     };
 

@@ -332,10 +332,12 @@ pub trait SessionStore: Send + Sync + std::fmt::Debug + 'static {
     async fn find(&self, id: &str) -> Option<TurnRecord>;
 
     /// Total number of turns recorded since startup.
-    async fn total_processed(&self) -> u64;
+    /// `None` when the store could not be read: an unknown count is not 0.
+    async fn total_processed(&self) -> Option<u64>;
 
-    /// Total number of turns that ended in error.
-    async fn errors_total(&self) -> u64;
+    /// Total number of turns that ended in error. `None` when the store
+    /// could not be read.
+    async fn errors_total(&self) -> Option<u64>;
 }
 
 // ── LocalFsAuditStore ───────────────────────────────────────
@@ -807,12 +809,12 @@ impl SessionStore for FsSessionStore {
         self.turns.read().iter().find(|s| s.id == id).cloned()
     }
 
-    async fn total_processed(&self) -> u64 {
-        self.total_processed.load(Ordering::Relaxed)
+    async fn total_processed(&self) -> Option<u64> {
+        Some(self.total_processed.load(Ordering::Relaxed))
     }
 
-    async fn errors_total(&self) -> u64 {
-        self.errors_total.load(Ordering::Relaxed)
+    async fn errors_total(&self) -> Option<u64> {
+        Some(self.errors_total.load(Ordering::Relaxed))
     }
 }
 
@@ -944,12 +946,12 @@ impl SessionStore for InMemorySessionStore {
         self.entries.read().iter().find(|s| s.id == id).cloned()
     }
 
-    async fn total_processed(&self) -> u64 {
-        self.total_processed.load(Ordering::Relaxed)
+    async fn total_processed(&self) -> Option<u64> {
+        Some(self.total_processed.load(Ordering::Relaxed))
     }
 
-    async fn errors_total(&self) -> u64 {
-        self.errors_total.load(Ordering::Relaxed)
+    async fn errors_total(&self) -> Option<u64> {
+        Some(self.errors_total.load(Ordering::Relaxed))
     }
 }
 
@@ -1075,6 +1077,25 @@ mod sqlite {
                 max_entries,
                 session_updates: tokio::sync::Mutex::new(()),
             })
+        }
+
+        /// Run a `COUNT(*)` query. `None` when it fails: the failure is
+        /// logged and the caller reports the count as unknown, not as 0.
+        async fn count_turns(&self, sql: &'static str) -> Option<u64> {
+            let conn = Arc::clone(&self.conn);
+            tokio::task::spawn_blocking(move || {
+                let conn = conn.lock();
+                match conn.query_row(sql, [], |r| r.get::<_, i64>(0)) {
+                    Ok(count) => u64::try_from(count).ok(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, sql, "sqlite count failed");
+                        None
+                    }
+                }
+            })
+            .await
+            .ok()
+            .flatten()
         }
 
         /// Deserialize the `data` JSON column for each row of a query.
@@ -1495,30 +1516,13 @@ mod sqlite {
             .unwrap_or(None)
         }
 
-        async fn total_processed(&self) -> u64 {
-            let conn = Arc::clone(&self.conn);
-            tokio::task::spawn_blocking(move || {
-                let conn = conn.lock();
-                conn.query_row("SELECT COUNT(*) FROM turns", [], |r| r.get::<_, i64>(0))
-                    .unwrap_or(0) as u64
-            })
-            .await
-            .unwrap_or(0)
+        async fn total_processed(&self) -> Option<u64> {
+            self.count_turns("SELECT COUNT(*) FROM turns").await
         }
 
-        async fn errors_total(&self) -> u64 {
-            let conn = Arc::clone(&self.conn);
-            tokio::task::spawn_blocking(move || {
-                let conn = conn.lock();
-                conn.query_row(
-                    "SELECT COUNT(*) FROM turns WHERE status = 'error'",
-                    [],
-                    |r| r.get::<_, i64>(0),
-                )
-                .unwrap_or(0) as u64
-            })
-            .await
-            .unwrap_or(0)
+        async fn errors_total(&self) -> Option<u64> {
+            self.count_turns("SELECT COUNT(*) FROM turns WHERE status = 'error'")
+                .await
         }
     }
 }

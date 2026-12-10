@@ -437,9 +437,11 @@ pub struct WorkerFleetSummary {
 
 #[derive(Debug, Serialize)]
 pub struct SessionSummary {
-    pub total_processed: u64,
+    /// `null` when the session store could not be read.
+    pub total_processed: Option<u64>,
     pub active: u64,
-    pub errors_total: u64,
+    /// `null` when the session store could not be read.
+    pub errors_total: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -537,10 +539,12 @@ pub struct ComponentMetrics {
     pub latency_ms: HistogramSummary,
 }
 
+/// Audit record counts. The orchestrator does not collect them yet, so both
+/// are `null`: they used to read `0`, which claimed nothing was ever dropped.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AuditMetrics {
-    pub records_total: u64,
-    pub records_dropped: u64,
+    pub records_total: Option<u64>,
+    pub records_dropped: Option<u64>,
 }
 
 /// Rolling latency percentiles, the same type components report their
