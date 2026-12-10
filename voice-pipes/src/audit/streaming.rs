@@ -168,7 +168,7 @@ impl WriterHealth {
 
     /// Record one write outcome. Failures are logged individually until
     /// the cap, then once more as the writer disables itself.
-    pub(crate) fn observe(&mut self, what: &str, result: &anyhow::Result<()>) {
+    pub(crate) fn observe<E: std::fmt::Display>(&mut self, what: &str, result: &Result<(), E>) {
         match result {
             Ok(()) => self.consecutive_failures = 0,
             Err(e) => {

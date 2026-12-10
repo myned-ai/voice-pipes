@@ -99,24 +99,31 @@ struct FailingStore {
 
 #[async_trait::async_trait]
 impl crate::audit::store::AuditStore for FailingStore {
-    async fn put(&self, _key: &str, _data: &[u8]) -> anyhow::Result<()> {
+    async fn put(&self, _key: &str, _data: &[u8]) -> crate::audit::store::StoreResult<()> {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        anyhow::bail!("disk full")
+        Err(crate::audit::store::AuditStoreError::Backend(
+            "disk full".into(),
+        ))
     }
-    async fn get(&self, _key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn get(&self, _key: &str) -> crate::audit::store::StoreResult<Option<Vec<u8>>> {
         Ok(None)
     }
-    async fn list(&self, _prefix: &str) -> anyhow::Result<Vec<crate::audit::StoredBlob>> {
+    async fn list(
+        &self,
+        _prefix: &str,
+    ) -> crate::audit::store::StoreResult<Vec<crate::audit::StoredBlob>> {
         Ok(Vec::new())
     }
-    async fn exists(&self, _key: &str) -> anyhow::Result<bool> {
+    async fn exists(&self, _key: &str) -> crate::audit::store::StoreResult<bool> {
         Ok(false)
     }
-    async fn append(&self, _key: &str, _data: &[u8]) -> anyhow::Result<()> {
+    async fn append(&self, _key: &str, _data: &[u8]) -> crate::audit::store::StoreResult<()> {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        anyhow::bail!("disk full")
+        Err(crate::audit::store::AuditStoreError::Backend(
+            "disk full".into(),
+        ))
     }
 }
 

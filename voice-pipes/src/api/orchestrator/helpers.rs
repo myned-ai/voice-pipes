@@ -182,18 +182,15 @@ pub async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
             ))),
         )
             .into_response(),
+        // The store refuses a malformed key; that is the caller's mistake,
+        // not a server failure.
+        Err(crate::audit::store::AuditStoreError::InvalidKey { .. }) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<()>::bad_request("Invalid filename")),
+        )
+            .into_response(),
         Err(e) => {
-            // The store refuses malformed keys with a validation error;
-            // that is the caller's mistake, not a server failure.
-            let msg = e.to_string();
-            if msg.contains("invalid blob key") {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(ApiResponse::<()>::bad_request("Invalid filename")),
-                )
-                    .into_response();
-            }
-            tracing::warn!(key, error = %msg, "blob read failed");
+            tracing::warn!(key, error = %e, "blob read failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<()>::internal_error("blob read failed")),

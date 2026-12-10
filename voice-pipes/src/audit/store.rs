@@ -36,30 +36,56 @@ pub struct StoredBlob {
 
 // ── AuditStore trait ────────────────────────────────────────
 
+/// Why an [`AuditStore`] call failed.
+///
+/// Typed so a caller can tell its own mistake from the store's trouble
+/// without reading the message: an [`InvalidKey`](Self::InvalidKey) is a bad
+/// request, the rest are the store's.
+#[derive(Debug, thiserror::Error)]
+pub enum AuditStoreError {
+    /// The key is not one a store accepts.
+    #[error("invalid blob key {key:?}: {reason}")]
+    InvalidKey {
+        /// The key as given.
+        key: String,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// The filesystem under the store refused.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// A failure of a store that is not a filesystem, in its own words.
+    #[error("{0}")]
+    Backend(String),
+}
+
+/// What every [`AuditStore`] call returns.
+pub type StoreResult<T> = Result<T, AuditStoreError>;
+
 /// Pluggable storage backend for audit artifacts (WAV files, JSON, text
 /// records).  Keys use `'/'` as a logical separator; implementations
 /// translate keys to whatever addressing scheme they need.
 #[async_trait]
 pub trait AuditStore: Send + Sync + std::fmt::Debug + 'static {
     /// Store bytes under the given key.
-    async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()>;
+    async fn put(&self, key: &str, data: &[u8]) -> StoreResult<()>;
 
     /// Retrieve bytes for a key.  Returns `None` if the key does not exist.
-    async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>>;
+    async fn get(&self, key: &str) -> StoreResult<Option<Vec<u8>>>;
 
     /// List blobs whose key starts with `prefix`.  Pass `""` to list the
     /// root level.  Only direct children are returned (no recursive descent).
-    async fn list(&self, prefix: &str) -> anyhow::Result<Vec<StoredBlob>>;
+    async fn list(&self, prefix: &str) -> StoreResult<Vec<StoredBlob>>;
 
     /// Check whether a key exists.
-    async fn exists(&self, key: &str) -> anyhow::Result<bool>;
+    async fn exists(&self, key: &str) -> StoreResult<bool>;
 
     /// Append bytes to the given key. Creates the file if it does not exist.
-    async fn append(&self, key: &str, data: &[u8]) -> anyhow::Result<()>;
+    async fn append(&self, key: &str, data: &[u8]) -> StoreResult<()>;
 
     /// Remove a blob; `true` when it existed. The default removes nothing,
     /// for a store that cannot delete.
-    async fn delete(&self, key: &str) -> anyhow::Result<bool> {
+    async fn delete(&self, key: &str) -> StoreResult<bool> {
         let _ = key;
         Ok(false)
     }
@@ -67,7 +93,7 @@ pub trait AuditStore: Send + Sync + std::fmt::Debug + 'static {
     /// Open a blob for streaming reads. Returns `None` if the key does
     /// not exist. The default loads the blob with [`get`](Self::get);
     /// file-backed stores stream from disk instead.
-    async fn open(&self, key: &str) -> anyhow::Result<Option<BlobReader>> {
+    async fn open(&self, key: &str) -> StoreResult<Option<BlobReader>> {
         Ok(self
             .get(key)
             .await?
@@ -363,7 +389,7 @@ impl LocalFsAuditStore {
     /// boundary**, not in HTTP handlers, so every caller gets the same
     /// guarantee: relative forward-slash paths only — no `..`, no
     /// absolute paths, no drive/UNC prefixes, no backslashes.
-    fn safe_key_path(&self, key: &str) -> anyhow::Result<PathBuf> {
+    fn safe_key_path(&self, key: &str) -> StoreResult<PathBuf> {
         validate_blob_key(key)?;
         Ok(self.base_dir.join(key))
     }
@@ -389,18 +415,22 @@ pub fn valid_record_id(id: &str) -> bool {
 }
 
 /// Shared blob-key validation for filesystem-backed stores.
-pub fn validate_blob_key(key: &str) -> anyhow::Result<()> {
+pub fn validate_blob_key(key: &str) -> StoreResult<()> {
+    let invalid = |reason| {
+        Err(AuditStoreError::InvalidKey {
+            key: key.to_string(),
+            reason,
+        })
+    };
     if key.is_empty() {
-        anyhow::bail!("blob key must not be empty");
+        return invalid("it is empty");
     }
     if key.contains('\\') || key.contains(':') || key.starts_with('/') {
-        anyhow::bail!("invalid blob key {key:?}: absolute paths and backslashes are not allowed");
+        return invalid("absolute paths and backslashes are not allowed");
     }
     for component in key.split('/') {
         if component.is_empty() || component == "." || component == ".." {
-            anyhow::bail!(
-                "invalid blob key {key:?}: empty, `.` or `..` path components are not allowed"
-            );
+            return invalid("empty, `.` or `..` path components are not allowed");
         }
     }
     Ok(())
@@ -410,7 +440,7 @@ pub fn validate_blob_key(key: &str) -> anyhow::Result<()> {
 impl AuditStore for LocalFsAuditStore {
     /// Write to a sibling temporary file and rename it into place, so a
     /// reader (or a crash mid-write) never sees a partial blob.
-    async fn put(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+    async fn put(&self, key: &str, data: &[u8]) -> StoreResult<()> {
         let path = self.safe_key_path(key)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -433,7 +463,7 @@ impl AuditStore for LocalFsAuditStore {
         Ok(())
     }
 
-    async fn delete(&self, key: &str) -> anyhow::Result<bool> {
+    async fn delete(&self, key: &str) -> StoreResult<bool> {
         let path = self.safe_key_path(key)?;
         match tokio::fs::remove_file(&path).await {
             Ok(()) => Ok(true),
@@ -442,7 +472,7 @@ impl AuditStore for LocalFsAuditStore {
         }
     }
 
-    async fn get(&self, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn get(&self, key: &str) -> StoreResult<Option<Vec<u8>>> {
         let path = self.safe_key_path(key)?;
         match tokio::fs::read(&path).await {
             Ok(data) => Ok(Some(data)),
@@ -451,7 +481,7 @@ impl AuditStore for LocalFsAuditStore {
         }
     }
 
-    async fn open(&self, key: &str) -> anyhow::Result<Option<BlobReader>> {
+    async fn open(&self, key: &str) -> StoreResult<Option<BlobReader>> {
         let path = self.safe_key_path(key)?;
         match tokio::fs::File::open(&path).await {
             Ok(file) => Ok(Some(Box::new(file) as BlobReader)),
@@ -460,7 +490,7 @@ impl AuditStore for LocalFsAuditStore {
         }
     }
 
-    async fn list(&self, prefix: &str) -> anyhow::Result<Vec<StoredBlob>> {
+    async fn list(&self, prefix: &str) -> StoreResult<Vec<StoredBlob>> {
         let dir = if prefix.is_empty() {
             self.base_dir.clone()
         } else {
@@ -511,12 +541,12 @@ impl AuditStore for LocalFsAuditStore {
         Ok(blobs)
     }
 
-    async fn exists(&self, key: &str) -> anyhow::Result<bool> {
+    async fn exists(&self, key: &str) -> StoreResult<bool> {
         let path = self.safe_key_path(key)?;
         Ok(tokio::fs::try_exists(&path).await?)
     }
 
-    async fn append(&self, key: &str, data: &[u8]) -> anyhow::Result<()> {
+    async fn append(&self, key: &str, data: &[u8]) -> StoreResult<()> {
         let path = self.safe_key_path(key)?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;

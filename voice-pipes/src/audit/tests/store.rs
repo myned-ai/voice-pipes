@@ -971,3 +971,33 @@ async fn reconcile_finds_captures_under_a_tenant_directory() {
         0
     );
 }
+
+/// A key the store will not take is an `InvalidKey`, so a caller can answer
+/// "bad request" without reading the message; a key that is merely absent
+/// is not an error at all.
+#[tokio::test]
+async fn a_refused_key_is_a_typed_error() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let store = LocalFsAuditStore::new(scratch.path().to_path_buf());
+    for key in ["", "../escape", "a//b", "/absolute", "c:\\windows", "a/./b"] {
+        let refused = |result: StoreResult<()>| {
+            assert!(
+                matches!(result, Err(AuditStoreError::InvalidKey { .. })),
+                "{key:?}: {result:?}"
+            );
+        };
+        refused(store.put(key, b"x").await);
+        refused(store.append(key, b"x").await);
+        refused(store.get(key).await.map(drop));
+        refused(store.exists(key).await.map(drop));
+        refused(store.delete(key).await.map(drop));
+        refused(store.open(key).await.map(drop));
+        refused(validate_blob_key(key));
+    }
+    assert!(store.get("sess/absent.wav").await.unwrap().is_none());
+    assert!(!store.exists("sess/absent.wav").await.unwrap());
+
+    let message = validate_blob_key("../escape").unwrap_err().to_string();
+    assert!(message.contains("invalid blob key"), "{message}");
+    assert!(message.contains("../escape"), "{message}");
+}

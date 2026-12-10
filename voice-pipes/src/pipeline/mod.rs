@@ -43,8 +43,9 @@ pub use orchestrate::process_utterance;
 #[cfg(feature = "audio-device")]
 pub use playback::playback_task;
 pub use post_audio::{
-    AudioPostProcessor, AudioPostProcessorError, AudioPostProcessorFactory,
-    audio_post_processor_factories, build_audio_post_processors, empty_chain,
+    AudioPostProcessor, AudioPostProcessorError, AudioPostProcessorErrorKind,
+    AudioPostProcessorFactory, audio_post_processor_factories, build_audio_post_processors,
+    empty_chain,
 };
 pub use stt::stt_task;
 pub use throughput::{CallOutcome, ChainStats, OutputThroughput};

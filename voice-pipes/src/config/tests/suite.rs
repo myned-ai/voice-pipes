@@ -1245,3 +1245,28 @@ fn an_unknown_log_format_is_refused_at_load() {
         assert_eq!(serde_json::to_value(format).unwrap(), format.as_str());
     }
 }
+
+/// Each way a load can fail is its own variant, and the message still names
+/// the file and, for a bad config, says what is wrong with it.
+#[test]
+fn a_failed_load_says_which_way_it_failed() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+
+    let absent = scratch.path().join("absent.toml");
+    let error = crate::config::load(Some(&absent)).unwrap_err();
+    assert!(matches!(&error, ConfigLoadError::NotFound(path) if *path == absent));
+    assert!(error.to_string().contains("config file not found"));
+
+    let bad = scratch.path().join("bad.toml");
+    std::fs::write(&bad, "[pipeline]\nlog_format = \"xml\"\n").unwrap();
+    let error = crate::config::load(Some(&bad)).unwrap_err();
+    assert!(matches!(&error, ConfigLoadError::Parse { path, .. } if *path == bad));
+    // As a caller prints it, cause included.
+    let printed = format!("{:#}", anyhow::Error::from(error));
+    assert!(printed.contains("parsing pipeline config"), "{printed}");
+    assert!(printed.contains("log_format"), "{printed}");
+
+    // A directory exists and cannot be read as a file.
+    let error = crate::config::load(Some(scratch.path())).unwrap_err();
+    assert!(matches!(error, ConfigLoadError::Read { .. }), "{error:?}");
+}
