@@ -630,7 +630,7 @@ impl ComponentMetricDescriptor {
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")
                     .owner("provider")
-                    .includes("Active provider synthesis compute time excluding consumer backpressure"),
+                    .includes("Provider synthesis time for the turn: per fragment from the request to the last audio frame received; overlapping fragments count once; idle time between fragments and time blocked on the consumer are excluded"),
                 MetricFieldDescriptor::new("audio_duration_ms", "Audio duration", Ms)
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")
@@ -642,13 +642,13 @@ impl ComponentMetricDescriptor {
                     .quality(0.6)
                     .anchors("synthesis_start", "synthesis_end")
                     .owner("provider")
-                    .includes("Active synthesis compute time divided by generated audio duration (lower is faster)"),
+                    .includes("synthesis_ms divided by generated audio duration (lower is faster)"),
                 MetricFieldDescriptor::new("rtfx", "RTFx (audio/wall)", Ratio)
                     .fmt("0.00")
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")
                     .owner("provider")
-                    .includes("Generated audio duration divided by synthesis compute time (higher is faster)"),
+                    .includes("Generated audio duration divided by synthesis_ms (higher is faster)"),
                 MetricFieldDescriptor::new("chars", "Characters", Count)
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")

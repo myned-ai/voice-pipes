@@ -103,7 +103,7 @@ Audio Reaches Client / Speaker
 |---|---|---|---|---|
 | `ttfb_ms` | `ms` | Engine | **Commit-anchored**: turn commit $\to$ first audio chunk delivered to client. Contains LLM TTFT! | $\le 400$ ms |
 | `tts_internal_ttfb_ms` | `ms` | Provider | First text fragment arrival at TTS $\to$ first audio chunk produced. **Pure TTS latency**. | $\le 200$ ms |
-| `synthesis_ms` | `ms` | Provider | Total active compute time synthesizing all audio fragments. | N/A |
+| `synthesis_ms` | `ms` | Provider | Provider synthesis time for the turn: overlapping fragments count once; time blocked on the consumer is excluded. | N/A |
 | `audio_duration_s` | `s` | Provider | Total synthesized spoken audio duration. | N/A |
 | `rtf` | ratio | Provider | Synthesis compute time $\div$ synthesized audio duration ($< 1.0$ is faster than real time). | $\le 0.60$ |
 | `rtfx` | ratio | Provider | Inverse of RTF ($> 1.0$ is faster than real time). | $\ge 2.0\times$ |

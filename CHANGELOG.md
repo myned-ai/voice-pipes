@@ -11,6 +11,7 @@ migration note.
 ### Changed
 
 - **Orchestrator CORS fails closed:** an empty `cors_origins` now allows no cross-origin caller (it used to allow every origin), and an entry that is not an origin stops the orchestrator at startup. Migration: list the admin UI's origin, or set `cors_origins = ["*"]` to keep the old behaviour.
+- **TTS `synthesis_ms`, `rtf` and `rtfx` are measured differently on multi-sentence turns:** `synthesis_ms` is now the provider's synthesis time for the turn (per fragment from the request to the last audio frame received), with overlapping prefetched fragments counted once and time blocked on the consumer excluded. It used to sum per-fragment spans that included forwarding and playback back-pressure, so it could exceed the turn itself. Expect lower `synthesis_ms` and `rtf` on turns with several sentences or long replies; single-sentence turns barely move. Full-pipeline benchmark runs from before this change are not comparable on these three fields; TTS-only benchmarks are unaffected. The TTS span on the turn timeline (`finished_at_ms`, `latency_ms`) now ends when the stage's last audio arrived, instead of at start + `synthesis_ms`.
 - **Orchestrator and worker configs are validated at load:** a zero `reap_interval_s`, `heartbeat_timeout_s`, `proxy_timeout_s`, `heartbeat_interval_s` or `register_timeout_s` is refused at startup.
 - **Session and turn events with an id that is not a plain file name are refused** (`400`) on `/internal/events/*`; ids are ASCII letters, digits, `-`, `_`, `.`, at most 128 bytes.
 
@@ -24,6 +25,7 @@ migration note.
 - **Cancelled gRPC TTS counted as a success sample:** an interrupted synthesis no longer records a latency sample.
 - **Realtime sessions lost their tags** in the final session record.
 - **Per-frame copies:** the microphone chunk is no longer cloned on every send to the recogniser, and fixed-size TTS chunking no longer re-copies the remaining buffer per chunk.
+- **`synthesis_ms` reported as 0** when a reply ended with an empty end marker after real speech.
 - **Session cap under a burst:** `max_sessions` is now reserved atomically when the upgrade is accepted.
 - **`voice_pipes_stt_whisper` logs in the images:** added to `RUST_LOG` in both Dockerfiles.
 

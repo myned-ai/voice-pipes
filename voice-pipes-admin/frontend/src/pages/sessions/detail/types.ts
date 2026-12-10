@@ -66,7 +66,7 @@ export interface TurnSummary {
   processing_ms?: number;
   /** LLM generation duration (canonical). */
   generation_ms?: number;
-  /** Total TTS synthesis span — first LLM text fragment to last audio chunk (pre-pacer). */
+  /** Provider synthesis time for the turn: overlapping fragments count once; time blocked on the consumer is excluded. */
   synthesis_ms?: number;
   e2e_perceived_ms?: number;
   /** True when e2e_perceived_ms is a server-side estimate (realtime S2S

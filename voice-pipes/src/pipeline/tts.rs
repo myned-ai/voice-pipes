@@ -12,6 +12,71 @@ use crate::tts::{SynthesisRequest, TtsProvider, WordBoundary};
 
 use super::types::AudioChunk;
 
+/// A turn's `synthesis_ms`: the time its provider spent synthesising.
+///
+/// Per fragment the span runs from the synthesis request to the last frame
+/// received from the provider. Per turn the spans are joined, so the overlap
+/// of a prefetched fragment with the one before it counts once and the idle
+/// time between fragments (waiting for the LLM) counts not at all. Time this
+/// task spent blocked sending audio downstream is taken out: a provider that
+/// is held up by a slow consumer is waiting, not synthesising.
+///
+/// One limit, by construction: while this task is blocked downstream, a
+/// prefetched synthesis may still be computing, and that time is taken out
+/// too. It needs a provider faster than real time and a full output buffer
+/// at once, where the prefetched synthesis has usually finished already.
+#[derive(Debug, Default)]
+pub(super) struct SynthesisClock {
+    total: std::time::Duration,
+    /// End of the last fragment's span: a later span starts no earlier.
+    busy_until: Option<std::time::Instant>,
+    /// Downstream send-wait not yet charged against a span.
+    send_wait: std::time::Duration,
+}
+
+impl SynthesisClock {
+    /// A fragment whose synthesis starts now, with nothing in flight: the
+    /// send-wait since the last span fell in idle time and is dropped. (For
+    /// a prefetched fragment it fell inside the fragment's span and stays.)
+    pub(super) fn fresh_fragment(&mut self) {
+        self.send_wait = std::time::Duration::ZERO;
+    }
+
+    /// Record `wait` spent blocked on the consumer.
+    pub(super) fn waited(&mut self, wait: std::time::Duration) {
+        self.send_wait += wait;
+    }
+
+    /// Await a downstream send, recording how long it blocked.
+    async fn sending<F: Future>(&mut self, send: F) -> F::Output {
+        let t0 = std::time::Instant::now();
+        let out = send.await;
+        self.waited(t0.elapsed());
+        out
+    }
+
+    /// Close a fragment's span: requested at `started`, last frame at `ended`.
+    pub(super) fn fragment_synthesised(
+        &mut self,
+        started: std::time::Instant,
+        ended: std::time::Instant,
+    ) {
+        let start = self.busy_until.map_or(started, |busy| busy.max(started));
+        let span = ended.saturating_duration_since(start);
+        self.total += span.saturating_sub(std::mem::take(&mut self.send_wait));
+        self.busy_until = Some(self.busy_until.map_or(ended, |busy| busy.max(ended)));
+    }
+
+    /// The turn's synthesis time, `None` when nothing was synthesised.
+    pub(super) fn total(&self) -> Option<std::time::Duration> {
+        self.busy_until.map(|_| self.total)
+    }
+
+    fn total_ms(&self) -> f64 {
+        self.total.as_secs_f64() * 1000.0
+    }
+}
+
 /// Helper to determine the number of audio samples per fixed-size chunk,
 /// based on the target sample rate and the `OutputChunkingConfig` settings.
 /// Returns `None` if output chunking is disabled or not configured.
@@ -581,7 +646,7 @@ pub async fn tts_task(
     let has_stateful_session = tts_session.lock().await.is_some();
 
     // Accumulate per-utterance TTS timing metrics.
-    let mut total_synth_ms: f64 = 0.0;
+    let mut synth_clock = SynthesisClock::default();
     let mut total_chars: usize = 0;
     let mut total_audio_samples: usize = 0;
 
@@ -597,8 +662,6 @@ pub async fn tts_task(
     // Once `frag_rx` reports closed, stop polling it (see the
     // prefetch arm) — a closed receiver is ready forever.
     let mut frag_rx_closed = false;
-    // Wall-clock start of the first synthesis (for accurate aggregate timing).
-    let mut tts_wall_t0: Option<std::time::Instant> = None;
 
     loop {
         // ── Step 1: obtain the next fragment + its synthesis state ──
@@ -687,13 +750,11 @@ pub async fn tts_task(
                 // so the runner can collect pipeline metrics and emit TurnMetrics.
                 if is_end {
                     // Emit per-utterance tts_timing trace event for the accumulated metrics.
-                    let wall_ms =
-                        tts_wall_t0.map_or(total_synth_ms, |t| t.elapsed().as_secs_f64() * 1000.0);
                     emit_tts_timing_trace(
                         audit.as_ref(),
                         &tts_name,
                         total_chars,
-                        wall_ms,
+                        synth_clock.total_ms(),
                         total_audio_samples,
                         target_rate,
                     );
@@ -708,7 +769,9 @@ pub async fn tts_task(
                         full_text: None,
                         extras: None,
                         last_speech_at: None,
-                        synth_duration: Some(std::time::Duration::ZERO),
+                        // What the earlier fragments took; an end marker with
+                        // nothing before it synthesised nothing.
+                        synth_duration: Some(synth_clock.total().unwrap_or_default()),
                     };
                     if audio_tx.send(sentinel).await.is_err() {
                         return;
@@ -732,6 +795,7 @@ pub async fn tts_task(
             frame_rx = frx;
             word_rx = wrx;
             frag_t0 = std::time::Instant::now();
+            synth_clock.fresh_fragment();
             fragment = raw;
             frag_spoken_text = spoken_text;
             frag_directives = tts_directives;
@@ -740,9 +804,6 @@ pub async fn tts_task(
 
         let is_end = fragment.is_end_of_response;
         let frag_char_count = fragment.text.chars().count();
-        if tts_wall_t0.is_none() {
-            tts_wall_t0 = Some(frag_t0);
-        }
 
         // If word timestamp channel was created for this fragment, drain it
         // into a Vec as synthesis progresses.  We collect boundaries both
@@ -831,7 +892,7 @@ pub async fn tts_task(
                         // Stream immediately
                         if let Some(target_samples) = fixed_chunk_samples {
                             rechunk_buffer.extend_from_slice(&samples);
-                            if !send_fixed_chunks(
+                            if !synth_clock.sending(send_fixed_chunks(
                                 &audio_tx,
                                 &mut rechunk_buffer,
                                 target_samples,
@@ -839,7 +900,7 @@ pub async fn tts_task(
                                 frag_channels,
                                 &mut pending_caption,
                                 utterance_id,
-                            )
+                            ))
                             .await
                             {
                                 return;
@@ -857,7 +918,7 @@ pub async fn tts_task(
                                 last_speech_at: None,
                                 synth_duration: None,
                             };
-                            if audio_tx.send(chunk).await.is_err() {
+                            if synth_clock.sending(audio_tx.send(chunk)).await.is_err() {
                                 return;
                             }
                         }
@@ -924,6 +985,11 @@ pub async fn tts_task(
             }
         }
 
+        // The provider's last frame for this fragment has arrived (or the
+        // turn was cancelled): its synthesis span ends here, before the
+        // tail is flushed downstream.
+        synth_clock.fragment_synthesised(frag_t0, std::time::Instant::now());
+
         // Drain any trailing word boundaries
         if let Some(ref mut wrx) = word_rx {
             while let Ok(wb) = wrx.try_recv() {
@@ -940,16 +1006,17 @@ pub async fn tts_task(
             fragment_samples.extend_from_slice(&tail_samples);
             if let Some(target_samples) = fixed_chunk_samples {
                 rechunk_buffer.extend_from_slice(&tail_samples);
-                if !send_fixed_chunks(
-                    &audio_tx,
-                    &mut rechunk_buffer,
-                    target_samples,
-                    target_rate,
-                    frag_channels,
-                    &mut pending_caption,
-                    utterance_id,
-                )
-                .await
+                if !synth_clock
+                    .sending(send_fixed_chunks(
+                        &audio_tx,
+                        &mut rechunk_buffer,
+                        target_samples,
+                        target_rate,
+                        frag_channels,
+                        &mut pending_caption,
+                        utterance_id,
+                    ))
+                    .await
                 {
                     return;
                 }
@@ -966,7 +1033,7 @@ pub async fn tts_task(
                     last_speech_at: None,
                     synth_duration: None,
                 };
-                if audio_tx.send(chunk).await.is_err() {
+                if synth_clock.sending(audio_tx.send(chunk)).await.is_err() {
                     return;
                 }
             }
@@ -974,15 +1041,16 @@ pub async fn tts_task(
 
         // Flush remaining chunks from the rechunk buffer.
         if fixed_chunk_samples.is_some()
-            && !flush_fragment_buffer(
-                &audio_tx,
-                &mut rechunk_buffer,
-                target_rate,
-                frag_channels,
-                &mut pending_caption,
-                utterance_id,
-            )
-            .await
+            && !synth_clock
+                .sending(flush_fragment_buffer(
+                    &audio_tx,
+                    &mut rechunk_buffer,
+                    target_rate,
+                    frag_channels,
+                    &mut pending_caption,
+                    utterance_id,
+                ))
+                .await
         {
             return;
         }
@@ -1043,7 +1111,7 @@ pub async fn tts_task(
                 last_speech_at: None,
                 synth_duration: None,
             };
-            if audio_tx.send(chunk).await.is_err() {
+            if synth_clock.sending(audio_tx.send(chunk)).await.is_err() {
                 return;
             }
         }
@@ -1068,8 +1136,6 @@ pub async fn tts_task(
         fragment_idx += 1;
 
         // Accumulate per-utterance TTS timing.
-        let frag_elapsed = frag_t0.elapsed().as_secs_f64() * 1000.0;
-        total_synth_ms += frag_elapsed;
         total_chars += frag_char_count;
         total_audio_samples += frag_sample_count;
 
@@ -1096,7 +1162,7 @@ pub async fn tts_task(
                 audit.as_ref(),
                 &tts_name,
                 total_chars,
-                total_synth_ms,
+                synth_clock.total_ms(),
                 total_audio_samples,
                 target_rate,
             );
@@ -1111,7 +1177,7 @@ pub async fn tts_task(
                 full_text: None,
                 extras: None,
                 last_speech_at: None,
-                synth_duration: Some(std::time::Duration::from_secs_f64(total_synth_ms / 1000.0)),
+                synth_duration: synth_clock.total(),
             };
             if audio_tx.send(sentinel).await.is_err() {
                 return;

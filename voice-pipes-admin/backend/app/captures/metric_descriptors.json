@@ -458,7 +458,7 @@
         },
         "start_anchor": "synthesis_start",
         "end_anchor": "synthesis_end",
-        "includes": "Active provider synthesis compute time excluding consumer backpressure",
+        "includes": "Provider synthesis time for the turn: per fragment from the request to the last audio frame received; overlapping fragments count once; idle time between fragments and time blocked on the consumer are excluded",
         "owner": "provider"
       },
       {
@@ -488,7 +488,7 @@
         },
         "start_anchor": "synthesis_start",
         "end_anchor": "synthesis_end",
-        "includes": "Active synthesis compute time divided by generated audio duration (lower is faster)",
+        "includes": "synthesis_ms divided by generated audio duration (lower is faster)",
         "owner": "provider"
       },
       {
@@ -503,7 +503,7 @@
         },
         "start_anchor": "synthesis_start",
         "end_anchor": "synthesis_end",
-        "includes": "Generated audio duration divided by synthesis compute time (higher is faster)",
+        "includes": "Generated audio duration divided by synthesis_ms (higher is faster)",
         "owner": "provider"
       },
       {

@@ -273,10 +273,10 @@ The STT span's `latency_ms` (and `extras["processing_ms"]`) carries the authorit
 | `tts_wait_ms` | ms | Engine-measured contiguous TTS stage wait (first LLM text fragment to first raw TTS audio chunk). |
 | `output_wait_ms` | ms | Engine-measured contiguous output stage wait (first raw TTS audio chunk to first emitted audio frame after post-processing/pacing). |
 | `commit_to_first_audio_ms` | ms | Engine-measured total post-commit wait (`utterance.committed_at` to first emitted audio frame; `llm_wait_ms + tts_wait_ms + output_wait_ms`). |
-| `synthesis_ms` | ms | Total synthesis wall-time. |
+| `synthesis_ms` | ms | Provider synthesis time for the turn: per fragment from the synthesis request to the last audio frame received. Overlapping (prefetched) fragments count once; idle time between fragments and time blocked on the consumer are excluded. `null` on an interrupted turn. |
 | `audio_duration_ms` | ms | Duration of synthesized audio produced. |
-| `rtf` | ratio | Realtime factor, wall ÷ audio (<1.0 = faster than realtime; production target). |
-| `rtfx` | ratio | Inverse convention, audio ÷ wall. Both MAY be present; consumers MUST read by key, not assume. |
+| `rtf` | ratio | Realtime factor, `synthesis_ms` ÷ audio (<1.0 = faster than realtime; production target). |
+| `rtfx` | ratio | Inverse convention, audio ÷ `synthesis_ms`. Both MAY be present; consumers MUST read by key, not assume. |
 | `chars` | count | Input character count synthesized. |
 | `sample_rate` | count | Output sample rate (Hz). |
 | `stage_skipped_reason` | raw | Why on-commit TTS synthesis did not run (`"speculative_accept"`). |

@@ -396,7 +396,7 @@ export const TurnCard = ({ utt, sessionId, llmTiming, ttsTiming, sttTiming, orch
             <span className={`font-mono font-semibold ${isDark ? 'text-violet-400/80' : 'text-violet-600'}`}>{ttsTiming.rtf.toFixed(2)}x RTF</span>
           )}
           {summary?.synthesis_ms != null && (
-            <span title="Total TTS synthesis: first text fragment → last audio chunk (pre-pacer)">
+            <span title="TTS synthesis time: time the provider spent synthesising this turn (overlapping fragments counted once, waiting on playback excluded)">
               TTS {Math.round(summary.synthesis_ms)}ms
             </span>
           )}

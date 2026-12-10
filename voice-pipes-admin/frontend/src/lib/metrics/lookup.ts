@@ -93,7 +93,11 @@ export function ttsTtfbMs(
   return extraNumber(componentByKind(s, "tts"), "tts_internal_ttfb_ms");
 }
 
-/** Total TTS synthesis span (ms) — first fragment → last audio chunk. */
+/**
+ * Provider synthesis time for the turn (ms): overlapping fragments count
+ * once; time blocked on the consumer is excluded. Not the TTS span on the
+ * timeline, which runs to the last audio chunk.
+ */
 export function ttsSynthesisMs(
   s: TurnMetricsSnapshot | undefined,
 ): number | undefined {

@@ -535,6 +535,11 @@ pub async fn process_utterance(
     let mut ttfa: Option<std::time::Duration> = None;
     let mut tts_ttfb: Option<std::time::Duration> = None;
     let mut tts_synthesis: Option<std::time::Duration> = None;
+    // When the TTS stage's last audio reached this loop: the end of the TTS
+    // span on the turn's timeline. Kept apart from `tts_synthesis`, which is
+    // a duration with overlap and downstream wait taken out and so does not
+    // say when the stage finished.
+    let mut last_tts_audio_at: Option<std::time::Instant> = None;
     let mut first_frag_rx = Some(first_frag_rx);
     let mut first_frag_instant: Option<std::time::Instant> = None;
     let mut first_tts_audio_instant: Option<std::time::Instant> = None;
@@ -654,6 +659,7 @@ pub async fn process_utterance(
                         }
                     }
                     if !c.samples.is_empty() {
+                        last_tts_audio_at = Some(std::time::Instant::now());
                         fragment.samples +=
                             c.samples.len() as u64 / u64::from(c.channels.max(1));
                     }
@@ -957,7 +963,14 @@ pub async fn process_utterance(
     });
     if !tts_skipped && let Some(frag_t) = tts_stage_anchor {
         let tts_start_ms = frag_t.saturating_duration_since(commit_start).as_millis() as u64;
-        let tts_end_ms = tts_synthesis.map(|d| tts_start_ms + d.as_millis() as u64);
+        // Closed only when the stage completed (`tts_synthesis` is set by
+        // the end-of-utterance sentinel): an interrupted turn leaves the
+        // span open, and that absence is itself the signal.
+        let tts_end_ms = tts_synthesis.map(|_| {
+            last_tts_audio_at.map_or(tts_start_ms, |t| {
+                (t.saturating_duration_since(commit_start).as_millis() as u64).max(tts_start_ms)
+            })
+        });
         tts_span.finish_with_window(tts_start_ms, tts_end_ms);
     } else {
         tts_span.finish_with_window(0, None);

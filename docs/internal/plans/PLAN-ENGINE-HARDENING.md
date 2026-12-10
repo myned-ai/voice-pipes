@@ -41,7 +41,7 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 
 | # | Item | Fix |
 |---|---|---|
-| 2.1 (needs a decision) | `synthesis_ms`/RTF sum per-fragment spans that overlap (prefetch) and include downstream send-wait (`pipeline/tts.rs`) | One wall span, first synth start to last frame received; send-wait excluded |
+| 2.1 ✅ | `synthesis_ms`/RTF sum per-fragment spans that overlap (prefetch) and include downstream send-wait (`pipeline/tts.rs`) | One wall span, first synth start to last frame received; send-wait excluded |
 | 2.2 ✅ | Bridge task aborted before it reports LLM timing, tokens and the `LlmOutput` audit (`pipeline/orchestrate.rs`) | Bounded join, abort only on timeout |
 | 2.3 | Zeros where null belongs: `AuditMetrics` hard-coded `0`, `rtf`/`rtfx` fallback `0.0`, SQLite failures reported as `0` | `Option`; `SessionStore` methods return `Result` |
 | 2.4 ✅ | gRPC TTS records a success latency sample for a cancelled synthesis (`tts/grpc.rs`) | Return before recording |
@@ -94,7 +94,7 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 ## 7. Progress
 
 - [ ] Phase 1 — done: 1.1–1.6, and the zero-interval validation of 1.7 (`deny_unknown_fields` on the nested tables still open). Also done: 1.8, 1.9. Open: 1.10–1.15.
-- [ ] Phase 2 — done: 2.2, 2.4, 2.7. 2.1 waits on a definition: the glossary says `synthesis_ms` is provider compute time without consumer backpressure, the code sums per-fragment spans that include forwarding and overlap under prefetch, and the fast path gives the engine no seam to separate the two.
+- [ ] Phase 2 — done: 2.1, 2.2, 2.4, 2.7. 2.1 follows the request-scoped convention (text sent to last audio received) with overlap counted once and consumer wait excluded; the TTS span end is anchored to the last audio chunk, not derived from `synthesis_ms`. Still owed for 2.1 and 2.2: one real session report checked against its raw events. Open: 2.3, 2.5, 2.6.
 - [ ] Phase 3
 - [ ] Phase 4
 - [ ] Phase 5 — done ahead of the benchmarks because they only remove copies: 5.2, 5.3.

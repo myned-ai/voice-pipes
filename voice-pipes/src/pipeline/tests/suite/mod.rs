@@ -5,5 +5,6 @@ mod orchestrate;
 mod playback;
 mod speculative;
 mod stt;
+mod synthesis_metrics;
 mod tts;
 mod vad;

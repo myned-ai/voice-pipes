@@ -64,10 +64,10 @@ this page is the short version.
 | `commit_to_first_audio_ms` | `ms` | `engine` | `turn_commit` → `first_sent_audio` | Engine-measured total post-commit wait (llm_wait_ms + tts_wait_ms + output_wait_ms) |
 | `stage_skipped_reason` | `raw` | `engine` | `turn_commit` → `turn_commit` | Why TTS stage did not run (e.g. speculative_accept) |
 | `tts_internal_ttfb_ms` | `ms` | `provider` | `synthesis_start` → `first_audio_chunk`<br>*(contained in `tts_wait_ms`)* | TTS startup and first audio chunk generation before engine queueing |
-| `synthesis_ms` | `ms` | `provider` | `synthesis_start` → `synthesis_end` | Active provider synthesis compute time excluding consumer backpressure |
+| `synthesis_ms` | `ms` | `provider` | `synthesis_start` → `synthesis_end` | Provider synthesis time for the turn: per fragment from the request to the last audio frame received; overlapping fragments count once; idle time between fragments and time blocked on the consumer are excluded |
 | `audio_duration_ms` | `ms` | `provider` | `synthesis_start` → `synthesis_end` | Total duration of synthesized audio output |
-| `rtf` | `ratio` | `provider` | `synthesis_start` → `synthesis_end` | Active synthesis compute time divided by generated audio duration (lower is faster) |
-| `rtfx` | `ratio` | `provider` | `synthesis_start` → `synthesis_end` | Generated audio duration divided by synthesis compute time (higher is faster) |
+| `rtf` | `ratio` | `provider` | `synthesis_start` → `synthesis_end` | synthesis_ms divided by generated audio duration (lower is faster) |
+| `rtfx` | `ratio` | `provider` | `synthesis_start` → `synthesis_end` | Generated audio duration divided by synthesis_ms (higher is faster) |
 | `chars` | `count` | `engine` | `synthesis_start` → `synthesis_end` | Characters of the agent reply fed to TTS (Unicode scalar values) |
 | `sample_rate` | `count` | `provider` | `synthesis_start` → `synthesis_end` | Output sampling rate in Hz |
 
