@@ -2842,6 +2842,75 @@ fn the_engine_conformance_rule_catches_a_missing_helper() {
     assert_reports(&problems, "does not run assert_llm_metrics_conformance");
 }
 
+// ── Test layout ──────────────────────────────────────────────
+
+/// The names of the test-only modules `file` writes out in place
+/// (`#[cfg(test)] mod tests { ... }`) instead of pointing at a file.
+fn inline_test_modules(file: &syn::File) -> Vec<String> {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Mod(m) if is_test_only(&m.attrs) && has_a_body(m) => {
+                Some(m.ident.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether an inline module holds more than `use` lines and declarations of
+/// modules that live in files.
+fn has_a_body(m: &syn::ItemMod) -> bool {
+    m.content.as_ref().is_some_and(|(_, items)| {
+        items.iter().any(|item| match item {
+            syn::Item::Use(_) => false,
+            syn::Item::Mod(inner) => inner.content.is_some(),
+            _ => true,
+        })
+    })
+}
+
+/// The crates the rule holds for so far. The bench, gym, gateway, CLI and
+/// plugin crates still carry inline test modules.
+const TESTS_IN_FILES: &[&str] = &["voice-pipes", "voice-pipes-sdk"];
+
+/// Tests live in their own files (`#[path = "tests/<name>.rs"] mod tests;`),
+/// so a source file reads as the code it ships and a test file as the
+/// behaviour it pins. A module written out below the code it tests grows
+/// until the file is mostly test.
+#[test]
+fn tests_live_in_their_own_files() {
+    let mut problems = Vec::new();
+    for member in TESTS_IN_FILES {
+        let mut files = Vec::new();
+        rust_files(&member_dir(member).join("src"), &mut files);
+        for path in files.iter().filter(|f| !is_test_file(f)) {
+            for name in inline_test_modules(&parse(&read(path), path)) {
+                problems.push(format!(
+                    "{} writes its `{name}` test module inline; move it to a tests/ file",
+                    path.display()
+                ));
+            }
+        }
+    }
+    assert_holds(&problems);
+}
+
+#[test]
+fn the_test_layout_rule_catches_an_inline_test_module() {
+    let inline = syntax("fn f() {} #[cfg(test)] mod tests { #[test] fn t() {} }");
+    assert_eq!(inline_test_modules(&inline), vec!["tests".to_string()]);
+
+    let in_a_file = syntax("fn f() {} #[cfg(test)] #[path = \"tests/f.rs\"] mod tests;");
+    assert!(inline_test_modules(&in_a_file).is_empty());
+
+    let shipped = syntax("mod helpers { pub fn h() {} }");
+    assert!(inline_test_modules(&shipped).is_empty());
+
+    let only_declares = syntax("#[cfg(test)] mod tests { pub mod mock; mod round_trip; }");
+    assert!(inline_test_modules(&only_declares).is_empty());
+}
+
 // ── Release packaging ────────────────────────────────────────
 
 fn feature_gated_bin_problems(crate_name: &str, m: &toml::Table) -> Vec<String> {
