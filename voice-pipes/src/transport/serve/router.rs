@@ -386,17 +386,6 @@ async fn handle_ws_connection(
 
 // ── Generic Raw PCM WebSocket (/ws/raw) ─────────────────────
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 fn parse_query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
     query?.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
@@ -441,7 +430,7 @@ async fn raw_ws_handler(
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim);
     match provided_token {
-        Some(tok) if constant_time_eq(tok.as_bytes(), expected_token.trim().as_bytes()) => {}
+        Some(tok) if crate::api::auth::ct_eq(tok.as_bytes(), expected_token.trim().as_bytes()) => {}
         _ => {
             return (StatusCode::UNAUTHORIZED, "invalid or missing bearer token").into_response();
         }

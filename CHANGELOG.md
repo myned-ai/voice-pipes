@@ -14,9 +14,19 @@ migration note.
 - **TTS `synthesis_ms`, `rtf` and `rtfx` are measured differently on multi-sentence turns:** `synthesis_ms` is now the provider's synthesis time for the turn (per fragment from the request to the last audio frame received), with overlapping prefetched fragments counted once and time blocked on the consumer excluded. It used to sum per-fragment spans that included forwarding and playback back-pressure, so it could exceed the turn itself. Expect lower `synthesis_ms` and `rtf` on turns with several sentences or long replies; single-sentence turns barely move. Full-pipeline benchmark runs from before this change are not comparable on these three fields; TTS-only benchmarks are unaffected. The TTS span on the turn timeline (`finished_at_ms`, `latency_ms`) now ends when the stage's last audio arrived, instead of at start + `synthesis_ms`.
 - **Orchestrator and worker configs are validated at load:** a zero `reap_interval_s`, `heartbeat_timeout_s`, `proxy_timeout_s`, `heartbeat_interval_s` or `register_timeout_s` is refused at startup.
 - **Session and turn events with an id that is not a plain file name are refused** (`400`) on `/internal/events/*`; ids are ASCII letters, digits, `-`, `_`, `.`, at most 128 bytes.
+- **Client JWT signing secret must be at least 32 bytes:** a shorter `VP_CLIENT_JWT_SECRET` stops the orchestrator and the worker at startup. Migration: generate a new one (`openssl rand -base64 48`) and roll it to both.
+- **Query-string tokens are read on the client transport only:** `?token=` / `?api_key=` no longer authenticate the orchestrator admin or internal API or the worker debug API. Migration: send `Authorization: Bearer` (or `X-Api-Key`) there.
+- **Link-local worker addresses are refused at registration** (`169.254.0.0/16`, `fe80::/10`) unless the host is listed in `[workers] allowed_hosts`.
+- **`TtsOnlySynthesize` is bounded:** at most 4 requests in flight per session and 5,000 characters of text; a request over either limit gets `TtsOnlyError`. Its `rtf` is `null`, not `0`, when no audio came back.
+
+### Added
+
+- **`[auth] jwt_audience`:** optional `aud` claim, stamped on minted client JWTs and required on presented ones.
 
 ### Fixed
 
+- **Lost turn counts:** two turn events of one session arriving together (or a turn and the session end) could each overwrite the other's update of the session record.
+- **Probe audio proxy:** the audio name is now restricted to a plain file name before it becomes part of the worker URL.
 - **Path traversal in the file-backed session store:** record ids were used as file names without validation.
 - **Task leak after a session ended:** with a session duration limit set, the duration watchdog and the pacer of a finished session ran on until the limit.
 - **Admission slots of a dead worker:** sessions of a worker that died or deregistered no longer count against the fleet limit and tenant caps until restart; workers retry a session event that failed to reach the orchestrator.

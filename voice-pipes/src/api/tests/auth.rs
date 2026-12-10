@@ -16,6 +16,15 @@ fn authed(token: Option<&str>) -> SurfaceAuth {
     }
 }
 
+/// The client transport surface: the only one that reads a token from the
+/// query string.
+fn transport_authed(token: Option<&str>) -> SurfaceAuth {
+    SurfaceAuth {
+        surface: WS_TRANSPORT_SURFACE,
+        ..authed(token)
+    }
+}
+
 fn app(auth: &SurfaceAuth) -> Router {
     let router = Router::new()
         .route("/secret", get(|| async { "ok" }))
@@ -59,8 +68,8 @@ async fn enforced_surface_rejects_missing_and_wrong_tokens() {
 }
 
 #[tokio::test]
-async fn enforced_surface_accepts_bearer_api_key_and_query() {
-    let base = serve(app(&authed(Some("s3cret")))).await;
+async fn transport_surface_accepts_bearer_api_key_and_query() {
+    let base = serve(app(&transport_authed(Some("s3cret")))).await;
     let client = reqwest::Client::new();
 
     for req in [
@@ -73,6 +82,28 @@ async fn enforced_surface_accepts_bearer_api_key_and_query() {
         let resp = req.send().await.unwrap();
         assert_eq!(resp.status(), 200);
     }
+}
+
+/// A URL is the wrong place for an admin or internal credential: only the
+/// client transport, where a browser `WebSocket` has no other way, reads it.
+#[tokio::test]
+async fn a_query_token_is_ignored_off_the_client_transport() {
+    let base = serve(app(&authed(Some("s3cret")))).await;
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .get(format!("{base}/secret?token=s3cret"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    let resp = client
+        .get(format!("{base}/secret"))
+        .bearer_auth("s3cret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
 }
 
 /// A flag-style query pair before the token does not hide the token.
@@ -277,7 +308,7 @@ async fn jwt_only_surface_verifies_tokens_and_attaches_claims() {
     let signer = JwtSigner::new(secret, Some("vp-test".to_string()));
     let verifier = JwtVerifier::new(secret, Some("vp-test".to_string()), 30);
 
-    let auth = authed(None).with_jwt_verifier(verifier, "VP_CLIENT_JWT_SECRET");
+    let auth = transport_authed(None).with_jwt_verifier(verifier, "VP_CLIENT_JWT_SECRET");
     assert!(auth.enabled());
     assert!(auth.jwt_enabled());
     assert!(auth.enforce_required(true).is_ok());
@@ -300,6 +331,7 @@ async fn jwt_only_surface_verifies_tokens_and_attaches_claims() {
     let valid_token = signer
         .sign(&ClientJwtClaims {
             iss: Some("vp-test".to_string()),
+            aud: None,
             sub: "alice".to_string(),
             iat: now,
             exp: now + 300,
@@ -335,6 +367,7 @@ async fn jwt_only_surface_verifies_tokens_and_attaches_claims() {
     let expired_token = signer
         .sign(&ClientJwtClaims {
             iss: Some("vp-test".to_string()),
+            aud: None,
             sub: "alice".to_string(),
             iat: now.saturating_sub(600),
             exp: now.saturating_sub(120),
@@ -382,6 +415,7 @@ async fn dual_mode_surface_accepts_both_static_token_and_jwt() {
     let jwt = signer
         .sign(&ClientJwtClaims {
             iss: None,
+            aud: None,
             sub: "bob".to_string(),
             iat: now,
             exp: now + 60,

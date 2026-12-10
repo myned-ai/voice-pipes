@@ -1262,6 +1262,9 @@ pub async fn run_serve(
     let auth_cfg = state.config.auth.clone().unwrap_or_default();
     let internal_auth =
         api::auth::SurfaceAuth::resolve(&auth_cfg.internal_token_env, "worker debug API");
+    // A signing secret that is set but too short is a startup error, not a
+    // surface that quietly stops accepting JWTs.
+    api::jwt::check_secret_env(&auth_cfg.client_jwt_secret_env)?;
     let client_auth = api::auth::SurfaceAuth::resolve_client(&auth_cfg);
     internal_auth.enforce_required(auth_cfg.required)?;
     if state.config.transport.as_ref().is_some_and(|t| t.enabled) {

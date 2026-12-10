@@ -165,6 +165,8 @@ where
         api::auth::SurfaceAuth::resolve(&auth_cfg.admin_token_env, "orchestrator admin API");
     let internal_auth =
         api::auth::SurfaceAuth::resolve(&auth_cfg.internal_token_env, "orchestrator internal API");
+    // The orchestrator signs client JWTs with this secret.
+    api::jwt::check_secret_env(&auth_cfg.client_jwt_secret_env)?;
     admin_auth.enforce_required(auth_cfg.required)?;
     internal_auth.enforce_required(auth_cfg.required)?;
     admin_auth.log_status();

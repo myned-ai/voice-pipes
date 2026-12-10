@@ -53,6 +53,17 @@ pub struct MintTokenResponse {
 }
 
 /// Pure helper that validates `req` and mints a signed token with `signer`.
+/// The `aud` claim to stamp on a minted token: `[auth] jwt_audience`,
+/// unless it is blank.
+fn audience(auth_cfg: &AuthSettings) -> Option<String> {
+    auth_cfg
+        .jwt_audience
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+}
+
 pub(crate) fn mint_token_with_signer(
     req: &MintTokenRequest,
     auth_cfg: &AuthSettings,
@@ -107,6 +118,7 @@ pub(crate) fn mint_token_with_signer(
 
     let claims = ClientJwtClaims {
         iss: signer.issuer().map(str::to_string),
+        aud: audience(auth_cfg),
         sub: sub.to_string(),
         iat: now,
         exp,
