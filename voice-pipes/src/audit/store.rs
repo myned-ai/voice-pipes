@@ -213,6 +213,9 @@ fn page_turns<'a>(
 }
 
 /// Pluggable storage backend for sessions and turn records.
+/// A change applied to a stored session by [`SessionStore::update_session`].
+pub type SessionUpdate = Box<dyn FnOnce(&mut SessionRecord) + Send>;
+
 #[async_trait]
 pub trait SessionStore: Send + Sync + std::fmt::Debug + 'static {
     // ── Session-level ───────────────────────────────────
@@ -249,6 +252,32 @@ pub trait SessionStore: Send + Sync + std::fmt::Debug + 'static {
 
     /// Look up a single session by ID.
     async fn find_session(&self, id: &str) -> Option<SessionRecord>;
+
+    /// The lock that orders read-modify-write updates of session records.
+    fn session_update_lock(&self) -> &tokio::sync::Mutex<()>;
+
+    /// Change one stored session in place; `false` when there is none.
+    /// Updates of the same store run one at a time, so two events that land
+    /// together (two turns, or a turn and the session end) cannot each read
+    /// the old record and overwrite the other's change.
+    async fn update_session(&self, id: &str, apply: SessionUpdate) -> bool {
+        let _ordered = self.session_update_lock().lock().await;
+        let Some(mut session) = self.find_session(id).await else {
+            return false;
+        };
+        apply(&mut session);
+        self.push_session(session).await;
+        true
+    }
+
+    /// Count one more turn on a session; `false` when there is none.
+    async fn increment_turn_count(&self, id: &str) -> bool {
+        self.update_session(
+            id,
+            Box::new(|session| session.turn_count = session.turn_count.saturating_add(1)),
+        )
+        .await
+    }
 
     // ── Turn-level ──────────────────────────────────────
 
@@ -528,6 +557,7 @@ pub struct FsSessionStore {
     max_entries: usize,
     total_processed: AtomicU64,
     errors_total: AtomicU64,
+    session_updates: tokio::sync::Mutex<()>,
 }
 
 impl FsSessionStore {
@@ -595,6 +625,7 @@ impl FsSessionStore {
             max_entries,
             total_processed: AtomicU64::new(total_processed),
             errors_total: AtomicU64::new(errors_total),
+            session_updates: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -657,6 +688,10 @@ impl FsSessionStore {
 #[async_trait]
 impl SessionStore for FsSessionStore {
     // ── Session-level ───────────────────────────────────
+
+    fn session_update_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.session_updates
+    }
 
     async fn push_session(&self, record: SessionRecord) {
         self.write_session(&record).await;
@@ -791,6 +826,7 @@ pub struct InMemorySessionStore {
     max_entries: usize,
     total_processed: AtomicU64,
     errors_total: AtomicU64,
+    session_updates: tokio::sync::Mutex<()>,
 }
 
 impl InMemorySessionStore {
@@ -801,6 +837,7 @@ impl InMemorySessionStore {
             max_entries,
             total_processed: AtomicU64::new(0),
             errors_total: AtomicU64::new(0),
+            session_updates: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -808,6 +845,10 @@ impl InMemorySessionStore {
 #[async_trait]
 impl SessionStore for InMemorySessionStore {
     // ── Session-level ───────────────────────────────────
+
+    fn session_update_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.session_updates
+    }
 
     async fn push_session(&self, record: SessionRecord) {
         let mut sessions = self.sessions.write();
@@ -945,6 +986,7 @@ mod sqlite {
         // keeping the synchronous rusqlite work off the async runtime threads.
         conn: Arc<parking_lot::Mutex<Connection>>,
         max_entries: usize,
+        session_updates: tokio::sync::Mutex<()>,
     }
 
     /// Escape `%`, `_` and `\` so a value can be embedded in a `LIKE`
@@ -1031,6 +1073,7 @@ mod sqlite {
             Ok(Self {
                 conn: Arc::new(parking_lot::Mutex::new(conn)),
                 max_entries,
+                session_updates: tokio::sync::Mutex::new(()),
             })
         }
 
@@ -1064,6 +1107,10 @@ mod sqlite {
     #[async_trait]
     impl SessionStore for SqliteSessionStore {
         // ── Session-level ───────────────────────────────────
+
+        fn session_update_lock(&self) -> &tokio::sync::Mutex<()> {
+            &self.session_updates
+        }
 
         async fn push_session(&self, record: SessionRecord) {
             let data = match serde_json::to_string(&record) {

@@ -858,3 +858,30 @@ async fn fs_session_store_writes_nothing_for_a_traversal_id() {
     assert_eq!(written("sessions"), 0);
     assert_eq!(written("turns"), 0);
 }
+
+/// Turn events of one session land together; each must be counted. The file
+/// store awaits a disk write between its read and its write, which is where
+/// an unordered read-modify-write loses updates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_turn_counts_are_all_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store: std::sync::Arc<dyn SessionStore> =
+        std::sync::Arc::new(FsSessionStore::new(dir.path().to_path_buf(), 100));
+    store
+        .push_session(mk_session("s1", SessionStatus::InProgress))
+        .await;
+
+    let tasks: Vec<_> = (0..40)
+        .map(|_| {
+            let store = std::sync::Arc::clone(&store);
+            tokio::spawn(async move { store.increment_turn_count("s1").await })
+        })
+        .collect();
+    for task in tasks {
+        assert!(task.await.expect("task"));
+    }
+
+    let stored = store.find_session("s1").await.expect("session");
+    assert_eq!(stored.turn_count, 40);
+    assert!(!store.increment_turn_count("missing").await);
+}

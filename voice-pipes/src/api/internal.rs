@@ -306,6 +306,47 @@ fn invalid_record_id(kind: &str) -> Response {
         .into_response()
 }
 
+/// Fold a session-end event into the stored record: the end event sets the
+/// outcome and fills what the start event did not carry; the start time and
+/// the turn count already counted stay.
+fn merge_session_end(existing: &mut SessionRecord, record: SessionRecord) {
+    existing.status = record.status;
+    existing.ended_at = record.ended_at;
+    if existing.tenant_id.is_none() {
+        existing.tenant_id = record.tenant_id;
+    }
+    // Keep existing.started_at (the real session start time).
+    // Keep existing.turn_count (accumulated by turn events).
+    // Update any other fields that the end event might carry.
+    if existing.pipeline_name.is_none() {
+        existing.pipeline_name = record.pipeline_name;
+    }
+    if existing.pipeline_config_hash.is_none() {
+        existing.pipeline_config_hash = record.pipeline_config_hash;
+    }
+    if existing.input_sample_rate.is_none() {
+        existing.input_sample_rate = record.input_sample_rate;
+    }
+    if existing.output_sample_rate.is_none() {
+        existing.output_sample_rate = record.output_sample_rate;
+    }
+    if existing.stt_provider.is_none() {
+        existing.stt_provider = record.stt_provider;
+    }
+    if existing.tts_provider.is_none() {
+        existing.tts_provider = record.tts_provider;
+    }
+    if existing.worker_id.is_empty() {
+        existing.worker_id = record.worker_id;
+    }
+    // Merge tags: the end-event carries the full configure tags.
+    for tag in record.tags {
+        if !existing.tags.contains(&tag) {
+            existing.tags.push(tag);
+        }
+    }
+}
+
 // ── POST /internal/events/session ────────────────────────────
 
 /// Receives session lifecycle events (start / end) from workers.
@@ -322,45 +363,16 @@ async fn session_lifecycle_event(
     // existing session so we preserve started_at and accumulated turn_count.
     if record.ended_at.is_some() {
         let ended_worker_id = record.worker_id.clone();
-        if let Some(mut existing) = state.sessions.find_session(&session_id).await {
-            existing.status = record.status;
-            existing.ended_at = record.ended_at;
-            if existing.tenant_id.is_none() {
-                existing.tenant_id = record.tenant_id;
-            }
-            // Keep existing.started_at (the real session start time).
-            // Keep existing.turn_count (accumulated by turn events).
-            // Update any other fields that the end event might carry.
-            if existing.pipeline_name.is_none() {
-                existing.pipeline_name = record.pipeline_name;
-            }
-            if existing.pipeline_config_hash.is_none() {
-                existing.pipeline_config_hash = record.pipeline_config_hash;
-            }
-            if existing.input_sample_rate.is_none() {
-                existing.input_sample_rate = record.input_sample_rate;
-            }
-            if existing.output_sample_rate.is_none() {
-                existing.output_sample_rate = record.output_sample_rate;
-            }
-            if existing.stt_provider.is_none() {
-                existing.stt_provider = record.stt_provider;
-            }
-            if existing.tts_provider.is_none() {
-                existing.tts_provider = record.tts_provider;
-            }
-            if existing.worker_id.is_empty() {
-                existing.worker_id = record.worker_id;
-            }
-            // Merge tags: the end-event carries the full configure tags.
-            for tag in record.tags {
-                if !existing.tags.contains(&tag) {
-                    existing.tags.push(tag);
-                }
-            }
-            state.sessions.push_session(existing).await;
-        } else {
-            // No existing session found -- just store whatever we got.
+        let ended = record.clone();
+        let merged = state
+            .sessions
+            .update_session(
+                &session_id,
+                Box::new(move |existing| merge_session_end(existing, ended)),
+            )
+            .await;
+        if !merged {
+            // No stored session: keep what the end event carries.
             state.sessions.push_session(record).await;
         }
         super::orchestrator::admission::on_session_end(&state, &session_id, &ended_worker_id);
@@ -412,11 +424,11 @@ async fn turn_event(
         }
 
         // Update session turn_count if session exists.
-        if !event.session.session_id.is_empty()
-            && let Some(mut session) = state.sessions.find_session(&event.session.session_id).await
-        {
-            session.turn_count += 1;
-            state.sessions.push_session(session).await;
+        if !event.session.session_id.is_empty() {
+            state
+                .sessions
+                .increment_turn_count(&event.session.session_id)
+                .await;
         }
     }
 
