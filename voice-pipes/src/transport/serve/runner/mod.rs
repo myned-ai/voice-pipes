@@ -1063,18 +1063,7 @@ async fn run_session_inner(
                     }
                     Some(ClientMessage::Control(ClientControl::CommitInput)) => {
                         debug!(session_id = %session_id, "client commit_input received");
-                        let eou = crate::pipeline::AudioChunk {
-                            samples: Vec::new(),
-                            sample_rate: client_sample_rate,
-                            channels: 1,
-                            is_end_of_utterance: true,
-                            caption: None,
-                            utterance_id: 0,
-                            full_text: None,
-                            extras: None,
-                            last_speech_at: None,
-                            synth_duration: None,
-                        };
+                        let eou = crate::pipeline::AudioChunk::sentinel(client_sample_rate);
                         ctx.handle_audio(eou, session_mode).await;
                     }
                     Some(ClientMessage::Control(ClientControl::ClearInput)) => {

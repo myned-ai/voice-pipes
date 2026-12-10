@@ -408,13 +408,7 @@ pub async fn probe_vad(
     let input = samples.clone();
     tokio::spawn(async move {
         for chunk in samples.chunks(frame) {
-            let c = AudioChunk {
-                samples: chunk.to_vec(),
-                sample_rate,
-                channels: 1,
-                is_end_of_utterance: false,
-                ..Default::default()
-            };
+            let c = AudioChunk::audio(chunk.to_vec(), sample_rate);
             if raw_tx.send(c).await.is_err() {
                 return;
             }

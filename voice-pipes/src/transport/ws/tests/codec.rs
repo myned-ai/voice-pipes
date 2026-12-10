@@ -3,18 +3,7 @@ use crate::transport::{AudioFormat, NegotiatedConfig, PipelineState, ServerContr
 
 #[test]
 fn audio_roundtrip() {
-    let chunk = AudioChunk {
-        samples: vec![100, -200, 300],
-        sample_rate: 16_000,
-        channels: 1,
-        is_end_of_utterance: false,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    };
+    let chunk = AudioChunk::audio(vec![100, -200, 300], 16_000);
     let msg = ServerMessage::Audio(chunk);
     let frame = encode_server_message(&msg, 0).unwrap();
 
@@ -813,18 +802,7 @@ mod properties {
             seq in any::<u32>(),
             end in any::<bool>(),
         ) {
-            let chunk = AudioChunk {
-                samples: samples.clone(),
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: end,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            };
+            let chunk = AudioChunk::audio(samples.clone(), 16_000).with_end_of_utterance(end);
             let frame = encode_server_message(&ServerMessage::Audio(chunk), seq).unwrap();
             let decoded = decode_client_message(frame).unwrap();
             let Some(ClientMessage::Audio(back)) = decoded else {
@@ -841,18 +819,7 @@ mod properties {
             samples in proptest::collection::vec(any::<i16>(), 1..256),
             cut in any::<proptest::sample::Index>(),
         ) {
-            let chunk = AudioChunk {
-                samples,
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            };
+            let chunk = AudioChunk::audio(samples, 16_000);
             let Message::Binary(bytes) = encode_server_message(&ServerMessage::Audio(chunk), 0).unwrap() else {
                 return Err(TestCaseError::fail("audio did not encode to a binary frame"));
             };

@@ -198,18 +198,11 @@ impl RealtimeSessionContext<'_> {
         for msg in withheld {
             let _ = self.out_tx.send(ServerMessage::Message(msg)).await;
         }
-        self.emit_audio_chunk(AudioChunk {
-            samples,
-            sample_rate,
-            channels: 1,
-            is_end_of_utterance: false,
-            caption,
-            utterance_id,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        self.emit_audio_chunk(
+            AudioChunk::audio(samples, sample_rate)
+                .with_caption(caption)
+                .with_utterance_id(utterance_id),
+        )
         .await;
         Ok(())
     }

@@ -62,12 +62,7 @@ async fn run_chain_records_per_processor_stats() {
         Box::new(TagProcessor { tag: "second" }),
     ];
     let (tx, _rx) = mpsc::channel::<ServerMessage>(8);
-    let mut chunk = AudioChunk {
-        samples: vec![0; 960],
-        sample_rate: 24_000,
-        channels: 1,
-        ..AudioChunk::default()
-    };
+    let mut chunk = AudioChunk::audio(vec![0; 960], 24_000);
     let mut stats = ChainStats::default();
     run_chain(&processors, &mut chunk, &tx, &mut stats).await;
     run_chain(&processors, &mut chunk, &tx, &mut stats).await;

@@ -381,18 +381,9 @@ async fn stale_audio_chunk_from_superseded_utterance_is_dropped() {
     let mut bed = AgentTestBed::new(vec![]);
     bed.fake_turn(3, TurnState::Processing);
 
-    let stale = crate::pipeline::AudioChunk {
-        samples: vec![100i16; 320],
-        sample_rate: 16_000,
-        channels: 1,
-        is_end_of_utterance: true,
-        caption: None,
-        full_text: None,
-        synth_duration: None,
-        utterance_id: 2,
-        last_speech_at: None,
-        extras: None,
-    };
+    let stale = crate::pipeline::AudioChunk::audio(vec![100i16; 320], 16_000)
+        .with_end_of_utterance(true)
+        .with_utterance_id(2);
     {
         let mut ctx = classic_ctx!(bed);
         ctx.handle_audio_output(stale, &None, &bed.state).await;

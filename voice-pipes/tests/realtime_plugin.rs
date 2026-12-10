@@ -419,12 +419,10 @@ async fn open_session(config: PipelineConfig) -> (DirectTransport, tokio::task::
 async fn speak(client: &DirectTransport) {
     for _ in 0..5 {
         client
-            .send_client(ClientMessage::Audio(AudioChunk {
-                samples: vec![500; 1_600],
-                sample_rate: RATE,
-                channels: 1,
-                ..Default::default()
-            }))
+            .send_client(ClientMessage::Audio(AudioChunk::audio(
+                vec![500; 1_600],
+                RATE,
+            )))
             .await
             .expect("audio");
     }

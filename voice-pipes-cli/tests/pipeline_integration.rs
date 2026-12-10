@@ -234,18 +234,9 @@ async fn pipeline_streaming_stt_echo_tts() {
 
     for (i, chunk) in chunks.into_iter().enumerate() {
         mic_tx
-            .send(AudioChunk {
-                samples: chunk.to_vec(),
-                sample_rate: 16000,
-                channels: 1,
-                is_end_of_utterance: i == num_chunks - 1,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            })
+            .send(
+                AudioChunk::audio(chunk.to_vec(), 16000).with_end_of_utterance(i == num_chunks - 1),
+            )
             .await
             .unwrap();
     }

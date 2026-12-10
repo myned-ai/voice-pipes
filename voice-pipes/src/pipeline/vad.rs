@@ -27,18 +27,9 @@ fn vad_chunk(
     is_end_of_utterance: bool,
     last_speech_at: Option<std::time::Instant>,
 ) -> AudioChunk {
-    AudioChunk {
-        samples,
-        sample_rate,
-        channels: 1,
-        is_end_of_utterance,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at,
-        synth_duration: None,
-    }
+    AudioChunk::audio(samples, sample_rate)
+        .with_end_of_utterance(is_end_of_utterance)
+        .with_last_speech_at(last_speech_at)
 }
 
 pub async fn vad_filter_task(

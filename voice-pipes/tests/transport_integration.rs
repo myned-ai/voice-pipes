@@ -253,18 +253,9 @@ async fn send_audio(
     is_end: bool,
 ) {
     client
-        .send_client(ClientMessage::Audio(AudioChunk {
-            samples,
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: is_end,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        }))
+        .send_client(ClientMessage::Audio(
+            AudioChunk::audio(samples, 16000).with_end_of_utterance(is_end),
+        ))
         .await
         .expect("failed to send audio");
 }

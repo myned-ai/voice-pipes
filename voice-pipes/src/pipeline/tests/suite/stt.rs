@@ -185,18 +185,7 @@ async fn test_stt_task_end_to_end() {
 
     // Send an utterance (end-of-utterance chunk)
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -272,18 +261,7 @@ async fn final_chunk_len_for(needs_flush: bool) -> usize {
 
     // One final chunk carrying 320 real samples at the provider's rate.
     mic_tx
-        .send(AudioChunk {
-            samples: vec![100i16; 320],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![100i16; 320], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
     drop(mic_tx);
@@ -335,18 +313,7 @@ async fn test_stt_task_buffers_chunks() {
     // Send two non-final chunks then a final one
     for i in 0..3 {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![1i16; 1000],
-                sample_rate: 16000,
-                channels: 1,
-                is_end_of_utterance: i == 2,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            })
+            .send(AudioChunk::audio(vec![1i16; 1000], 16000).with_end_of_utterance(i == 2))
             .await
             .unwrap();
     }
@@ -372,18 +339,7 @@ async fn test_stt_task_skips_empty_transcription() {
     ));
 
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 1000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 1000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -455,18 +411,7 @@ async fn test_stt_task_flush_trick() {
 
     // Send a normal chunk followed by an end chunk.
     mic_tx
-        .send(AudioChunk {
-            samples: vec![1i16; 160],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: false,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![1i16; 160], 16000))
         .await
         .unwrap();
 
@@ -511,18 +456,7 @@ async fn test_stt_task_discards_short_utterance() {
     ));
 
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -605,13 +539,7 @@ async fn a_short_utterance_dropped_by_the_silence_timer_is_recorded_once() {
         None,
     ));
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            ..Default::default()
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -644,18 +572,7 @@ async fn test_stt_task_passes_long_enough_utterance() {
     ));
 
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -742,18 +659,7 @@ async fn test_stt_latency_not_inflated_after_discard() {
 
     // First utterance: short noise.
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -763,18 +669,7 @@ async fn test_stt_latency_not_inflated_after_discard() {
     // Second utterance: real speech, sent shortly after.
     let before = std::time::Instant::now();
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -818,21 +713,7 @@ async fn test_stt_latency_not_inflated_after_empty_eou() {
     ));
 
     // Send an EOU with NO prior audio chunks.
-    mic_tx
-        .send(AudioChunk {
-            samples: vec![],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
-        .await
-        .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
     // Allow the sentinel to be processed.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -840,18 +721,7 @@ async fn test_stt_latency_not_inflated_after_empty_eou() {
     // Now send a real utterance and record when its first audio arrives.
     let before = std::time::Instant::now();
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -1207,13 +1077,7 @@ async fn a_dropped_empty_utterance_is_not_in_the_next_turns_capture() {
     ));
     for samples in [16_000usize, 8_000] {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![5; samples],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: true,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true))
             .await
             .unwrap();
     }
@@ -1329,13 +1193,8 @@ async fn a_recogniser_that_never_answers_is_given_up_and_its_audio_kept() {
         None,
         None,
     ));
-    let utterance = |samples: usize| AudioChunk {
-        samples: vec![5; samples],
-        sample_rate: 16_000,
-        channels: 1,
-        is_end_of_utterance: true,
-        ..Default::default()
-    };
+    let utterance =
+        |samples: usize| AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true);
     let first_sent = tokio::time::Instant::now();
     mic_tx.send(utterance(16_000)).await.unwrap();
     // A caller who keeps talking does not re-arm the clock: a second
@@ -1442,13 +1301,7 @@ async fn the_turn_detector_hears_when_a_turn_ends() {
         mic_rx, text_tx, None, stt, td, None, None, 0, None, None,
     ));
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            ..Default::default()
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), text_rx.recv())
@@ -1525,13 +1378,7 @@ async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once
     ));
     for samples in [16_000usize, 12_000, 8_000] {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![5; samples],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: true,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true))
             .await
             .unwrap();
     }
@@ -1648,13 +1495,7 @@ async fn two_utterances_dropped_under_one_id_keep_both_recordings() {
     ));
     for samples in [16_000usize, 12_000, 8_000] {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![5; samples],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: true,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true))
             .await
             .unwrap();
     }

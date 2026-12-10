@@ -65,13 +65,7 @@ async fn test_vad_eou_samples_retained() {
     // Send 3 speech chunks to activate speech (320 samples each)
     for _ in 0..3 {
         raw_tx
-            .send(AudioChunk {
-                samples: vec![1000i16; 320],
-                sample_rate: 16000,
-                channels: 1,
-                is_end_of_utterance: false,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![1000i16; 320], 16000))
             .await
             .unwrap();
     }
@@ -91,13 +85,7 @@ async fn test_vad_eou_samples_retained() {
 
     // Send a final chunk containing samples AND is_end_of_utterance = true.
     raw_tx
-        .send(AudioChunk {
-            samples: vec![1000i16; 320],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            ..Default::default()
-        })
+        .send(AudioChunk::audio(vec![1000i16; 320], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -164,13 +152,7 @@ async fn test_vad_speech_probe_tracks_utterance() {
     // 3 speech chunks (320 samples = 20ms each) confirm onset.
     for _ in 0..3 {
         raw_tx
-            .send(AudioChunk {
-                samples: vec![1000i16; 320],
-                sample_rate: 16000,
-                channels: 1,
-                is_end_of_utterance: false,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![1000i16; 320], 16000))
             .await
             .unwrap();
     }
@@ -188,13 +170,7 @@ async fn test_vad_speech_probe_tracks_utterance() {
     // Enough silence (100ms limit -> 5 chunks) ends the utterance.
     for _ in 0..8 {
         raw_tx
-            .send(AudioChunk {
-                samples: vec![0i16; 320],
-                sample_rate: 16000,
-                channels: 1,
-                is_end_of_utterance: false,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![0i16; 320], 16000))
             .await
             .unwrap();
     }
@@ -374,13 +350,7 @@ async fn vad_hangover_is_included_in_endpointing_ms() {
     // 4 speech frames (80 ms) confirm onset.
     for _ in 0..4 {
         raw_tx
-            .send(AudioChunk {
-                samples: vec![4000i16; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![4000i16; 320], 16_000))
             .await
             .unwrap();
     }
@@ -389,13 +359,7 @@ async fn vad_hangover_is_included_in_endpointing_ms() {
     for _ in 0..26 {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         raw_tx
-            .send(AudioChunk {
-                samples: vec![0i16; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![0i16; 320], 16_000))
             .await
             .unwrap();
     }

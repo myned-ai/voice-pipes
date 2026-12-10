@@ -2471,7 +2471,6 @@ const LONG_FUNCTIONS: &[(&str, &str)] = &[
         "voice-pipes/src/api/orchestrator/pipeline_graph.rs",
         "build_pipeline_graph",
     ),
-    ("voice-pipes/src/api/probe.rs", "probe_vad"),
     ("voice-pipes/src/audio/io.rs", "run_mic_stream_loop"),
     ("voice-pipes/src/audit/streaming.rs", "write_event"),
     ("voice-pipes/src/commands/check.rs", "check_stt"),

@@ -493,36 +493,19 @@ async fn turn_metrics_include_ttft_and_ttfb() {
     // consecutive speech frames, so we need at least 3 chunks.
     for _ in 0..20 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![500; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![500; 320],
+                16_000,
+            )))
             .await
             .unwrap();
     }
 
     // Signal end-of-utterance so the VAD flushes and STT commits.
     client
-        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![],
-            sample_rate: 16_000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        }))
+        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::sentinel(
+            16_000,
+        )))
         .await
         .unwrap();
 
@@ -962,12 +945,10 @@ async fn a_session_writes_continuous_stereo_audio_when_configured() {
     // channel 0, so it has to be distinguishable from silence.
     for _ in 0..5 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![8000; 1600],
-                sample_rate: 16_000,
-                channels: 1,
-                ..Default::default()
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![8000; 1600],
+                16_000,
+            )))
             .await
             .unwrap();
     }
@@ -1048,12 +1029,10 @@ async fn auditing_a_session_does_not_by_itself_record_continuous_audio() {
         other => panic!("expected SessionReady, got {other:?}"),
     };
     client
-        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![8000; 1600],
-            sample_rate: 16_000,
-            channels: 1,
-            ..Default::default()
-        }))
+        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+            vec![8000; 1600],
+            16_000,
+        )))
         .await
         .unwrap();
 
@@ -1155,18 +1134,10 @@ async fn a_recogniser_that_stops_reading_does_not_stall_the_session() {
     let flood_then_ping = async {
         for _ in 0..3_000 {
             client
-                .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                    samples: vec![500; 320],
-                    sample_rate: 16_000,
-                    channels: 1,
-                    is_end_of_utterance: false,
-                    caption: None,
-                    utterance_id: 0,
-                    full_text: None,
-                    extras: None,
-                    last_speech_at: None,
-                    synth_duration: None,
-                }))
+                .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                    vec![500; 320],
+                    16_000,
+                )))
                 .await
                 .unwrap();
         }
@@ -1249,34 +1220,17 @@ async fn speech_that_makes_no_turn_is_announced_to_the_client() {
 
     for _ in 0..20 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![500; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![500; 320],
+                16_000,
+            )))
             .await
             .unwrap();
     }
     client
-        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![],
-            sample_rate: 16_000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        }))
+        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::sentinel(
+            16_000,
+        )))
         .await
         .unwrap();
 
@@ -1713,18 +1667,10 @@ async fn configure_barge_in_turn_detection_and_commit_input() {
     // Send audio without EOU flag, then commit explicitly via `commit_input`.
     for _ in 0..5 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![500; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![500; 320],
+                16_000,
+            )))
             .await
             .unwrap();
     }

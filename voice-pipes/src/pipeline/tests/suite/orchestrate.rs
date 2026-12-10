@@ -57,18 +57,7 @@ async fn test_mock_pipeline_end_to_end() {
 
     // Feed an utterance
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -213,18 +202,7 @@ async fn test_mic_audio_splitter() {
 
     tokio::spawn(mic_audio_splitter(input_rx, stt_tx, mon_tx));
 
-    let chunk = AudioChunk {
-        samples: vec![42i16; 50],
-        sample_rate: 16000,
-        channels: 1,
-        is_end_of_utterance: false,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    };
+    let chunk = AudioChunk::audio(vec![42i16; 50], 16000);
     input_tx.send(chunk.clone()).await.unwrap();
 
     let stt_chunk = stt_rx.recv().await.unwrap();

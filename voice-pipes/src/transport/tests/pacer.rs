@@ -39,18 +39,7 @@ fn chunk_duration_half_second() {
 
 #[test]
 fn chunk_duration_empty() {
-    let chunk = AudioChunk {
-        samples: vec![],
-        sample_rate: 48000,
-        channels: 1,
-        is_end_of_utterance: true,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    };
+    let chunk = AudioChunk::sentinel(48000);
     assert_eq!(chunk_audio_duration(&chunk), Duration::ZERO);
 }
 

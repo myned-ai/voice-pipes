@@ -100,14 +100,9 @@ fn cfg() -> AnnotatorConfig {
 
 /// 40 ms of 24 kHz mono.
 fn chunk(utt: u32, eou: bool) -> AudioChunk {
-    AudioChunk {
-        samples: vec![100; 960],
-        sample_rate: 24_000,
-        channels: 1,
-        is_end_of_utterance: eou,
-        utterance_id: utt,
-        ..AudioChunk::default()
-    }
+    AudioChunk::audio(vec![100; 960], 24_000)
+        .with_end_of_utterance(eou)
+        .with_utterance_id(utt)
 }
 
 async fn next_annotation(rx: &mut mpsc::Receiver<ServerMessage>) -> Option<AudioAnnotation> {

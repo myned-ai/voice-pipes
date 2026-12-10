@@ -93,14 +93,9 @@ fn cfg(endpoint: &str) -> AudioPostProcessorConfig {
 }
 
 fn chunk(samples: Vec<i16>, uid: u32, eou: bool) -> AudioChunk {
-    AudioChunk {
-        samples,
-        sample_rate: 24000,
-        channels: 1,
-        is_end_of_utterance: eou,
-        utterance_id: uid,
-        ..AudioChunk::default()
-    }
+    AudioChunk::audio(samples, 24000)
+        .with_end_of_utterance(eou)
+        .with_utterance_id(uid)
 }
 
 #[tokio::test]

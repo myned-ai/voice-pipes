@@ -422,18 +422,10 @@ async fn send_fixed_chunks(
     // quadratic when a batch provider returns an utterance in one frame.
     let whole = buffer.len() - buffer.len() % target_samples;
     for samples in buffer.chunks_exact(target_samples) {
-        let chunk = AudioChunk {
-            samples: samples.to_vec(),
-            sample_rate,
-            channels,
-            is_end_of_utterance: false,
-            caption: pending_caption.take(),
-            utterance_id,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        };
+        let chunk = AudioChunk::audio(samples.to_vec(), sample_rate)
+            .with_channels(channels)
+            .with_caption(pending_caption.take())
+            .with_utterance_id(utterance_id);
         if audio_tx.send(chunk).await.is_err() {
             return false;
         }
@@ -456,18 +448,10 @@ async fn flush_fragment_buffer(
     if buffer.is_empty() {
         return true;
     }
-    let chunk = AudioChunk {
-        samples: std::mem::take(buffer),
-        sample_rate,
-        channels,
-        is_end_of_utterance: false,
-        caption: pending_caption.take(),
-        utterance_id,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    };
+    let chunk = AudioChunk::audio(std::mem::take(buffer), sample_rate)
+        .with_channels(channels)
+        .with_caption(pending_caption.take())
+        .with_utterance_id(utterance_id);
     audio_tx.send(chunk).await.is_ok()
 }
 
@@ -906,18 +890,10 @@ pub async fn tts_task(
                                 return;
                             }
                         } else {
-                            let chunk = AudioChunk {
-                                samples: samples.clone(),
-                                sample_rate: target_rate,
-                                channels: frag_channels,
-                                is_end_of_utterance: false,
-                                caption: pending_caption.take(),
-                                utterance_id,
-                                full_text: None,
-                                extras: None,
-                                last_speech_at: None,
-                                synth_duration: None,
-                            };
+                            let chunk = AudioChunk::audio(samples.clone(), target_rate)
+                                .with_channels(frag_channels)
+                                .with_caption(pending_caption.take())
+                                .with_utterance_id(utterance_id);
                             if synth_clock.sending(audio_tx.send(chunk)).await.is_err() {
                                 return;
                             }
@@ -1021,18 +997,10 @@ pub async fn tts_task(
                     return;
                 }
             } else {
-                let chunk = AudioChunk {
-                    samples: tail_samples,
-                    sample_rate: target_rate,
-                    channels: frag_channels,
-                    is_end_of_utterance: false,
-                    caption: pending_caption.take(),
-                    utterance_id,
-                    full_text: None,
-                    extras: None,
-                    last_speech_at: None,
-                    synth_duration: None,
-                };
+                let chunk = AudioChunk::audio(tail_samples, target_rate)
+                    .with_channels(frag_channels)
+                    .with_caption(pending_caption.take())
+                    .with_utterance_id(utterance_id);
                 if synth_clock.sending(audio_tx.send(chunk)).await.is_err() {
                     return;
                 }
@@ -1099,18 +1067,10 @@ pub async fn tts_task(
             // If we generated no audio (or if pending_caption is somehow still present)
             // we will send it as a 0-sample chunk. If we already sent it, this serves
             // as the metadata update chunk that the frontend will recognize by 0-samples.
-            let chunk = AudioChunk {
-                samples: vec![],
-                sample_rate: target_rate,
-                channels: frag_channels,
-                is_end_of_utterance: false,
-                caption: pending_caption.take().or(Some(final_caption)),
-                utterance_id,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            };
+            let chunk = AudioChunk::audio(vec![], target_rate)
+                .with_channels(frag_channels)
+                .with_caption(pending_caption.take().or(Some(final_caption)))
+                .with_utterance_id(utterance_id);
             if synth_clock.sending(audio_tx.send(chunk)).await.is_err() {
                 return;
             }
@@ -1167,18 +1127,10 @@ pub async fn tts_task(
                 target_rate,
             );
 
-            let sentinel = AudioChunk {
-                samples: vec![],
-                sample_rate: target_rate,
-                channels: frag_channels,
-                is_end_of_utterance: true,
-                caption: None,
-                utterance_id,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: synth_clock.total(),
-            };
+            let sentinel = AudioChunk::sentinel(target_rate)
+                .with_channels(frag_channels)
+                .with_utterance_id(utterance_id)
+                .with_synth_duration(synth_clock.total());
             if audio_tx.send(sentinel).await.is_err() {
                 return;
             }
