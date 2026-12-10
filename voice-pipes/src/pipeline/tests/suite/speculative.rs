@@ -476,7 +476,7 @@ impl TtsProvider for LatencyMockTts {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_speculative_speedup_proof() {
     let responses = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     responses.lock().unwrap().insert(
@@ -518,7 +518,7 @@ async fn test_speculative_speedup_proof() {
     let ledger = Arc::new(parking_lot::Mutex::new(AudioLedger::default()));
     let cancel = CancellationToken::new();
 
-    let start_seq = std::time::Instant::now();
+    let start_seq = tokio::time::Instant::now();
     let utterance_clone = utterance.clone();
     let processors_clone = std::sync::Arc::clone(&processors);
     let tts_clone = std::sync::Arc::clone(&tts);
@@ -570,7 +570,7 @@ async fn test_speculative_speedup_proof() {
     manager_spec_text.start_turn().await;
     manager_spec_text.handle_partial("what is the cost").await;
 
-    let start_wait = std::time::Instant::now();
+    let start_wait = tokio::time::Instant::now();
     loop {
         let state = manager_spec_text.state.lock().await;
         if state.tokens_generated >= 3 {
@@ -590,7 +590,7 @@ async fn test_speculative_speedup_proof() {
     let ledger_spec_text = Arc::new(parking_lot::Mutex::new(AudioLedger::default()));
     let cancel_spec_text = CancellationToken::new();
 
-    let start_spec_text = std::time::Instant::now();
+    let start_spec_text = tokio::time::Instant::now();
     let utterance_clone2 = utterance.clone();
     let processors_clone2 = std::sync::Arc::clone(&processors);
     let tts_clone2 = std::sync::Arc::clone(&tts);
@@ -644,7 +644,7 @@ async fn test_speculative_speedup_proof() {
     manager_spec_audio.start_turn().await;
     manager_spec_audio.handle_partial("what is the cost").await;
 
-    let start_wait_audio = std::time::Instant::now();
+    let start_wait_audio = tokio::time::Instant::now();
     loop {
         let state = manager_spec_audio.state.lock().await;
         if !state.buffered_audio.is_empty() {
@@ -663,7 +663,7 @@ async fn test_speculative_speedup_proof() {
     let ledger_spec_audio = Arc::new(parking_lot::Mutex::new(AudioLedger::default()));
     let cancel_spec_audio = CancellationToken::new();
 
-    let start_spec_audio = std::time::Instant::now();
+    let start_spec_audio = tokio::time::Instant::now();
     let utterance_clone3 = utterance.clone();
     let processors_clone3 = std::sync::Arc::clone(&processors);
     let tts_clone3 = std::sync::Arc::clone(&tts);

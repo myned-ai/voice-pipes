@@ -11,13 +11,15 @@ use tokio::sync::mpsc;
 /// tail is cut: no second `TurnMetrics`, the session aggregate keeps
 /// one turn, and the handler returns at once instead of waiting out
 /// the metrics grace period on an empty channel.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn late_interrupt_after_turn_end_emits_no_second_metrics() {
     let mut bed = AgentTestBed::new(vec![]);
     bed.fake_completed_turn(1);
     assert_eq!(bed.tracker.session_aggregator.turns, 1);
 
-    let started = std::time::Instant::now();
+    // On the paused clock: a wait for the metrics grace period would move
+    // it by the whole period, and a busy machine does not move it at all.
+    let started = tokio::time::Instant::now();
     bed.barge_in().await;
     assert!(
         started.elapsed() < std::time::Duration::from_millis(50),

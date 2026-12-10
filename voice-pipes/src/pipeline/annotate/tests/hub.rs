@@ -369,7 +369,10 @@ async fn stream_death_is_isolated_and_reopened() {
     let hubs = AnnotatorHubs::spawn(&[s], "s1", out_tx, 24_000);
     hubs.offer(&chunk(1, false));
     hubs.offer(&chunk(1, true));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    crate::audit::test_support::wait_until(Duration::from_secs(10), || {
+        runs.load(Ordering::Relaxed) >= 2
+    })
+    .await;
     assert!(
         runs.load(Ordering::Relaxed) >= 2,
         "stream reopened after the cooldown"

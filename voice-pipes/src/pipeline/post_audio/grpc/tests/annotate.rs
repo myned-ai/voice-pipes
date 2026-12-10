@@ -210,6 +210,7 @@ fn seg(uid: u32, start_ms: u64, samples: usize, eou: bool) -> AnnotatorCommand {
 async fn drive(
     annotator: Arc<dyn AudioAnnotator>,
     commands: Vec<AnnotatorCommand>,
+    expected: usize,
 ) -> (Vec<AudioAnnotation>, Result<(), AnnotatorError>) {
     let (cmd_tx, cmd_rx) = mpsc::channel(16);
     let (out_tx, mut out_rx) = mpsc::channel(64);
@@ -217,9 +218,17 @@ async fn drive(
     for cmd in commands {
         cmd_tx.send(cmd).await.unwrap();
     }
-    // Give the service time to answer everything before closing the
-    // stream (closing ends `run` in streaming mode).
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Wait for the answers before closing the stream (closing ends `run` in
+    // streaming mode). The wait ends when `expected` annotations are in, or
+    // the run is over; a fixed sleep here failed on a loaded machine.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while out_rx.len() < expected && !task.is_finished() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    if expected == 0 {
+        // Nothing to wait for: leave the service a moment to misbehave.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     drop(cmd_tx);
     let outcome = tokio::time::timeout(Duration::from_secs(5), task)
         .await
@@ -246,6 +255,7 @@ async fn streaming_forwards_commands_and_maps_responses() {
             seg(3, 100, 4800, true),
             AnnotatorCommand::Cancel { utterance_id: 3 },
         ],
+        4,
     )
     .await;
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -310,6 +320,7 @@ async fn unary_only_service_falls_back_to_process() {
             AnnotatorCommand::Cancel { utterance_id: 5 },
             seg(5, 320, 0, true),
         ],
+        2,
     )
     .await;
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -341,7 +352,7 @@ async fn unary_only_service_falls_back_to_process() {
 async fn services_without_annotate_fall_back_to_process() {
     // Both services registered, but GetInfo only advertises "Process".
     let server = spawn(Some("process-only"), true).await;
-    let (anns, outcome) = drive(annotator(&server.endpoint), vec![seg(1, 0, 2400, false)]).await;
+    let (anns, outcome) = drive(annotator(&server.endpoint), vec![seg(1, 0, 2400, false)], 1).await;
     assert!(outcome.is_ok(), "{outcome:?}");
     assert_eq!(anns.len(), 1);
     assert_eq!(anns[0].kind, "blendshapes");
@@ -366,6 +377,7 @@ async fn invalid_extras_json_is_skipped_and_stream_continues() {
     let (anns, outcome) = drive(
         annotator(&server.endpoint),
         vec![seg(2, 0, 2400, false), seg(2, 100, 2400, false)],
+        1,
     )
     .await;
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -380,6 +392,7 @@ async fn server_closing_stream_is_an_error_for_the_hub() {
     let (anns, outcome) = drive(
         annotator(&server.endpoint),
         vec![seg(2, 0, 2400, false), seg(2, 100, 2400, false)],
+        1,
     )
     .await;
     assert_eq!(anns.len(), 1);
@@ -393,7 +406,7 @@ async fn unreachable_service_fails_without_caching() {
     // Nothing listens here; the probe must fail (not fall back) so the
     // hub retries after its cooldown.
     let a = annotator("http://127.0.0.1:1");
-    let (anns, outcome) = drive(a, vec![seg(1, 0, 2400, false)]).await;
+    let (anns, outcome) = drive(a, vec![seg(1, 0, 2400, false)], 0).await;
     assert!(anns.is_empty());
     assert!(outcome.is_err());
 }
