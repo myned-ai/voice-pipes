@@ -43,10 +43,10 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 |---|---|---|
 | 2.1 ✅ | `synthesis_ms`/RTF sum per-fragment spans that overlap (prefetch) and include downstream send-wait (`pipeline/tts.rs`) | One wall span, first synth start to last frame received; send-wait excluded |
 | 2.2 ✅ | Bridge task aborted before it reports LLM timing, tokens and the `LlmOutput` audit (`pipeline/orchestrate.rs`) | Bounded join, abort only on timeout |
-| 2.3 | Zeros where null belongs: `AuditMetrics` hard-coded `0`, `rtf`/`rtfx` fallback `0.0`, SQLite failures reported as `0` | `Option`; `SessionStore` methods return `Result` |
+| 2.3 ✅ | Zeros where null belongs: `AuditMetrics` hard-coded `0`, `rtf`/`rtfx` fallback `0.0`, SQLite failures reported as `0` | `Option` (serialised `null`) for the probe ratios, the audit counts and the store counters. The other `SessionStore` reads still return empty on failure: moving them to `Result` changes every caller and belongs with 4.5 |
 | 2.4 ✅ | gRPC TTS records a success latency sample for a cancelled synthesis (`tts/grpc.rs`) | Return before recording |
-| 2.5 | Pacer drops audio at DEBUG with no counter | Per-turn dropped-audio counter |
-| 2.6 | No conformance tests at the engine seam | Slow-connect / slow-ingest / slow-first-chunk fakes for the in-tree gRPC STT/TTS/text clients and the cascade; extend `every_provider_runs_the_metrics_conformance_helper` to the engine |
+| 2.5 ✅ | Pacer drops audio at DEBUG with no counter | Counted per utterance (one WARN) and per session (`PacerDrops`, logged at session end). Not yet a field of the turn report: the pacer runs after the turn's metrics are closed |
+| 2.6 ✅ | No conformance tests at the engine seam | Slow-connect / slow-ingest / slow-first-chunk fakes for the in-tree gRPC STT/TTS/text clients and the cascade; extend `every_provider_runs_the_metrics_conformance_helper` to the engine |
 | 2.7 ✅ | Realtime runner drops session tags; classic keeps them | Return the tags |
 
 ## 4. Phase 3 — Lints and test organisation
@@ -93,8 +93,8 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 
 ## 7. Progress
 
-- [ ] Phase 1 — done: 1.1–1.6, and the zero-interval validation of 1.7 (`deny_unknown_fields` on the nested tables still open). Also done: 1.8, 1.9. Open: 1.10–1.15.
-- [ ] Phase 2 — done: 2.1, 2.2, 2.4, 2.7. 2.1 follows the request-scoped convention (text sent to last audio received) with overlap counted once and consumer wait excluded; the TTS span end is anchored to the last audio chunk, not derived from `synthesis_ms`. Still owed for 2.1 and 2.2: one real session report checked against its raw events. Open: 2.3, 2.5, 2.6.
+- [x] Phase 1 — all items done. Two differ from the table as first written and say so in their rows: 1.10 (tasks not joined at session end) and 1.12 (empty `allowed_hosts` is a warning).
+- [x] Phase 2 — all items done. 2.1 follows the request-scoped convention (text sent to last audio received) with overlap counted once and consumer wait excluded; the TTS span end is anchored to the last audio chunk, not derived from `synthesis_ms`. 2.6 also took consumer wait out of the gRPC TTS client's latency sample. Still owed: one real session report checked against its raw events (2.1, 2.2), and `scripts/gen-reference.py --check` against a fresh CLI build.
 - [ ] Phase 3
 - [ ] Phase 4
 - [ ] Phase 5 — done ahead of the benchmarks because they only remove copies: 5.2, 5.3.

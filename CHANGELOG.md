@@ -29,6 +29,8 @@ migration note.
 
 - **Half-open media streams:** a telephony or `/ws/raw` stream whose peer vanished without closing held its session slot until the duration limit. A started stream that goes quiet is now pinged every 15 s and closed after 45 s without any frame; its inbound audio is held to the same twice-realtime budget as `/ws`.
 - **Hugging Face token sent on a substring match:** the wizard's downloader attached `HF_TOKEN` to any URL containing `huggingface.co`; it now compares the parsed host, requires HTTPS, and gives up on a download that stalls for a minute.
+- **Audio dropped by the pacer was invisible:** speech that did not fit the pacing buffer was dropped at DEBUG. It is now counted, with one WARN per utterance that lost audio and the session total at session end.
+- **gRPC TTS latency sample included the consumer:** the time the pipeline took to accept each frame was counted as provider latency.
 - **Lost turn counts:** two turn events of one session arriving together (or a turn and the session end) could each overwrite the other's update of the session record.
 - **Probe audio proxy:** the audio name is now restricted to a plain file name before it becomes part of the worker URL.
 - **Path traversal in the file-backed session store:** record ids were used as file names without validation.

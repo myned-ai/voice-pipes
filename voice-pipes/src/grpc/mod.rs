@@ -21,3 +21,13 @@ pub mod stt_server;
 pub mod text_server;
 #[cfg(feature = "component-server")]
 pub mod tts_server;
+
+#[cfg(all(
+    test,
+    feature = "component-server",
+    feature = "stt-grpc",
+    feature = "tts-grpc",
+    feature = "text-grpc"
+))]
+#[path = "tests/conformance.rs"]
+mod conformance_tests;

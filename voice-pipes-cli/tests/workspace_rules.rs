@@ -2779,6 +2779,69 @@ fn the_metrics_conformance_rule_catches_a_provider_without_the_check() {
     assert_reports(&problems, "does not run a metrics conformance helper");
 }
 
+/// The names of the conformance helpers `file` calls.
+fn conformance_helpers_called(file: &syn::File) -> BTreeSet<String> {
+    struct Visitor {
+        found: BTreeSet<String>,
+    }
+    impl Visit<'_> for Visitor {
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*i.func
+                && let Some(seg) = p.path.segments.last()
+                && CONFORMANCE_HELPERS.iter().any(|h| seg.ident == *h)
+            {
+                self.found.insert(seg.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+    }
+    let mut v = Visitor {
+        found: BTreeSet::new(),
+    };
+    v.visit_file(file);
+    v.found
+}
+
+/// The helpers the engine must run: one per in-tree gRPC client, which are
+/// providers in all but the crate they live in.
+const ENGINE_CONFORMANCE_HELPERS: &[&str] = &[
+    "assert_stt_metrics_conformance",
+    "assert_tts_metrics_conformance",
+    "assert_llm_metrics_conformance",
+];
+
+/// Which of the engine's required conformance helpers `called` leaves out.
+fn engine_conformance_problems(called: &BTreeSet<String>) -> Vec<String> {
+    ENGINE_CONFORMANCE_HELPERS
+        .iter()
+        .filter(|h| !called.contains(**h))
+        .map(|h| format!("voice-pipes does not run {h} for its in-tree gRPC client"))
+        .collect()
+}
+
+/// The engine's gRPC STT, TTS and text clients sit at the same seam as a
+/// provider crate, so they answer to the same conformance helpers.
+#[test]
+fn the_engines_grpc_clients_run_the_metrics_conformance_helpers() {
+    let called: BTreeSet<String> = crate_sources("voice-pipes")
+        .iter()
+        .filter_map(|file| syn::parse_file(&read(file)).ok())
+        .flat_map(|file| conformance_helpers_called(&file))
+        .collect();
+    assert_holds(&engine_conformance_problems(&called));
+}
+
+#[test]
+fn the_engine_conformance_rule_catches_a_missing_helper() {
+    let only_tts = conformance_helpers_called(&syntax(
+        "fn t() { assert_tts_metrics_conformance(|tx, c| async {}, Duration::ZERO); }",
+    ));
+    let problems = engine_conformance_problems(&only_tts);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_reports(&problems, "does not run assert_stt_metrics_conformance");
+    assert_reports(&problems, "does not run assert_llm_metrics_conformance");
+}
+
 // ── Release packaging ────────────────────────────────────────
 
 fn feature_gated_bin_problems(crate_name: &str, m: &toml::Table) -> Vec<String> {
