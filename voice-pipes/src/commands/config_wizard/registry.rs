@@ -255,10 +255,31 @@ fn hf_token() -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// True when `url` is an HTTPS URL whose host is `huggingface.co` or one of
+/// its subdomains. The host is parsed, not searched for: a substring match
+/// would hand the token to `huggingface.co.evil.example` or to any URL that
+/// carries the name in its path or query.
+pub(super) fn is_hugging_face_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str().is_some_and(|host| {
+            let host = host.to_ascii_lowercase();
+            host == "huggingface.co" || host.ends_with(".huggingface.co")
+        })
+}
+
+/// How long a download may take to connect, and how long it may go without
+/// receiving a byte. There is no bound on the whole transfer: a model file
+/// is gigabytes on a slow line.
+const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const DOWNLOAD_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);
+
 /// Attach the `HuggingFace` bearer token to a request builder when the URL
 /// points at huggingface.co and a token is configured (needed for gated repos).
 fn with_hf_auth(url: &str, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    if url.contains("huggingface.co")
+    if is_hugging_face_url(url)
         && let Some(token) = hf_token()
     {
         return builder.bearer_auth(token);
@@ -282,14 +303,18 @@ pub async fn download_file(url: &str, dest: &Path) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
 
-    // Public model files, fetched without a credential; Hugging Face answers
-    // `resolve/` URLs with a redirect to its CDN, which the provider clients'
-    // no-redirect policy would refuse.
+    // Model files. Hugging Face answers `resolve/` URLs with a redirect to
+    // its CDN, which the provider clients' no-redirect policy would refuse;
+    // the HF token, when one is set, goes to huggingface.co only (reqwest
+    // drops `Authorization` on a redirect to another host).
     #[expect(
         clippy::disallowed_methods,
-        reason = "public downloads that must follow CDN redirects and carry no credential"
+        reason = "downloads must follow CDN redirects and have no total time bound"
     )]
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .read_timeout(DOWNLOAD_STALL_TIMEOUT)
+        .build()?;
 
     // Probe the expected size up-front so we can skip an already-complete file
     // (avoids re-downloading multi-GB GGUFs on every wizard run) and verify the

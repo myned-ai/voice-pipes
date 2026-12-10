@@ -2177,3 +2177,27 @@ fn assemblyai_stt_uses_provider_turn_detection_instead_of_smart_turn() {
         plan.pipeline_toml
     );
 }
+
+/// The HF token goes to Hugging Face and nowhere that merely mentions it.
+#[test]
+fn the_hf_token_is_only_for_hugging_face_hosts() {
+    use super::registry::is_hugging_face_url;
+    for ok in [
+        "https://huggingface.co/org/repo/resolve/main/model.gguf",
+        "https://cdn-lfs.huggingface.co/x",
+        "https://HuggingFace.co/org/repo",
+    ] {
+        assert!(is_hugging_face_url(ok), "{ok}");
+    }
+    for bad in [
+        "https://huggingface.co.evil.example/org/repo",
+        "https://evil.example/huggingface.co/model.gguf",
+        "https://evil.example/?mirror=huggingface.co",
+        "https://nothuggingface.co/model.gguf",
+        "http://huggingface.co/org/repo",
+        "https://user@evil.example:443/huggingface.co",
+        "not a url",
+    ] {
+        assert!(!is_hugging_face_url(bad), "{bad}");
+    }
+}
