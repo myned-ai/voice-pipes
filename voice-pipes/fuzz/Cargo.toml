@@ -1,0 +1,31 @@
+# Fuzz targets for the engine's untrusted-input decoders (`cargo fuzz`).
+#
+# Not a workspace member: libFuzzer needs a nightly toolchain and its own
+# lock file, and none of it ships. Run from `voice-pipes/`:
+#
+#   cargo +nightly fuzz run ws_codec
+[package]
+name = "voice-pipes-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "BUSL-1.1"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+axum = { version = "0.8", features = ["ws"] }
+voice-pipes = { path = ".." }
+
+[[bin]]
+name = "ws_codec"
+path = "fuzz_targets/ws_codec.rs"
+test = false
+doc = false
+bench = false
+
+# Keeps this crate out of the repository's workspace.
+[workspace]
+members = ["."]

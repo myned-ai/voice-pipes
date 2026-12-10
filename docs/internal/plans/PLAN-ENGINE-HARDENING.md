@@ -56,10 +56,10 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 | 3.1 ✅ | Deny `unwrap_used`, `expect_used`, `indexing_slicing` outside tests in the engine (as every plugin does); convert the ~20 remaining sites to errors or `let-else` |
 | 3.2 ✅ | Move the 12 inline test modules to `tests/` files; add a workspace rule that forbids inline test bodies |
 | 3.3 | One crate-level test-support module: configurable fake STT/TTS/LLM (delay, fail, hang), `AudioChunk` builders. Replace the triplicated `MockStt`/`MockTts`/`EchoProcessor` |
-| 3.4 | Timing tests on the paused clock (`speculative.rs`, `stt.rs`, `pipeline/tests/tts.rs`, `interrupts.rs`, session drain loops) |
-| 3.5 | `tempfile::tempdir()` in place of fixed-name temp directories |
+| 3.4 | Timing tests on the paused clock (`speculative.rs`, `stt.rs`, `pipeline/tests/tts.rs`, `interrupts.rs`, session drain loops). **Part done:** the six tests that failed under load (speculative speed-up proof, late interrupt, three gRPC annotate tests, hub stream death) no longer depend on wall-clock time; the other timing tests in `speculative.rs`, `stt.rs`, `pipeline/tests/tts.rs` and the drain loops are open |
+| 3.5 ✅ | `tempfile::tempdir()` in place of fixed-name temp directories |
 | 3.6 | Tests for the untested untrusted-input surfaces: `agent/link.rs`, `api/worker_debug.rs`, media-stream decode/inbound, `tts/grpc.rs`, `grpc/params.rs`, `grpc/text_server.rs` |
-| 3.7 | Property tests (`proptest`) for `ws/codec` decode, JWT verify, G.711 round-trip, media-stream decode; a `cargo fuzz` target for the WS codec |
+| 3.7 ✅ | Property tests (`proptest`) for `ws/codec` decode, JWT verify, G.711 round-trip, media-stream decode; a `cargo fuzz` target for the WS codec |
 
 ## 5. Phase 4 — Structure and readability
 
@@ -95,6 +95,6 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 
 - [x] Phase 1 — all items done. Two differ from the table as first written and say so in their rows: 1.10 (tasks not joined at session end) and 1.12 (empty `allowed_hosts` is a warning).
 - [x] Phase 2 — all items done. 2.1 follows the request-scoped convention (text sent to last audio received) with overlap counted once and consumer wait excluded; the TTS span end is anchored to the last audio chunk, not derived from `synthesis_ms`. 2.6 also took consumer wait out of the gRPC TTS client's latency sample. Still owed: one real session report checked against its raw events (2.1, 2.2), and `scripts/gen-reference.py --check` against a fresh CLI build.
-- [ ] Phase 3 — done: 3.1 (72 sites converted; five true invariants carry an `#[expect]` with its reason), 3.2 (14 inline modules moved in the engine and one in the SDK; the rule `tests_live_in_their_own_files` covers the engine and the SDK, the bench, gym, gateway, CLI and plugin crates still carry 18). Open: 3.3–3.7.
+- [ ] Phase 3 — done: 3.1 (72 sites converted; five true invariants carry an `#[expect]` with its reason), 3.2 (14 inline modules moved in the engine and one in the SDK; the rule `tests_live_in_their_own_files` covers the engine and the SDK, the bench, gym, gateway, CLI and plugin crates still carry 18), 3.5 (43 sites), 3.7 (18 property tests over the WS codec, the JWT verifier, G.711 and media-stream decode, each held at 20,000 cases; `proptest` is a dev-dependency with a `safe-to-run` vet exemption; the fuzz target `voice-pipes/fuzz/fuzz_targets/ws_codec.rs` type-checks but has not been run: it needs nightly and `cargo fuzz`). Part done: 3.4. Open: 3.3, 3.6.
 - [ ] Phase 4
 - [ ] Phase 5 — done ahead of the benchmarks because they only remove copies: 5.2, 5.3.

@@ -191,3 +191,101 @@ fn hmac_handles_keys_longer_than_block_size() {
     let token = signer.sign(&sample_claims(now)).unwrap();
     assert!(verifier.verify_at(&token, now).is_ok());
 }
+
+// ── Property tests: the verifier takes whatever a client sends ───────
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    const SECRET: &[u8] = b"property-test-signing-key-32-bytes!!";
+    const NOW: u64 = 1_800_000_000;
+
+    fn claims() -> impl Strategy<Value = ClientJwtClaims> {
+        (
+            "[a-zA-Z0-9_.@-]{1,32}",
+            proptest::option::of("[a-z0-9-]{1,24}"),
+            proptest::option::of("[a-z0-9-]{1,24}"),
+            proptest::option::of(1u64..86_400),
+            proptest::collection::vec("[a-z:]{1,12}", 0..4),
+            1u64..3_600,
+        )
+            .prop_map(
+                |(sub, tenant_id, pipeline, max_session_duration_s, scopes, ttl)| ClientJwtClaims {
+                    iss: Some("voice-pipes".to_string()),
+                    aud: None,
+                    sub,
+                    iat: NOW,
+                    exp: NOW + ttl,
+                    nbf: Some(NOW),
+                    jti: None,
+                    tenant_id,
+                    pipeline,
+                    max_session_duration_s,
+                    scopes,
+                },
+            )
+    }
+
+    proptest! {
+        /// Arbitrary text is never a valid token and never a panic.
+        #[test]
+        fn arbitrary_text_is_refused(token in ".{0,512}") {
+            let verifier = JwtVerifier::new(SECRET, None, 30);
+            prop_assert!(verifier.verify_at(&token, NOW).is_err());
+        }
+
+        /// Three arbitrary base64url-looking segments are refused too:
+        /// the shape of a token is not a signature.
+        #[test]
+        fn token_shaped_text_is_refused(
+            header in "[A-Za-z0-9_-]{0,64}",
+            body in "[A-Za-z0-9_-]{0,256}",
+            signature in "[A-Za-z0-9_-]{0,64}",
+        ) {
+            let verifier = JwtVerifier::new(SECRET, None, 30);
+            let token = format!("{header}.{body}.{signature}");
+            prop_assert!(verifier.verify_at(&token, NOW).is_err());
+        }
+
+        /// What the signer signs, the verifier reads back unchanged.
+        #[test]
+        fn signed_claims_round_trip(claims in claims()) {
+            let signer = JwtSigner::new(SECRET, Some("voice-pipes".to_string()));
+            let verifier = JwtVerifier::new(SECRET, Some("voice-pipes".to_string()), 30);
+            let token = signer.sign(&claims).unwrap();
+            prop_assert_eq!(verifier.verify_at(&token, NOW).unwrap(), claims);
+        }
+
+        /// Changing any one character of a signed token invalidates it.
+        #[test]
+        fn a_changed_character_invalidates_the_token(
+            claims in claims(),
+            at in any::<proptest::sample::Index>(),
+            replacement in "[A-Za-z0-9_-]",
+        ) {
+            let signer = JwtSigner::new(SECRET, Some("voice-pipes".to_string()));
+            let verifier = JwtVerifier::new(SECRET, Some("voice-pipes".to_string()), 30);
+            let token = signer.sign(&claims).unwrap();
+            let position = at.index(token.len());
+            let mut changed = token.clone().into_bytes();
+            let Some(slot) = changed.get_mut(position) else {
+                return Err(TestCaseError::fail("index out of the token"));
+            };
+            *slot = replacement.as_bytes().first().copied().unwrap_or(b'A');
+            let changed = String::from_utf8(changed).unwrap();
+            prop_assume!(changed != token);
+            prop_assert!(verifier.verify_at(&changed, NOW).is_err());
+        }
+
+        /// A token signed with another key never verifies.
+        #[test]
+        fn another_key_never_verifies(claims in claims(), key in proptest::collection::vec(any::<u8>(), 32..64)) {
+            prop_assume!(key.as_slice() != SECRET);
+            let signer = JwtSigner::new(&key, Some("voice-pipes".to_string()));
+            let verifier = JwtVerifier::new(SECRET, Some("voice-pipes".to_string()), 30);
+            let token = signer.sign(&claims).unwrap();
+            prop_assert!(verifier.verify_at(&token, NOW).is_err());
+        }
+    }
+}

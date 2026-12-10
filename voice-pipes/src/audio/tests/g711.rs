@@ -69,3 +69,56 @@ fn extrema_do_not_panic_or_overflow() {
         let _ = alaw_byte_to_pcm16(al);
     }
 }
+
+// ── Property tests ────────────────────────────────────────────────────
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// One byte in, one sample out, and back: lengths never change.
+        #[test]
+        fn lengths_are_kept(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+            prop_assert_eq!(mulaw_to_pcm16(&bytes).len(), bytes.len());
+            prop_assert_eq!(alaw_to_pcm16(&bytes).len(), bytes.len());
+            let pcm = mulaw_to_pcm16(&bytes);
+            prop_assert_eq!(pcm16_to_mulaw(&pcm).len(), pcm.len());
+            prop_assert_eq!(pcm16_to_alaw(&pcm).len(), pcm.len());
+        }
+
+        /// A decoded sample is a fixed point: coding it again and decoding
+        /// gives the same sample, so a relay never drifts.
+        #[test]
+        fn decoded_samples_are_fixed_points(byte in any::<u8>()) {
+            let mu = mulaw_to_pcm16(&[byte]);
+            prop_assert_eq!(mulaw_to_pcm16(&pcm16_to_mulaw(&mu)), mu);
+            let a = alaw_to_pcm16(&[byte]);
+            prop_assert_eq!(alaw_to_pcm16(&pcm16_to_alaw(&a)), a);
+        }
+
+        /// Companding keeps order: a louder sample never decodes quieter.
+        #[test]
+        fn companding_keeps_order(first in any::<i16>(), second in any::<i16>()) {
+            let (low, high) = if first <= second { (first, second) } else { (second, first) };
+            let mu = mulaw_to_pcm16(&pcm16_to_mulaw(&[low, high]));
+            prop_assert!(mu.first() <= mu.get(1), "mu-law {low} -> {:?}, {high} -> {:?}", mu.first(), mu.get(1));
+            let a = alaw_to_pcm16(&pcm16_to_alaw(&[low, high]));
+            prop_assert!(a.first() <= a.get(1), "A-law {low} -> {:?}, {high} -> {:?}", a.first(), a.get(1));
+        }
+
+        /// The coding error stays inside the segment's step: at most one
+        /// part in sixteen of the sample plus the smallest step, apart
+        /// from the clipped top of the range.
+        #[test]
+        fn the_coding_error_is_bounded(sample in -32_000i16..=32_000) {
+            let allowed = i32::from(sample).abs() / 16 + 40;
+            let mu = mulaw_to_pcm16(&pcm16_to_mulaw(&[sample]));
+            let mu = i32::from(mu.first().copied().unwrap_or_default());
+            prop_assert!((mu - i32::from(sample)).abs() <= allowed, "mu-law {sample} -> {mu}");
+            let a = alaw_to_pcm16(&pcm16_to_alaw(&[sample]));
+            let a = i32::from(a.first().copied().unwrap_or_default());
+            prop_assert!((a - i32::from(sample)).abs() <= allowed, "A-law {sample} -> {a}");
+        }
+    }
+}

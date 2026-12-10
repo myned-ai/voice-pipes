@@ -152,6 +152,8 @@ protoc-bin-vendored = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["test-util"] }
 async-stream.workspace = true
 tempfile.workspace = true
+# Property tests for the wire decoders, the JWT verifier and G.711.
+proptest.workspace = true
 # The streaming-conformance helper the hosted recognisers' tests share.
 voice-pipes-sdk = { workspace = true, features = ["testing"] }
 # `net` gives TcpListenerStream for in-process tonic test servers

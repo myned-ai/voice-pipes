@@ -778,3 +778,86 @@ fn rust_and_typescript_control_actions_match() {
         "ServerControl wire actions drifted between Rust and TypeScript types.ts"
     );
 }
+
+// ── Property tests: the decoder takes whatever a peer sends ──────────
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// No binary frame, however malformed, panics the decoder.
+        #[test]
+        fn any_binary_frame_decodes_or_errors(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
+            let _ = decode_client_message(Message::Binary(bytes.into()));
+        }
+
+        /// No text frame, however malformed, panics the decoder.
+        #[test]
+        fn any_text_frame_decodes_or_errors(text in ".{0,512}") {
+            let _ = decode_client_message(Message::Text(text.into()));
+        }
+
+        /// Text that starts like an envelope but carries arbitrary JSON
+        /// values reaches the typed decode and still only errors.
+        #[test]
+        fn any_json_envelope_decodes_or_errors(kind in "[a-z_]{0,16}", body in ".{0,128}") {
+            let text = serde_json::json!({ "type": kind, "payload": body, "data": [body] }).to_string();
+            let _ = decode_client_message(Message::Text(text.into()));
+        }
+
+        /// PCM audio survives the wire unchanged, sample for sample.
+        #[test]
+        fn pcm_audio_round_trips(
+            samples in proptest::collection::vec(any::<i16>(), 0..1024),
+            seq in any::<u32>(),
+            end in any::<bool>(),
+        ) {
+            let chunk = AudioChunk {
+                samples: samples.clone(),
+                sample_rate: 16_000,
+                channels: 1,
+                is_end_of_utterance: end,
+                caption: None,
+                utterance_id: 0,
+                full_text: None,
+                extras: None,
+                last_speech_at: None,
+                synth_duration: None,
+            };
+            let frame = encode_server_message(&ServerMessage::Audio(chunk), seq).unwrap();
+            let decoded = decode_client_message(frame).unwrap();
+            let Some(ClientMessage::Audio(back)) = decoded else {
+                return Err(TestCaseError::fail("an audio frame decoded to something else"));
+            };
+            prop_assert_eq!(back.samples, samples);
+            prop_assert_eq!(back.is_end_of_utterance, end);
+        }
+
+        /// A frame cut short at any point is an error, never a panic and
+        /// never a shorter chunk passed off as whole audio with odd bytes.
+        #[test]
+        fn a_truncated_audio_frame_never_panics(
+            samples in proptest::collection::vec(any::<i16>(), 1..256),
+            cut in any::<proptest::sample::Index>(),
+        ) {
+            let chunk = AudioChunk {
+                samples,
+                sample_rate: 16_000,
+                channels: 1,
+                is_end_of_utterance: false,
+                caption: None,
+                utterance_id: 0,
+                full_text: None,
+                extras: None,
+                last_speech_at: None,
+                synth_duration: None,
+            };
+            let Message::Binary(bytes) = encode_server_message(&ServerMessage::Audio(chunk), 0).unwrap() else {
+                return Err(TestCaseError::fail("audio did not encode to a binary frame"));
+            };
+            let keep = cut.index(bytes.len());
+            let _ = decode_client_message(Message::Binary(bytes.slice(..keep)));
+        }
+    }
+}

@@ -125,6 +125,8 @@ sha2 = "0.10"
 str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"] }
 syn = "2"
 tempfile = "3"
+# Property tests over the untrusted-input decoders (dev-only).
+proptest = { version = "1", default-features = false, features = ["std"] }
 thiserror = "2"
 tokenizers = { version = "0.22", default-features = false }
 tokio = "1"

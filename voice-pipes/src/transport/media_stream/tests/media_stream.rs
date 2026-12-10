@@ -207,3 +207,74 @@ fn audio_beyond_the_inbound_budget_is_dropped() {
     assert_eq!(admitted, 10);
     assert_eq!(limit.dropped_chunks, 20);
 }
+
+// ── Property tests: inbound audio is whatever the carrier sends ──────
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn encodings() -> impl Strategy<Value = MediaStreamEncoding> {
+        prop_oneof![
+            Just(MediaStreamEncoding::Pcm16Le),
+            Just(MediaStreamEncoding::Mulaw),
+            Just(MediaStreamEncoding::Alaw),
+        ]
+    }
+
+    fn wire_rates() -> impl Strategy<Value = u32> {
+        prop_oneof![Just(8_000u32), Just(16_000), Just(24_000), Just(48_000)]
+    }
+
+    proptest! {
+        /// Any payload in any supported encoding and rate decodes: there
+        /// is no byte string that panics or fails the decoder.
+        #[test]
+        fn any_payload_decodes(
+            bytes in proptest::collection::vec(any::<u8>(), 0..2048),
+            encoding in encodings(),
+            rate in wire_rates(),
+        ) {
+            prop_assert!(decode_wire_audio(&bytes, encoding, rate).is_ok());
+        }
+
+        /// At the pipeline's own rate nothing is resampled: the sample
+        /// count is the payload's, and a trailing odd PCM byte is dropped.
+        #[test]
+        fn the_pipeline_rate_keeps_the_sample_count(
+            bytes in proptest::collection::vec(any::<u8>(), 0..2048),
+            encoding in encodings(),
+        ) {
+            let samples = decode_wire_audio(&bytes, encoding, TARGET_SAMPLE_RATE).unwrap();
+            prop_assert_eq!(samples.len(), bytes.len() / encoding.bytes_per_sample());
+        }
+
+        /// 16-bit PCM at the pipeline rate goes out and comes back
+        /// unchanged.
+        #[test]
+        fn pcm_round_trips_at_the_pipeline_rate(samples in proptest::collection::vec(any::<i16>(), 0..1024)) {
+            let wire = encode_wire_audio(
+                &samples,
+                TARGET_SAMPLE_RATE,
+                TARGET_SAMPLE_RATE,
+                MediaStreamEncoding::Pcm16Le,
+            )
+            .unwrap();
+            let back = decode_wire_audio(&wire, MediaStreamEncoding::Pcm16Le, TARGET_SAMPLE_RATE).unwrap();
+            prop_assert_eq!(back, samples);
+        }
+
+        /// Resampling keeps the duration: the decoded length matches the
+        /// payload's duration at 16 kHz to within a few samples.
+        #[test]
+        fn resampling_keeps_the_duration(
+            bytes in proptest::collection::vec(any::<u8>(), 160..2048),
+            rate in wire_rates(),
+        ) {
+            let samples = decode_wire_audio(&bytes, MediaStreamEncoding::Mulaw, rate).unwrap();
+            let expected = bytes.len() as u64 * u64::from(TARGET_SAMPLE_RATE) / u64::from(rate);
+            let got = samples.len() as u64;
+            prop_assert!(got.abs_diff(expected) <= 64, "{} bytes at {rate} Hz -> {got} samples, expected about {expected}", bytes.len());
+        }
+    }
+}
