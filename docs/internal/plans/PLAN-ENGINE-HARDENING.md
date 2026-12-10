@@ -79,7 +79,7 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 
 | # | Item |
 |---|---|
-| 5.1 | `criterion` benches: resample, G.711, WS codec encode/decode, pacer, `send_fixed_chunks`, one end-to-end fake turn |
+| 5.1 ✅ | `criterion` benches: resample, G.711, WS codec encode/decode, pacer, `send_fixed_chunks`, one end-to-end fake turn. `voice-pipes/benches/hot_paths.rs` (`cargo bench -p voice-pipes --bench hot_paths`). `send_fixed_chunks` is private, so it is measured through `tts_task` (`tts_turn/resampled_fixed_chunks`); the turn benchmarked is the synthesis stage on an instant fake, not a whole STT→LLM→TTS turn. First numbers (one Windows dev machine, release profile): resample 22.05→16 kHz 1.39 ms per second of audio; G.711 encode 0.33–0.38 µs and decode 0.09–0.14 µs per 20 ms frame; WS audio encode 0.25 µs, decode 0.15 µs per frame; pacer pass-through 0.68 µs per frame; TTS stage 9 µs per second of audio at native rate, 1.40 ms resampled, 1.41 ms resampled and cut into 20 ms frames. Resampling is the whole cost of the audio path; the copies are three orders of magnitude below it |
 | 5.2 ✅ | Mic chunk cloned per 20 ms frame (`pipeline/stt.rs`): `tx.reserve()` then move |
 | 5.3 ✅ | `send_fixed_chunks` quadratic re-copy: `chunks_exact` + one `drain` |
 | 5.4 | TTS frame copied 2–3×; fragment audio buffered with audit off: `Arc<[i16]>` samples, accumulate only under audit |
