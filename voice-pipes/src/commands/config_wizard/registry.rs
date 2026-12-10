@@ -76,6 +76,10 @@ pub fn load_model_registry() -> Registry {
     registry
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the embedded registry is a compile-time constant that a test parses"
+)]
 fn load_registry_file() -> Registry {
     let external = Path::new("config/wizard_models.json");
     if let Ok(content) = fs::read_to_string(external) {

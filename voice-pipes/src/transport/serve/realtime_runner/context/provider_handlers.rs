@@ -125,10 +125,9 @@ impl RealtimeSessionContext<'_> {
             self.suppress_audio.release();
         }
         self.ensure_turn(true);
-        let turn = self
-            .current_turn
-            .as_mut()
-            .expect("turn created above in this handler");
+        let Some(turn) = self.current_turn.as_mut() else {
+            return Ok(());
+        };
 
         // `sample_rate` is provider-supplied; a zero would panic
         // this task (integer division) and end the session.
@@ -226,10 +225,9 @@ impl RealtimeSessionContext<'_> {
         // the pending transcript so we don't hold onto it indefinitely and
         // stay in Processing state.
         self.ensure_turn(true);
-        let turn = self
-            .current_turn
-            .as_mut()
-            .expect("turn created above in this handler");
+        let Some(turn) = self.current_turn.as_mut() else {
+            return Ok(());
+        };
 
         // First transcript delta: a diagnostic "the model started" instant,
         // NOT the TTFB — that waits for audio. The state transition stays
@@ -288,10 +286,9 @@ impl RealtimeSessionContext<'_> {
         // a zero-audio tool-call turn (Gemini transcribes the model's
         // unspoken "planned speech" around function calls — text the user
         // never heard must not appear in the chat).
-        let turn = self
-            .current_turn
-            .as_mut()
-            .expect("turn created above in this handler");
+        let Some(turn) = self.current_turn.as_mut() else {
+            return Ok(());
+        };
         if turn.audio_samples == 0 {
             turn.withheld_transcript.push(msg);
         } else {
@@ -920,10 +917,9 @@ impl RealtimeSessionContext<'_> {
             return Ok(());
         }
         self.ensure_turn(false);
-        let turn = self
-            .current_turn
-            .as_mut()
-            .expect("turn created above in this handler");
+        let Some(turn) = self.current_turn.as_mut() else {
+            return Ok(());
+        };
         if turn.item_id.is_none() {
             turn.item_id = Some(item_id);
         }

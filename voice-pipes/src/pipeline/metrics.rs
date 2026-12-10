@@ -967,6 +967,10 @@ impl TurnRecorder {
         inner.turn_start.elapsed().as_millis() as u64
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a span's index is handed out by this recorder and components are never removed"
+    )]
     fn with_component<R>(&self, index: usize, f: impl FnOnce(&mut TurnComponentMetrics) -> R) -> R {
         let mut inner = self.inner.lock();
         let component = inner
@@ -1024,10 +1028,8 @@ impl ComponentSpan<'_> {
     /// Each key in the serialised value overwrites any existing entry
     /// with the same name.
     pub fn extras_typed<T: Serialize>(&mut self, value: &T) {
-        let serialised =
-            serde_json::to_value(value).expect("typed extras must serialise into a JSON object");
-        let map = match serialised {
-            serde_json::Value::Object(map) => map,
+        let map = match serde_json::to_value(value) {
+            Ok(serde_json::Value::Object(map)) => map,
             other => {
                 debug_assert!(false, "extras_typed expects a JSON object, got {other:?}");
                 return;

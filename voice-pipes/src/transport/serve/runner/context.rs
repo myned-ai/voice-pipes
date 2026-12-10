@@ -663,6 +663,10 @@ impl ClassicSessionContext<'_> {
         );
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the classic runner is only started with a TTS provider"
+    )]
     pub fn handle_tts_only_synthesize(
         &mut self,
         id: String,
@@ -915,6 +919,10 @@ impl ClassicSessionContext<'_> {
     #[allow(
         clippy::too_many_arguments,
         reason = "per-turn plumbing handed from the session loop; a param struct would just relocate the list"
+    )]
+    #[expect(
+        clippy::expect_used,
+        reason = "the classic runner is only started with a TTS provider"
     )]
     pub async fn handle_utterance(
         &mut self,

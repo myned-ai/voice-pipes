@@ -37,6 +37,10 @@ impl SttProviderRegistry {
     }
 
     /// Get the currently active provider.
+    #[expect(
+        clippy::expect_used,
+        reason = "`active` is only ever set to a name that was just registered"
+    )]
     pub fn active(&self) -> &Arc<dyn SttProvider> {
         self.providers
             .get(&self.active)

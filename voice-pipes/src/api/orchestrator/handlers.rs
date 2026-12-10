@@ -266,11 +266,10 @@ pub async fn pipeline_graph(
                             crate::api::param_schema::ParamValueType::Enum => {
                                 if let Some(c) = &param.constraints {
                                     if let Some(opts) = &c.options {
-                                        if opts.is_empty() {
-                                            serde_json::json!("<remote>")
-                                        } else {
-                                            serde_json::json!(opts[0].clone())
-                                        }
+                                        opts.first().map_or_else(
+                                            || serde_json::json!("<remote>"),
+                                            |first| serde_json::json!(first.clone()),
+                                        )
                                     } else {
                                         serde_json::json!("<remote>")
                                     }
@@ -1176,7 +1175,15 @@ pub async fn dispatch(
     }
 
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    let selected = &candidates[select_dispatch_index(&candidates, policy)];
+    let Some(selected) = candidates.get(select_dispatch_index(&candidates, policy)) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiResponse::<()>::internal_error(
+                "no available workers matching criteria",
+            )),
+        )
+            .into_response();
+    };
 
     // When admission control is enabled, `/api/v1/dispatch/acquire` owns slot
     // leasing and the optimistic increment so a two-step dispatch -> acquire

@@ -173,11 +173,10 @@ pub fn play_speaker(frame: &AudioFrame) -> Result<(), anyhow::Error> {
             let pos = cursor_c.load(std::sync::atomic::Ordering::Relaxed);
             let mut frame_idx = pos;
             for chunk in data.chunks_exact_mut(ch) {
-                let val = if frame_idx < total_frames {
-                    mono_samples[frame_idx] as f32 / i16::MAX as f32
-                } else {
-                    0.0
-                };
+                let val = mono_samples
+                    .get(frame_idx)
+                    .filter(|_| frame_idx < total_frames)
+                    .map_or(0.0, |s| *s as f32 / i16::MAX as f32);
                 for out in chunk.iter_mut() {
                     *out = val;
                 }

@@ -53,11 +53,11 @@ pub async fn connect(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    if parts.is_empty() {
+    let Some(first) = parts.first().copied() else {
         anyhow::bail!("gRPC {what} endpoint must not be empty");
-    }
+    };
     if parts.len() == 1 {
-        let ep = configure_endpoint(parts[0], timeout)?;
+        let ep = configure_endpoint(first, timeout)?;
         return tokio::time::timeout(timeout, ep.connect())
             .await
             .map_err(|_elapsed| anyhow::anyhow!("gRPC {what} connect timed out after {timeout:?}"))?
@@ -69,7 +69,10 @@ pub async fn connect(
         endpoints.push(configure_endpoint(raw, timeout)?);
     }
     // Probe the first endpoint eagerly so an unreachable list still fails at startup.
-    tokio::time::timeout(timeout, endpoints[0].connect())
+    let probe = endpoints
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("gRPC {what} endpoint must not be empty"))?;
+    tokio::time::timeout(timeout, probe.connect())
         .await
         .map_err(|_elapsed| anyhow::anyhow!("gRPC {what} connect timed out after {timeout:?}"))?
         .map_err(|e| anyhow::anyhow!("gRPC {what} connect failed: {e}"))?;

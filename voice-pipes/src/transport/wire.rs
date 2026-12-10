@@ -120,10 +120,10 @@ impl BinaryHeader {
                 data.len()
             )));
         }
-        let msg_type = data[0];
-        let flags = data[1];
-        let seq_num = u32::from_le_bytes([data[2], data[3], data[4], data[5]]);
-        let payload = &data[HEADER_SIZE..];
+        let (&[msg_type, flags, s0, s1, s2, s3], payload) = data
+            .split_first_chunk::<HEADER_SIZE>()
+            .ok_or_else(|| TransportError::Codec("binary frame too short".to_string()))?;
+        let seq_num = u32::from_le_bytes([s0, s1, s2, s3]);
         Ok((
             Self {
                 msg_type,

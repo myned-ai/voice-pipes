@@ -1328,12 +1328,9 @@ pub(super) fn setup_audio_pipeline(
             crate::config::build_turn_detector(&state.config, session_trace_tx(streaming_audit))?;
         session_turn_detector = Some(std::sync::Arc::clone(&turn_detector));
         let min_chars = state.config.pipeline.min_utterance_chars;
-        let stt = Arc::clone(
-            state
-                .stt
-                .as_ref()
-                .expect("classic audio pipeline requires a local STT provider"),
-        );
+        let stt = Arc::clone(state.stt.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("classic audio pipeline requires a local STT provider")
+        })?);
         let (rx, hook) = stt_input_rx;
         Some(tokio::spawn(pipeline::stt_task(
             rx,
@@ -1494,7 +1491,11 @@ impl SetupDrain {
         if let Some(tx) = self.done_tx.take() {
             let _ = tx.send(());
         }
-        let handle = self.handle.take().expect("finish is called at most once");
+        // `finish` consumes `self`, so the handle is always still here.
+        let Some(handle) = self.handle.take() else {
+            let (_closed_tx, closed_rx) = mpsc::channel(1);
+            return Ok(closed_rx);
+        };
         let (rx, held) = handle.await?;
         Ok(replay_held_frames(rx, held))
     }

@@ -361,7 +361,11 @@ impl RealtimeTurn {
             Err(0) => return String::new(),
             Err(i) => i - 1,
         };
-        let len = self.text_timeline[idx].1.min(self.assistant_text.len());
+        let len = self
+            .text_timeline
+            .get(idx)
+            .map_or(0, |&(_, chars)| chars)
+            .min(self.assistant_text.len());
         let prefix = &self.assistant_text[..len];
         // Snap to the last whitespace inside the prefix so we don't
         // chop a word in half. Falls through to the raw prefix when

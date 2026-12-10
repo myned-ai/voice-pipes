@@ -204,7 +204,9 @@ struct Timeline {
 
 impl Timeline {
     fn place(&mut self, side: Side, samples: &[i16], offset: usize, cap: usize) {
-        let track = &mut self.channels[side.index()];
+        let Some(track) = self.channels.get_mut(side.index()) else {
+            return;
+        };
         // Never earlier than what is already written: transport jitter can
         // deliver a chunk whose arrival offset predates the previous one, and
         // moving backwards would overwrite real audio.
@@ -224,7 +226,7 @@ impl Timeline {
         if track.len() < start {
             track.resize(start, 0);
         }
-        track.extend_from_slice(&samples[..end - start]);
+        track.extend_from_slice(samples.get(..end - start).unwrap_or(samples));
     }
 
     /// Interleave into one stereo frame, the shorter channel read as silence

@@ -379,10 +379,10 @@ pub fn build_pipeline_graph(cfg: Option<&PipelineConfig>) -> PipelineGraphRespon
         sample_rate: None,
     });
     // Chain text processors together
-    for w in tp_ids.windows(2) {
+    for (from, to) in tp_ids.iter().zip(tp_ids.iter().skip(1)) {
         edges.push(PipelineEdge {
-            from: w[0].clone(),
-            to: w[1].clone(),
+            from: from.clone(),
+            to: to.clone(),
             data_type: "text".into(),
             sample_rate: None,
         });

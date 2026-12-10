@@ -64,7 +64,9 @@ pub fn run_models_list() -> Result<()> {
     let mut keys: Vec<&String> = registry.keys().collect();
     keys.sort();
     for key in keys {
-        let component = &registry[key];
+        let Some(component) = registry.get(key) else {
+            continue;
+        };
         let spec = [DownloadSpec {
             registry_key: key.clone(),
             dest: component.default_path.clone(),

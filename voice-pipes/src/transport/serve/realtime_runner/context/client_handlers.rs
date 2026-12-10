@@ -210,7 +210,9 @@ impl RealtimeSessionContext<'_> {
                     .unwrap_or_default(),
             };
 
-            let mut p = self.pending_interruption.take().unwrap();
+            let Some(mut p) = self.pending_interruption.take() else {
+                return Ok(());
+            };
             let turn_played_ms = (last_played_offset_ms as u64).min(p.audio_emitted_ms);
 
             let _ = self

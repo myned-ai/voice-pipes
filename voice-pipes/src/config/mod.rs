@@ -270,8 +270,8 @@ pub fn config_hash(cfg: &PipelineConfig) -> String {
     let canonical = to_canonical(&val);
     let json_str = serde_json::to_string(&canonical).unwrap_or_default();
     let hash = Sha256::digest(json_str.as_bytes());
-    hash[..HASH_HEX_LEN / 2]
-        .iter()
+    hash.iter()
+        .take(HASH_HEX_LEN / 2)
         .fold(String::with_capacity(HASH_HEX_LEN), |mut s, b| {
             use std::fmt::Write;
             let _ = write!(s, "{b:02x}");

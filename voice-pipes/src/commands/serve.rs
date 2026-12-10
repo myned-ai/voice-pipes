@@ -510,11 +510,11 @@ async fn bootstrap_transport(
         if let Some(c) = p.as_component() {
             state.component_registry.register(std::sync::Arc::clone(&c));
             if let Some(dynamic) = c.dynamic_schema() {
-                let id = config::text_processor_id(
-                    &state.config.text_processor[idx].processor_type,
-                    idx,
-                    total_tps,
-                );
+                let Some(processor_config) = state.config.text_processor.get(idx) else {
+                    continue;
+                };
+                let id =
+                    config::text_processor_id(&processor_config.processor_type, idx, total_tps);
                 if let Some(store) = state.param_registry.store(&id) {
                     state.param_registry.register(&id, dynamic, store);
                 }

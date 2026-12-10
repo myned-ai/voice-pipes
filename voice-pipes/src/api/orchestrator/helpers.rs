@@ -36,14 +36,22 @@ pub fn compute_histogram(values: &[u64]) -> HistogramSummary {
     sorted.sort_unstable();
     let len = sorted.len();
     let sum: u64 = sorted.iter().sum();
+    // The value `percent` of the way up the sorted samples, clamped to the
+    // last one.
+    let at = |percent: usize| {
+        sorted
+            .get((len * percent / 100).min(len - 1))
+            .copied()
+            .unwrap_or_default()
+    };
 
     HistogramSummary {
-        p50: sorted[len * 50 / 100],
-        p90: sorted[len * 90 / 100],
-        p99: sorted[(len * 99 / 100).min(len - 1)],
+        p50: at(50),
+        p90: at(90),
+        p99: at(99),
         mean: sum / len as u64,
-        min: sorted[0],
-        max: sorted[len - 1],
+        min: at(0),
+        max: at(100),
     }
 }
 
@@ -100,14 +108,14 @@ pub fn parse_tap_blobs(
         // Parse: {seq:04}_{label}_{tag}_{rate}hz.wav
         let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
         let parts: Vec<&str> = stem.split('_').collect();
-        if parts.len() < 4 {
+        let [sequence, label, tag, rate, ..] = parts.as_slice() else {
             continue;
-        }
+        };
 
-        let sequence: u64 = parts[0].parse().unwrap_or(0);
-        let label = parts[1].to_string();
-        let tag = parts[2].to_string();
-        let rate_str = parts[3].trim_end_matches("hz");
+        let sequence: u64 = sequence.parse().unwrap_or(0);
+        let label = (*label).to_string();
+        let tag = (*tag).to_string();
+        let rate_str = rate.trim_end_matches("hz");
         let sample_rate: u32 = rate_str.parse().unwrap_or(0);
 
         if let Some(lf) = label_filter

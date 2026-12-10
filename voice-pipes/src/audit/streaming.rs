@@ -414,21 +414,30 @@ async fn write_event(
             is_partial,
         } => {
             let key = format!("{key_prefix}/{utterance_id:03}_llm_output.json");
-            let mut json = serde_json::json!({
-                "utterance_id": utterance_id,
-                "text": text,
-                "latency_ms": latency.as_millis() as u64,
-                "is_partial": is_partial,
-            });
+            let mut json = serde_json::Map::new();
+            json.insert("utterance_id".into(), serde_json::json!(utterance_id));
+            json.insert("text".into(), serde_json::json!(text));
+            json.insert(
+                "latency_ms".into(),
+                serde_json::json!(latency.as_millis() as u64),
+            );
+            json.insert("is_partial".into(), serde_json::json!(is_partial));
             if let Some(spoken) = spoken_text {
-                json["spoken_text"] = serde_json::Value::String(spoken.clone());
+                json.insert("spoken_text".into(), spoken.clone().into());
             }
             if !tts_directives.is_empty() {
-                json["tts_directives"] = serde_json::to_value(tts_directives)?;
+                json.insert(
+                    "tts_directives".into(),
+                    serde_json::to_value(tts_directives)?,
+                );
             }
             if !stripped_directives.is_empty() {
-                json["stripped_directives"] = serde_json::to_value(stripped_directives)?;
+                json.insert(
+                    "stripped_directives".into(),
+                    serde_json::to_value(stripped_directives)?,
+                );
             }
+            let json = serde_json::Value::Object(json);
             store
                 .put(&key, serde_json::to_string_pretty(&json)?.as_bytes())
                 .await?;

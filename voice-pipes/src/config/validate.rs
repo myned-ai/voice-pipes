@@ -305,13 +305,13 @@ fn check_grading(cfg: &PipelineConfig, errors: &mut Vec<ConfigError>) {
                 .iter()
                 .filter_map(|(n, v)| v.map(|v| (*n, v)))
                 .collect();
-            for pair in set.windows(2) {
-                if pair[0].1 >= pair[1].1 {
+            for (lower, upper) in set.iter().zip(set.iter().skip(1)) {
+                if lower.1 >= upper.1 {
                     errors.push(ConfigError::new(
-                        format!("grading.levels.{}", pair[1].0),
+                        format!("grading.levels.{}", upper.0),
                         format!(
                             "must be greater than `{}` ({}), got {}",
-                            pair[0].0, pair[0].1, pair[1].1
+                            lower.0, lower.1, upper.1
                         ),
                     ));
                 }
