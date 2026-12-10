@@ -142,6 +142,62 @@ pub fn handle_inject_audio(
     });
 }
 
+/// Longest text one `TtsOnlySynthesize` may carry, in characters. Each
+/// request buffers the whole utterance and writes it to disk, so the text
+/// bounds both.
+pub(crate) const MAX_TTS_ONLY_CHARS: usize = 5_000;
+
+/// Most `TtsOnlySynthesize` requests one session may have in flight.
+pub(crate) const MAX_TTS_ONLY_IN_FLIGHT: usize = 4;
+
+/// A session's allowance of concurrent `TtsOnlySynthesize` requests. Without
+/// it a client could start one synthesis, one buffered utterance and one WAV
+/// per frame it sent.
+#[derive(Debug, Clone)]
+pub struct TtsOnlyGate(Arc<tokio::sync::Semaphore>);
+
+impl Default for TtsOnlyGate {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(
+            MAX_TTS_ONLY_IN_FLIGHT,
+        )))
+    }
+}
+
+/// Why a `TtsOnlySynthesize` is refused before any work, if it is; otherwise
+/// the permit that holds its place until it finishes.
+fn admit_tts_only(
+    gate: &TtsOnlyGate,
+    text: &str,
+) -> Result<tokio::sync::OwnedSemaphorePermit, String> {
+    let chars = text.chars().count();
+    if chars > MAX_TTS_ONLY_CHARS {
+        return Err(format!(
+            "text exceeds {MAX_TTS_ONLY_CHARS} characters ({chars})"
+        ));
+    }
+    Arc::clone(&gate.0).try_acquire_owned().map_err(|_full| {
+        format!("more than {MAX_TTS_ONLY_IN_FLIGHT} tts_only requests in flight; retry when one completes")
+    })
+}
+
+/// Write `frame` under `dir` and measure it, off the async threads: a WAV of
+/// a long utterance is megabytes of blocking file I/O.
+async fn store_tts_only_wav(
+    frame: crate::audio::AudioFrame,
+    dir: std::path::PathBuf,
+    path: std::path::PathBuf,
+) -> Result<(u16, f32), String> {
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all failed: {e}"))?;
+        crate::audio::wav_writer::write_wav(&frame, &path)
+            .map_err(|e| format!("write_wav failed: {e}"))?;
+        Ok(speech_stats(&frame.samples, frame.sample_rate))
+    })
+    .await
+    .unwrap_or_else(|e| Err(format!("writing the wav panicked: {e}")))
+}
+
 pub fn handle_tts_only(
     session_id: String,
     request_id: String,
@@ -152,8 +208,26 @@ pub fn handle_tts_only(
     tts_cold_start: Arc<AtomicBool>,
     captures_dir: Option<std::path::PathBuf>,
     out_tx: mpsc::Sender<ServerMessage>,
+    gate: &TtsOnlyGate,
 ) {
+    let permit = match admit_tts_only(gate, &text) {
+        Ok(permit) => permit,
+        Err(error) => {
+            tracing::warn!(session_id = %session_id, request_id = %request_id, %error, "tts_only refused");
+            tokio::spawn(async move {
+                let _ = out_tx
+                    .send(ServerMessage::Control(ServerControl::TtsOnlyError {
+                        id: request_id,
+                        error,
+                    }))
+                    .await;
+            });
+            return;
+        }
+    };
     tokio::spawn(async move {
+        // Held until this request is answered.
+        let _permit = permit;
         // Take the cold flag *before* synthesis so a concurrent normal turn
         // cannot race us into a false-warm reading.
         let cold_start = tts_cold_start.swap(false, Ordering::AcqRel);
@@ -232,11 +306,8 @@ pub fn handle_tts_only(
             (samples.len() as u64 * 1000) / u64::from(sample_rate)
         };
         // RTF: synthesis_ms / audio_duration_ms; lower is faster than realtime.
-        let rtf = if audio_duration_ms == 0 {
-            0.0
-        } else {
-            synthesis_ms as f32 / audio_duration_ms as f32
-        };
+        // No audio duration means no ratio: missing, not 0.
+        let rtf = (audio_duration_ms > 0).then(|| synthesis_ms as f32 / audio_duration_ms as f32);
 
         // Pick a base directory for the WAV: the configured captures_dir
         // (so it lands next to other audit artefacts) or the OS temp dir
@@ -248,53 +319,38 @@ pub fn handle_tts_only(
         // safe filename component so `..\..\x` cannot escape the dir.
         let path = dir.join(format!("{}.wav", sanitize_file_component(&request_id)));
 
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            tracing::error!(
-                session_id = %session_id,
-                request_id = %request_id,
-                error = %e,
-                dir = %dir.display(),
-                "failed to create tts_only output dir"
-            );
-            let _ = out_tx
-                .send(ServerMessage::Control(ServerControl::TtsOnlyError {
-                    id: request_id,
-                    error: format!("create_dir_all failed: {e}"),
-                }))
-                .await;
-            return;
-        }
-
         let frame = crate::audio::AudioFrame {
             samples,
             sample_rate,
             channels,
         };
-        if let Err(e) = crate::audio::wav_writer::write_wav(&frame, &path) {
-            tracing::error!(
-                session_id = %session_id,
-                request_id = %request_id,
-                error = %e,
-                path = %path.display(),
-                "failed to write tts_only wav"
-            );
-            let _ = out_tx
-                .send(ServerMessage::Control(ServerControl::TtsOnlyError {
-                    id: request_id,
-                    error: format!("write_wav failed: {e}"),
-                }))
-                .await;
-            return;
-        }
-
-        let (peak_amplitude, speech_ratio) = speech_stats(&frame.samples, sample_rate);
+        let (peak_amplitude, speech_ratio) =
+            match store_tts_only_wav(frame, dir.clone(), path.clone()).await {
+                Ok(stats) => stats,
+                Err(error) => {
+                    tracing::error!(
+                        session_id = %session_id,
+                        request_id = %request_id,
+                        %error,
+                        path = %path.display(),
+                        "failed to store tts_only wav"
+                    );
+                    let _ = out_tx
+                        .send(ServerMessage::Control(ServerControl::TtsOnlyError {
+                            id: request_id,
+                            error,
+                        }))
+                        .await;
+                    return;
+                }
+            };
         let metrics = crate::transport::TtsOnlyMetrics {
             ttfb_ms: Some(ttfb_ms.unwrap_or(synthesis_ms)),
             synthesis_ms: Some(synthesis_ms),
             audio_duration_ms: Some(audio_duration_ms),
             sample_rate: Some(sample_rate),
             chars: Some(chars),
-            rtf: Some(rtf),
+            rtf,
             provider: Some(provider.clone()),
             cold_start,
             error: None,

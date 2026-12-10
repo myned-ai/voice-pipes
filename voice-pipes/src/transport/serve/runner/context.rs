@@ -670,6 +670,7 @@ impl ClassicSessionContext<'_> {
         language: Option<String>,
         voice: Option<String>,
         tts_cold_start: &Arc<AtomicBool>,
+        gate: &super::utils::TtsOnlyGate,
         state: &TransportState,
     ) {
         let tts_for_tts_only = Arc::clone(
@@ -688,6 +689,7 @@ impl ClassicSessionContext<'_> {
             Arc::clone(tts_cold_start),
             state.config.pipeline.audit.captures_dir.clone(),
             self.out_tx.clone(),
+            gate,
         );
     }
 

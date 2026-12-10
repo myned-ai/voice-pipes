@@ -540,6 +540,7 @@ async fn run_session_inner(
     // fresh session, so the first turn of each rep is the cold one).
     let tts_cold_start: std::sync::Arc<std::sync::atomic::AtomicBool> =
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let tts_only_gate = utils::TtsOnlyGate::default();
 
     // ── Open stateful TTS session ───────────────────────────
     let tts_provider = Arc::clone(&tts_root);
@@ -1025,7 +1026,7 @@ async fn run_session_inner(
                     Some(ClientMessage::Control(ClientControl::TtsOnlySynthesize {
                         id, text, language, voice,
                     })) => {
-                        ctx.handle_tts_only_synthesize(id, text, language, voice, &tts_cold_start, state);
+                        ctx.handle_tts_only_synthesize(id, text, language, voice, &tts_cold_start, &tts_only_gate, state);
                     }
                     Some(ClientMessage::Control(ClientControl::Say { text, interrupt })) => {
                         if text.trim().is_empty() {
