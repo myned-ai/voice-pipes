@@ -2,6 +2,19 @@ use tokio::sync::mpsc;
 
 use super::types::AudioChunk;
 
+/// One chunk on its way to the recogniser: mono, flagged when it ends the
+/// utterance, and stamped with when speech was last heard.
+fn vad_chunk(
+    samples: Vec<i16>,
+    sample_rate: u32,
+    is_end_of_utterance: bool,
+    last_speech_at: Option<std::time::Instant>,
+) -> AudioChunk {
+    AudioChunk::audio(samples, sample_rate)
+        .with_end_of_utterance(is_end_of_utterance)
+        .with_last_speech_at(last_speech_at)
+}
+
 /// VAD filter task: receives raw audio from the transport layer,
 /// runs Voice Activity Detection to segment continuous audio into
 /// utterances, and forwards only speech chunks (with `is_end_of_utterance`
@@ -21,17 +34,6 @@ use super::types::AudioChunk;
 /// `pre_roll_ms` is how much audio from before the onset is held back and
 /// flushed once speech is confirmed. See `VadSettings::pre_roll_ms`: too
 /// little of it removes the first syllable of every utterance.
-fn vad_chunk(
-    samples: Vec<i16>,
-    sample_rate: u32,
-    is_end_of_utterance: bool,
-    last_speech_at: Option<std::time::Instant>,
-) -> AudioChunk {
-    AudioChunk::audio(samples, sample_rate)
-        .with_end_of_utterance(is_end_of_utterance)
-        .with_last_speech_at(last_speech_at)
-}
-
 pub async fn vad_filter_task(
     raw_rx: mpsc::Receiver<AudioChunk>,
     filtered_tx: mpsc::Sender<AudioChunk>,

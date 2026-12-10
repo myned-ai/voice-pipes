@@ -378,8 +378,6 @@ impl SttLoop {
             .await
     }
 
-    /// The end-of-utterance went to the recogniser and no final came back:
-    /// said once, so an operator can tell this from a VAD that never ended.
     /// The recogniser never answered the end of an utterance: keep the
     /// audio under `stt_timeout`, forget the turn, and restart the
     /// recogniser.
@@ -400,6 +398,8 @@ impl SttLoop {
         worker.restart().await;
     }
 
+    /// The end-of-utterance went to the recogniser and no final came back:
+    /// said once, so an operator can tell this from a VAD that never ended.
     fn warn_final_overdue(&mut self, provider: &str) {
         if let Some(since) = self.final_due_since {
             self.final_overdue_warned = true;
@@ -962,11 +962,6 @@ impl CaptureBuffer {
     }
 }
 
-/// Await an exited worker to learn why it stopped, then apply an exponential
-/// respawn delay after failures so a persistent provider outage (bad key,
-/// concurrency limit, network) cannot become a hot reconnect loop. Intra-
-/// stream reconnects are the provider's job; this is the only respawn
-/// authority at the pipeline layer.
 /// How long a send to the recogniser may wait for room before the worker
 /// is treated as stuck. Its input holds about two seconds of audio, so
 /// five seconds without taking one chunk is not a recogniser falling behind
@@ -982,6 +977,11 @@ const STT_SEND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5)
 /// cleared. A minute outlasts any stall worth recovering from.
 const WORKER_RESTART_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Await an exited worker to learn why it stopped, then apply an exponential
+/// respawn delay after failures so a persistent provider outage (bad key,
+/// concurrency limit, network) cannot become a hot reconnect loop. Intra-
+/// stream reconnects are the provider's job; this is the only respawn
+/// authority at the pipeline layer.
 async fn worker_exit_backoff(
     handle: &mut tokio::task::JoinHandle<Result<(), crate::stt::SttError>>,
     consecutive_failures: &mut u32,

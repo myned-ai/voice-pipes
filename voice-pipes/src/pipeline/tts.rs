@@ -466,12 +466,6 @@ struct PrefetchedFragment {
     word_rx: Option<mpsc::Receiver<WordBoundary>>,
 }
 
-/// TTS task: receives text fragments, synthesizes each into audio
-/// via the streaming interface, and sends audio chunks downstream.
-/// When `output_rate` is set and differs from the TTS native rate,
-/// audio is resampled chunk-by-chunk using `StreamingResampler`.
-///
-/// Checks `cancel` before each fragment; exits early when cancelled.
 /// Helper to buffer and combine streamed fragments into a single turn-level fragment
 /// when `sentence_chunking` is disabled.
 #[derive(Default)]
@@ -547,6 +541,12 @@ fn merge_synthesis_hints(
     }
 }
 
+/// TTS task: receives text fragments, synthesizes each into audio
+/// via the streaming interface, and sends audio chunks downstream.
+/// When `output_rate` is set and differs from the TTS native rate,
+/// audio is resampled chunk-by-chunk using `StreamingResampler`.
+///
+/// Checks `cancel` before each fragment; exits early when cancelled.
 #[expect(
     clippy::too_many_arguments,
     reason = "tts_task orchestrates streaming synthesis, resampling, chunking, and telemetry"
