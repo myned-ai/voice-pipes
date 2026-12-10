@@ -135,7 +135,7 @@ async fn audit_buffer_for_one_turn_is_capped() {
 
 /// A provider that fails on every stream must be respawned with backoff,
 /// not in a hot loop (regression for the `AssemblyAI` 1008 reconnect hammer).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_stt_task_worker_respawn_backs_off() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, _text_rx) = mpsc::channel::<Utterance>(4);
@@ -621,6 +621,17 @@ impl SttProvider for MultiMockStt {
     }
 }
 
+/// The wall-clock gap the two latency tests leave between utterances.
+///
+/// Recognition latency is measured on the real clock, so these two tests
+/// run on it. The bound they check is relative to the test's own stopwatch
+/// (`before.elapsed()`), which a slow machine stretches equally; the gap is
+/// what a wrongly anchored latency would add on top, and it is longer than
+/// the tolerance, so the failure cannot hide inside it.
+const LATENCY_GAP: std::time::Duration = std::time::Duration::from_millis(400);
+/// Slack on top of the test's own stopwatch.
+const LATENCY_TOLERANCE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// After a short utterance is discarded, `utterance_audio_start` must be
 /// reset so the immediately following real utterance gets a fresh (small)
 /// `stt_latency`.  Without the fix the second utterance's latency includes
@@ -645,19 +656,22 @@ async fn test_stt_latency_not_inflated_after_discard() {
 
     // First utterance: short noise.
     mic_tx
-        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
         .await
         .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
-    // Wait for the discard to be processed before sending the next utterance.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // A real gap, longer than the tolerance below: a latency still counted
+    // from the discarded utterance would be at least this much too long.
+    tokio::time::sleep(LATENCY_GAP).await;
 
     // Second utterance: real speech, sent shortly after.
     let before = std::time::Instant::now();
     mic_tx
-        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
         .await
         .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
     let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
         .await
@@ -668,7 +682,7 @@ async fn test_stt_latency_not_inflated_after_discard() {
 
     // The measured latency must reflect only the second utterance's audio, not
     // the cumulative time from the first chunk of the first utterance.
-    let max_expected = before.elapsed() + std::time::Duration::from_millis(500);
+    let max_expected = before.elapsed() + LATENCY_TOLERANCE;
     let latency = utt
         .stt_latency
         .expect("stt_latency should be Some after real utterance");
@@ -701,15 +715,17 @@ async fn test_stt_latency_not_inflated_after_empty_eou() {
     // Send an EOU with NO prior audio chunks.
     mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
-    // Allow the sentinel to be processed.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // A real gap, longer than the tolerance below: a latency counted from
+    // the empty marker would be at least this much too long.
+    tokio::time::sleep(LATENCY_GAP).await;
 
     // Now send a real utterance and record when its first audio arrives.
     let before = std::time::Instant::now();
     mic_tx
-        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
         .await
         .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
     let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
         .await
@@ -718,13 +734,112 @@ async fn test_stt_latency_not_inflated_after_empty_eou() {
 
     assert_eq!(utt.text, "Hello world");
 
-    let max_expected = before.elapsed() + std::time::Duration::from_millis(500);
+    let max_expected = before.elapsed() + LATENCY_TOLERANCE;
     let latency = utt.stt_latency.expect("stt_latency should be Some");
     assert!(
         latency <= max_expected,
         "stt_latency {latency:?} should be <= {max_expected:?} -- \
          empty EOU sentinel must not set utterance_audio_start",
     );
+}
+
+/// Hears `text` in every utterance, [`SLOW_DECODE`] after its last chunk.
+struct SlowDecodeStt;
+
+/// What [`SlowDecodeStt`] takes to answer.
+const SLOW_DECODE: std::time::Duration = std::time::Duration::from_millis(200);
+
+#[async_trait]
+impl SttProvider for SlowDecodeStt {
+    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
+        unimplemented!("streaming only")
+    }
+
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SttError> {
+        while let Some(chunk) = audio_rx.recv().await {
+            if chunk.is_last {
+                tokio::time::sleep(SLOW_DECODE).await;
+                let _ = tx
+                    .send(TranscriptionResult::new("slow words", true).with_confidence(Some(0.9)))
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    fn expected_sample_rate(&self) -> u32 {
+        16000
+    }
+    fn name(&self) -> &'static str {
+        "slow-decode-stt"
+    }
+    fn capabilities(&self) -> std::collections::HashSet<crate::stt::SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// A slow recogniser's delay is in `stt_latency`, whichever way the
+/// utterance arrives: as audio followed by an end marker, or whole in one
+/// chunk that carries both. The one-chunk form used to start no timer and
+/// report a latency of zero.
+#[tokio::test]
+async fn a_slow_recogniser_shows_in_stt_latency_however_the_audio_arrives() {
+    for one_chunk in [false, true] {
+        let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+        let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+        let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
+        tokio::spawn(stt_task(
+            mic_rx,
+            text_tx,
+            None,
+            Arc::new(SlowDecodeStt),
+            td,
+            None,
+            None,
+            0,
+            None,
+            None,
+        ));
+
+        let sent = std::time::Instant::now();
+        if one_chunk {
+            mic_tx
+                .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
+                .await
+                .unwrap();
+        } else {
+            mic_tx
+                .send(AudioChunk::audio(vec![0i16; 16000], 16000))
+                .await
+                .unwrap();
+            mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
+        }
+        let utt = tokio::time::timeout(std::time::Duration::from_secs(5), text_rx.recv())
+            .await
+            .expect("an utterance")
+            .expect("the channel stays open");
+        let outer = sent.elapsed();
+
+        let latency = utt
+            .stt_latency
+            .unwrap_or_else(|| panic!("no latency (one_chunk = {one_chunk})"));
+        assert!(
+            latency >= SLOW_DECODE.saturating_sub(std::time::Duration::from_millis(15)),
+            "the recogniser's {SLOW_DECODE:?} is missing from stt_latency {latency:?} \
+             (one_chunk = {one_chunk})"
+        );
+        assert!(
+            latency <= outer,
+            "stt_latency {latency:?} is longer than the whole exchange {outer:?} \
+             (one_chunk = {one_chunk})"
+        );
+    }
 }
 
 #[tokio::test]

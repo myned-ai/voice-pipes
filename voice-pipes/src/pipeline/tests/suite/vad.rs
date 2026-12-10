@@ -129,7 +129,7 @@ fn strip_unspeakable_removes_emoji_keeps_speech() {
 /// the idle re-engagement countdown so the agent doesn't fire an
 /// idle prompt while the user is mid-sentence (speech heard but
 /// the turn not yet committed).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_vad_speech_probe_tracks_utterance() {
     use std::sync::atomic::Ordering;
 

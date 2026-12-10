@@ -277,7 +277,7 @@ async fn cancel_without_a_turn_only_flushes_the_client() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn active_session_count_tracks() {
     let state = test_state();
     assert_eq!(

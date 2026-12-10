@@ -267,7 +267,7 @@ async fn warmup_output_is_discarded() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_drops_pending_and_late_annotations() {
     let (s, commands, _) = spec("silent", cfg());
     let (out_tx, mut out_rx) = mpsc::channel(32);

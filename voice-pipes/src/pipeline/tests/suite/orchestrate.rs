@@ -313,7 +313,7 @@ impl TextProcessor for BlockedTextProcessor {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_orchestrator_nonblocking_llm_cancel() {
     let utterance = Utterance {
         text: "hello".into(),
@@ -338,7 +338,9 @@ async fn test_orchestrator_nonblocking_llm_cancel() {
         cancel_clone.cancel();
     });
 
-    let before = std::time::Instant::now();
+    // On the test clock: the cancel lands at 50 ms and a call that waited
+    // for the processor instead would return at 5 s.
+    let before = tokio::time::Instant::now();
     let ledger = Arc::new(parking_lot::Mutex::new(AudioLedger::default()));
 
     let _metrics = process_utterance(
@@ -708,7 +710,7 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
     let tts = Arc::new(FakeTts::new(16000));
@@ -725,7 +727,7 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     manager.start_turn().await;
     manager.handle_partial("hello world").await;
 
-    let start_wait = std::time::Instant::now();
+    let start_wait = tokio::time::Instant::now();
     loop {
         let state = manager.state.lock().await;
         if !state.buffered_audio.is_empty() {

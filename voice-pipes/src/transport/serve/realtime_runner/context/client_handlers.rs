@@ -398,7 +398,9 @@ impl RealtimeSessionContext<'_> {
                     audit.record(AuditEvent::SttResult {
                         utterance_id,
                         text: text.clone(),
-                        latency: std::time::Duration::ZERO,
+                        // Recognition happens inside the provider's model: the
+                        // engine has no span of its own to report.
+                        latency: None,
                     });
                 }
                 let _ = self.pe_tx.send(PipelineEvent::UtteranceReceived {

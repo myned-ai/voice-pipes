@@ -163,7 +163,7 @@ fn mk_turn(id: &str) -> crate::api::types::TurnRecord {
 /// locally: `GET /debug/sessions` reads this store, and until it was
 /// drained the endpoint returned `total: 0` forever while the telemetry
 /// channel filled and warned on every turn.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turn_recorder_stores_records_without_an_orchestrator() {
     let store = Arc::new(parking_lot::RwLock::new(VecDeque::new()));
     let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -186,7 +186,7 @@ async fn turn_recorder_stores_records_without_an_orchestrator() {
 
 /// The store is a bounded ring: a long-lived worker must not grow without
 /// limit, and the oldest turn is the one to lose.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turn_recorder_evicts_oldest_beyond_the_cap() {
     let store = Arc::new(parking_lot::RwLock::new(VecDeque::new()));
     let (tx, rx) = tokio::sync::mpsc::channel(8);

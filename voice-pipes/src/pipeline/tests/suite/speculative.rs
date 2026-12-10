@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_speculative_session_manager_accepted() {
     let llm = FakeLlm::new().on("what is the cost", ["one ", "million ", "dollars"]);
 
@@ -26,7 +26,7 @@ async fn test_speculative_session_manager_accepted() {
 
     manager.handle_partial("what is the cost").await;
 
-    let start = std::time::Instant::now();
+    let start = tokio::time::Instant::now();
     loop {
         let state = manager.state.lock().await;
         if state.tokens_generated >= 3 {
@@ -70,7 +70,7 @@ async fn test_speculative_session_manager_accepted() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_speculative_session_manager_rejected() {
     let llm = FakeLlm::new().on("what is the cost", ["one ", "million ", "dollars"]);
 
@@ -89,7 +89,7 @@ async fn test_speculative_session_manager_rejected() {
 
     manager.handle_partial("what is the cost").await;
 
-    let start = std::time::Instant::now();
+    let start = tokio::time::Instant::now();
     loop {
         let state = manager.state.lock().await;
         if state.tokens_generated >= 3 {
@@ -118,7 +118,7 @@ async fn test_speculative_session_manager_rejected() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_speculative_session_manager_flicker() {
     let llm = FakeLlm::new()
         .on("what is the cost", ["one ", "million "])
@@ -140,7 +140,7 @@ async fn test_speculative_session_manager_flicker() {
     manager.handle_partial("what is the cost").await;
 
     // Wait until first run is fully generated (2 tokens)
-    let start_first = std::time::Instant::now();
+    let start_first = tokio::time::Instant::now();
     loop {
         let state = manager.state.lock().await;
         if state.tokens_generated >= 2 {
@@ -156,7 +156,7 @@ async fn test_speculative_session_manager_flicker() {
 
     manager.handle_partial("what is the capital").await;
 
-    let start = std::time::Instant::now();
+    let start = tokio::time::Instant::now();
     loop {
         let state = manager.state.lock().await;
         if state.tokens_generated >= 1
@@ -196,7 +196,7 @@ async fn test_speculative_session_manager_flicker() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_speculative_session_manager_tts() {
     let llm = FakeLlm::new().on("hello", ["world"]);
 
@@ -215,7 +215,7 @@ async fn test_speculative_session_manager_tts() {
 
     manager.handle_partial("hello").await;
 
-    let start = std::time::Instant::now();
+    let start = tokio::time::Instant::now();
     loop {
         let state = manager.state.lock().await;
         if !state.buffered_audio.is_empty() {
@@ -262,7 +262,7 @@ async fn test_speculative_session_manager_tts() {
 /// and every accepted turn parked forever (no `TurnMetrics`, leaked task).
 /// Covers both orders: commit while production is still running, and
 /// commit after it already finished.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn speculative_accepted_streams_end_when_production_finishes() {
     for commit_after_done in [false, true] {
         let llm = FakeLlm::new().on("hello", ["world"]);
@@ -281,7 +281,7 @@ async fn speculative_accepted_streams_end_when_production_finishes() {
         manager.start_turn().await;
         manager.handle_partial("hello").await;
 
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         loop {
             let s = manager.state.lock().await;
             let ready = if commit_after_done {

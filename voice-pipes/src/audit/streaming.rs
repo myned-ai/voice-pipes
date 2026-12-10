@@ -58,7 +58,10 @@ pub enum AuditEvent {
     SttResult {
         utterance_id: u32,
         text: String,
-        latency: Duration,
+        /// From the utterance's first audio to this result; `None` when
+        /// the engine did not measure it (no audio, or a speech-to-speech
+        /// provider that recognises inside its own model).
+        latency: Option<Duration>,
     },
     /// Text sent as input to the LLM / text-processor chain.
     LlmInput { utterance_id: u32, text: String },
@@ -394,7 +397,7 @@ async fn write_event(
             let json = serde_json::json!({
                 "utterance_id": utterance_id,
                 "text": text,
-                "latency_ms": latency.as_millis() as u64,
+                "latency_ms": latency.map(|d| d.as_millis() as u64),
             });
             store
                 .put(&key, serde_json::to_string_pretty(&json)?.as_bytes())

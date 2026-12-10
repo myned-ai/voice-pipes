@@ -25,7 +25,7 @@ async fn streaming_audit_writes_utterance_files() {
     sink.record(AuditEvent::SttResult {
         utterance_id: 1,
         text: "hello world".into(),
-        latency: Duration::from_millis(150),
+        latency: Some(Duration::from_millis(150)),
     });
     // LLM input
     sink.record(AuditEvent::LlmInput {
@@ -177,7 +177,7 @@ async fn session_budget_drops_audio_but_keeps_text() {
         sink.record(AuditEvent::SttResult {
             utterance_id: i,
             text: "still recorded".into(),
-            latency: Duration::from_millis(1),
+            latency: Some(Duration::from_millis(1)),
         });
     }
     wait_until(WRITE_TIMEOUT, || session_dir.join("005_stt.json").exists()).await;

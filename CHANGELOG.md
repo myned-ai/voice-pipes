@@ -28,6 +28,7 @@ migration note.
 
 ### Fixed
 
+- **Recognition latency of zero that was never measured:** an utterance delivered whole in one chunk (audio and end marker together, as injected audio shorter than one chunk is) started no timer and reported `stt_latency` as `0`; it is now timed from that chunk like any other. A final for a turn that carried no audio, and every speech-to-speech turn, recorded `"latency_ms": 0` in `NNN_stt.json`; they now record `null`. Migration: readers of `NNN_stt.json` must accept `latency_ms: null`.
 - **Half-open media streams:** a telephony or `/ws/raw` stream whose peer vanished without closing held its session slot until the duration limit. A started stream that goes quiet is now pinged every 15 s and closed after 45 s without any frame; its inbound audio is held to the same twice-realtime budget as `/ws`.
 - **Hugging Face token sent on a substring match:** the wizard's downloader attached `HF_TOKEN` to any URL containing `huggingface.co`; it now compares the parsed host, requires HTTPS, and gives up on a download that stalls for a minute.
 - **Audio dropped by the pacer was invisible:** speech that did not fit the pacing buffer was dropped at DEBUG. It is now counted, with one WARN per utterance that lost audio and the session total at session end.

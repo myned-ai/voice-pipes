@@ -225,15 +225,17 @@ impl SttLoop {
         }
         // Any non-silent chunk resets the silence clock (unless `vad_filter_task`
         // supplied the true last-speech timestamp `chunk.last_speech_at`) and,
-        // for the first one of an utterance, starts its timer. An end-of-utterance
-        // alone starts nothing: there is nothing to time, and a timer started then
-        // would charge the gap to the next real utterance.
+        // for the first one of an utterance, starts its timer. That includes
+        // a chunk that both carries audio and ends the utterance: an utterance
+        // delivered whole in one chunk is timed like any other. An empty
+        // end-of-utterance starts nothing: there is nothing to time, and a
+        // timer started then would charge the gap to the next real utterance.
         if let Some(speech_at) = chunk.last_speech_at {
             self.last_speech_instant = speech_at;
         } else if !is_end && !chunk.samples.is_empty() {
             self.last_speech_instant = std::time::Instant::now();
         }
-        if !is_end && !chunk.samples.is_empty() {
+        if !chunk.samples.is_empty() {
             self.turn
                 .audio_start
                 .get_or_insert_with(std::time::Instant::now);
@@ -726,8 +728,10 @@ impl Turn {
     /// that finalises in pieces sends several finals per turn, and the
     /// capture must hold what the model is sent.
     fn record_final(&mut self, sink: &TurnSink<'_>) {
-        let stt_latency = self.audio_start.map(|t| t.elapsed()).unwrap_or_default();
-        self.stt_latency = Some(stt_latency);
+        // No audio, no latency: a final for a turn that carried none is
+        // recorded without one, never as zero.
+        let stt_latency = self.audio_start.map(|t| t.elapsed());
+        self.stt_latency = stt_latency;
         if let Some(a) = sink.audit {
             a.record(crate::audit::AuditEvent::SttResult {
                 utterance_id: self.utterance_id,
