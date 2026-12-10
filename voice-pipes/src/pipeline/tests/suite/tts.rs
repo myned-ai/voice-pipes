@@ -270,7 +270,8 @@ async fn test_tts_task_skips_empty_fragment() {
 /// accumulated metrics from previous non-empty fragments.
 #[tokio::test]
 async fn test_tts_task_emits_tts_timing_on_empty_final_fragment() {
-    let dir = std::env::temp_dir().join("vp_tts_timing_audit_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_tts_timing_audit_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store: Arc<dyn crate::audit::store::AuditStore> =

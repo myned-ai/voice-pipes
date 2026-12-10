@@ -9,7 +9,8 @@ fn round_trip_read_write() {
         channels: 1,
     };
 
-    let dir = std::env::temp_dir().join("vp_wav_reader_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_wav_reader_test");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("roundtrip.wav");
 

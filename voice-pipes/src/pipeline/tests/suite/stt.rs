@@ -71,7 +71,10 @@ async fn test_stt_task_aborts_stuck_worker_on_respawn() {
 async fn audit_buffer_for_one_turn_is_capped() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
     use crate::pipeline::stt::MAX_AUDIT_BUFFER_SECONDS;
-    let dir = std::env::temp_dir().join(format!("vp_audit_cap_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_audit_cap_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "cap-session".into(), 64);
@@ -541,7 +544,10 @@ async fn test_stt_task_discards_short_utterance() {
 #[tokio::test]
 async fn a_short_utterance_dropped_by_the_silence_timer_is_recorded_once() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
-    let dir = std::env::temp_dir().join(format!("vp_drop_once_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_once_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "drop-session".into(), 64);
@@ -1141,7 +1147,10 @@ fn the_first_utterance_id_is_one_value_and_the_handshake_states_it() {
 #[tokio::test]
 async fn a_dropped_empty_utterance_is_not_in_the_next_turns_capture() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
-    let dir = std::env::temp_dir().join(format!("vp_drop_empty_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_empty_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "empty-session".into(), 64);
@@ -1249,7 +1258,10 @@ async fn a_dropped_empty_utterance_is_not_in_the_next_turns_capture() {
 async fn a_recogniser_that_never_answers_is_given_up_and_its_audio_kept() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
     use std::sync::atomic::{AtomicU32, Ordering};
-    let dir = std::env::temp_dir().join(format!("vp_stt_timeout_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_stt_timeout_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "timeout-session".into(), 64);
@@ -1452,7 +1464,10 @@ async fn the_turn_detector_hears_when_a_turn_ends() {
 #[tokio::test]
 async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once() {
     use crate::pipeline::events::PipelineEvent;
-    let dir = std::env::temp_dir().join(format!("vp_drop_announced_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_announced_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "announced".into(), 64);
@@ -1573,7 +1588,10 @@ async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once
 #[tokio::test]
 async fn two_utterances_dropped_under_one_id_keep_both_recordings() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
-    let dir = std::env::temp_dir().join(format!("vp_drop_twice_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_twice_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "twice".into(), 64);

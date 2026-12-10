@@ -4,7 +4,8 @@ use crate::audit::test_support::{WRITE_TIMEOUT, file_count, wait_until};
 
 #[tokio::test]
 async fn audit_sink_writes_files() {
-    let dir = std::env::temp_dir().join("voice_pipes_audit_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_audit_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));

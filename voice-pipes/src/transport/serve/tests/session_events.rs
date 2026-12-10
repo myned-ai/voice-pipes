@@ -46,7 +46,10 @@ async fn one_session_never_sees_another_sessions_events() {
 /// did, and kept appending later sessions' events to a finished capture.
 #[tokio::test]
 async fn the_recorder_stops_when_the_session_does() {
-    let dir = std::env::temp_dir().join(format!("vp-sess-ev-{}", uuid::Uuid::new_v4()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp-sess-ev-{}", uuid::Uuid::new_v4()));
     let store: std::sync::Arc<dyn crate::audit::store::AuditStore> =
         std::sync::Arc::new(crate::audit::store::LocalFsAuditStore::new(dir.clone()));
     let sink = StreamingAuditSink::spawn_with_budget(store, "s".into(), 64, 0);

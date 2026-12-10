@@ -228,7 +228,10 @@ fn trigger_action_message_shape() {
 
 #[test]
 fn catalog_file_json_and_toml() {
-    let dir = std::env::temp_dir().join(format!("vp-ct-{}", uuid::Uuid::new_v4()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp-ct-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
     let json_path = dir.join("tools.json");

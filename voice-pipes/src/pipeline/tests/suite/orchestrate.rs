@@ -607,7 +607,10 @@ async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
 
 #[tokio::test]
 async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
-    let dir = std::env::temp_dir().join("vp_agent_say_llm_timing_audit_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join("vp_agent_say_llm_timing_audit_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store: Arc<dyn crate::audit::store::AuditStore> =
         Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));

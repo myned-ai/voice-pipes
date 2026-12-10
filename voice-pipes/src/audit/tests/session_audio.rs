@@ -103,7 +103,8 @@ fn a_higher_rate_is_resampled_down() {
 
 #[tokio::test]
 async fn writes_one_stereo_file_with_both_sides() {
-    let dir = std::env::temp_dir().join("voice_pipes_session_audio_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_session_audio_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
 
@@ -135,7 +136,10 @@ async fn writes_one_stereo_file_with_both_sides() {
 
 #[tokio::test]
 async fn a_session_with_no_audio_writes_nothing() {
-    let dir = std::env::temp_dir().join("voice_pipes_session_audio_empty_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join("voice_pipes_session_audio_empty_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
 
@@ -156,7 +160,10 @@ async fn a_session_with_no_audio_writes_nothing() {
 
 #[tokio::test]
 async fn empty_chunks_are_ignored() {
-    let dir = std::env::temp_dir().join("voice_pipes_session_audio_empty_chunk_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join("voice_pipes_session_audio_empty_chunk_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
 
@@ -182,7 +189,10 @@ async fn dropping_every_handle_still_writes_the_recording() {
     // reaches `finish`. Losing the whole recording in that case is how an
     // afternoon of collected conversation disappears, so the writer treats a
     // closed channel as a reason to save rather than to give up.
-    let dir = std::env::temp_dir().join("voice_pipes_session_audio_drop_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join("voice_pipes_session_audio_drop_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
 

@@ -836,7 +836,8 @@ async fn health_endpoint_reports_component_health() {
 /// STT mode (from the provider's declared capabilities) and the voice.
 #[tokio::test]
 async fn session_records_and_metadata_carry_hash_rates_mode_and_voice() {
-    let captures = std::env::temp_dir().join(format!(
+    let captures_scratch = tempfile::tempdir().expect("tempdir");
+    let captures = captures_scratch.path().join(format!(
         "vp_session_meta_{}_{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
@@ -924,7 +925,8 @@ async fn session_records_and_metadata_carry_hash_rates_mode_and_voice() {
 /// nothing in production.
 #[tokio::test]
 async fn a_session_writes_continuous_stereo_audio_when_configured() {
-    let captures = std::env::temp_dir().join(format!(
+    let captures_scratch = tempfile::tempdir().expect("tempdir");
+    let captures = captures_scratch.path().join(format!(
         "vp_session_audio_{}_{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
@@ -1013,7 +1015,8 @@ async fn a_session_writes_continuous_stereo_audio_when_configured() {
 /// wall-to-wall recording of everything the microphone heard.
 #[tokio::test]
 async fn auditing_a_session_does_not_by_itself_record_continuous_audio() {
-    let captures = std::env::temp_dir().join(format!(
+    let captures_scratch = tempfile::tempdir().expect("tempdir");
+    let captures = captures_scratch.path().join(format!(
         "vp_session_audio_off_{}_{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()

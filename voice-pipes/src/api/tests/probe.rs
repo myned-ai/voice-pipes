@@ -139,7 +139,10 @@ fn fixture_names_cannot_escape_the_fixture_directory() {
 /// recording that goes is the oldest; other files in the store stay.
 #[tokio::test]
 async fn probe_recordings_are_kept_to_the_newest_few() {
-    let dir = std::env::temp_dir().join(format!("vp-probe-prune-{}", uuid::Uuid::new_v4()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp-probe-prune-{}", uuid::Uuid::new_v4()));
     let store = crate::audit::store::LocalFsAuditStore::new(dir.clone());
     let mut names = Vec::new();
     for _ in 0..4 {

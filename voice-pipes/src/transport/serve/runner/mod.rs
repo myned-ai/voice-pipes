@@ -49,13 +49,23 @@ impl SessionSlot {
     /// upgrades all pass the check and run past the cap.
     pub fn try_reserve(state: &Arc<TransportState>) -> Option<Self> {
         let max = state.max_sessions;
-        state
-            .active_sessions
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < max).then_some(n + 1)
-            })
-            .ok()?;
-        Some(Self::counted(state))
+        let mut seen = state.active_sessions.load(Ordering::Acquire);
+        // A compare-and-swap loop: it retries only when another upgrade
+        // changed the count between the read and the write.
+        loop {
+            if seen >= max {
+                return None;
+            }
+            match state.active_sessions.compare_exchange_weak(
+                seen,
+                seen + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self::counted(state)),
+                Err(now) => seen = now,
+            }
+        }
     }
 
     /// Take a slot whatever the count: for callers that admit sessions by

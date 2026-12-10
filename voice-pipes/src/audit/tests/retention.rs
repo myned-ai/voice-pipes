@@ -4,11 +4,13 @@ fn days(n: u64) -> Duration {
     Duration::from_secs(n * 86_400)
 }
 
+/// A directory of its own for one test, which removes it when it is done.
 fn fresh_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("vp_retention_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    tempfile::Builder::new()
+        .prefix(&format!("vp_retention_{tag}_"))
+        .tempdir()
+        .expect("tempdir")
+        .keep()
 }
 
 fn session(root: &Path, name: &str, age: Duration, now: SystemTime) -> PathBuf {

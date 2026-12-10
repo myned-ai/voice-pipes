@@ -2,7 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn local_fs_put_get_list() {
-    let dir = std::env::temp_dir().join("vp_store_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_store_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = LocalFsAuditStore::new(dir.clone());
@@ -42,7 +43,10 @@ async fn local_fs_put_get_list() {
 /// blob can be streamed back.
 #[tokio::test]
 async fn local_fs_put_is_atomic_and_streams_back() {
-    let dir = std::env::temp_dir().join(format!("vp_store_atomic_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_store_atomic_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = LocalFsAuditStore::new(dir.clone());
 
@@ -93,7 +97,10 @@ async fn local_fs_put_is_atomic_and_streams_back() {
 /// on push and when an oversized directory is loaded.
 #[tokio::test]
 async fn fs_session_store_evicts_files_with_records() {
-    let dir = std::env::temp_dir().join(format!("vp_fs_evict_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_fs_evict_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let json_files = |sub: &str| -> usize {
         std::fs::read_dir(dir.join(sub)).map_or(0, |rd| {
@@ -132,7 +139,8 @@ async fn fs_session_store_evicts_files_with_records() {
 /// HTTP handlers.
 #[tokio::test]
 async fn local_fs_store_rejects_traversal_keys() {
-    let dir = std::env::temp_dir().join("vp_store_traversal_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_store_traversal_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = LocalFsAuditStore::new(dir.clone());
 
@@ -359,7 +367,8 @@ async fn in_memory_turn_queries() {
 
 #[tokio::test]
 async fn fs_turn_queries() {
-    let dir = std::env::temp_dir().join("vp_fs_turn_queries");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_fs_turn_queries");
     let _ = std::fs::remove_dir_all(&dir);
     let store = FsSessionStore::new(dir.clone(), 100);
     turn_queries_agree(&store).await;
@@ -369,7 +378,8 @@ async fn fs_turn_queries() {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_turn_queries() {
-    let path = std::env::temp_dir().join("vp_sqlite_turn_queries.db");
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch.path().join("vp_sqlite_turn_queries.db");
     rm_db(&path);
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
     turn_queries_agree(&store).await;
@@ -408,7 +418,8 @@ fn rm_db(path: &Path) {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_session_store_roundtrip() {
-    let path = std::env::temp_dir().join("vp_sqlite_store_test.db");
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch.path().join("vp_sqlite_store_test.db");
     rm_db(&path);
 
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
@@ -518,7 +529,8 @@ fn ids(v: &[SessionRecord]) -> Vec<String> {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_sessions_page_pushes_filters_into_sql() {
-    let path = std::env::temp_dir().join("vp_sqlite_page_test.db");
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch.path().join("vp_sqlite_page_test.db");
     rm_db(&path);
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
     for r in paging_fixture() {
@@ -614,7 +626,8 @@ async fn default_sessions_page_agrees_with_sql_pushdown() {
 
 #[tokio::test]
 async fn reconcile_backfills_orphaned_captures() {
-    let dir = std::env::temp_dir().join("vp_reconcile_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_reconcile_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let sess_dir = dir.join("sess-orphan");
@@ -660,7 +673,8 @@ async fn appended_records_are_whole_and_in_order() {
     // Each append opens its own handle. If one returned before its bytes were
     // written, the next would race it, and on a filesystem without atomic
     // appends a record would land across part of another.
-    let dir = std::env::temp_dir().join("vp_store_append_order_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_store_append_order_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = LocalFsAuditStore::new(dir.clone());
 
@@ -723,8 +737,10 @@ async fn session_filter_isolates_by_tenant() {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_session_filter_isolates_by_tenant() {
-    let path =
-        std::env::temp_dir().join(format!("vp_tenant_sqlite_test_{}.db", std::process::id()));
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch
+        .path()
+        .join(format!("vp_tenant_sqlite_test_{}.db", std::process::id()));
     rm_db(&path);
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
 
@@ -760,8 +776,10 @@ async fn sqlite_session_filter_isolates_by_tenant() {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_session_store_migrates_legacy_database_without_tenant_id() {
-    let path =
-        std::env::temp_dir().join(format!("vp_legacy_sqlite_test_{}.db", std::process::id()));
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch
+        .path()
+        .join(format!("vp_legacy_sqlite_test_{}.db", std::process::id()));
     rm_db(&path);
 
     // Create a legacy schema database WITHOUT tenant_id column

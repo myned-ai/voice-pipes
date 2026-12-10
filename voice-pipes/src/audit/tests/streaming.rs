@@ -4,7 +4,8 @@ use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
 
 #[tokio::test]
 async fn streaming_audit_writes_utterance_files() {
-    let dir = std::env::temp_dir().join("vp_streaming_audit_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_streaming_audit_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
@@ -154,7 +155,10 @@ async fn writer_disables_itself_after_repeated_failures() {
 /// artefacts keep being written.
 #[tokio::test]
 async fn session_budget_drops_audio_but_keeps_text() {
-    let dir = std::env::temp_dir().join(format!("vp_audit_budget_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_audit_budget_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
     // Budget: three 4000-sample frames (8000 bytes each) plus the
@@ -191,7 +195,8 @@ async fn session_budget_drops_audio_but_keeps_text() {
 /// health JSON verbatim.
 #[tokio::test]
 async fn streaming_audit_writes_playback_health_artifact() {
-    let dir = std::env::temp_dir().join("vp_streaming_audit_playback_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_streaming_audit_playback_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
