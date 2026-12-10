@@ -358,3 +358,7 @@ fn param_error_to_response(e: &ParamError) -> Response {
     };
     (status, Json(body)).into_response()
 }
+
+#[cfg(test)]
+#[path = "tests/worker_debug.rs"]
+mod tests;

@@ -358,3 +358,7 @@ fn proto_to_audio_frame(frame: proto::AudioFrame) -> AudioFrame {
         channels: 1,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/grpc.rs"]
+mod tests;

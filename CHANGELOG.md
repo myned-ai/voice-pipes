@@ -19,6 +19,7 @@ migration note.
 - **Client JWT signing secret must be at least 32 bytes:** a shorter `VP_CLIENT_JWT_SECRET` stops the orchestrator and the worker at startup. Migration: generate a new one (`openssl rand -base64 48`) and roll it to both.
 - **Query-string tokens are read on the client transport only:** `?token=` / `?api_key=` no longer authenticate the orchestrator admin or internal API or the worker debug API. Migration: send `Authorization: Bearer` (or `X-Api-Key`) there.
 - **Link-local worker addresses are refused at registration** (`169.254.0.0/16`, `fe80::/10`) unless the host is listed in `[workers] allowed_hosts`.
+- **Agent frames cannot use a reserved message kind in another spelling:** an agent `Message` whose `kind` is `trigger_action` or `client_tool_result` in any ASCII case, or padded with whitespace, is dropped like the exact spelling.
 - **`TtsOnlySynthesize` is bounded:** at most 4 requests in flight per session and 5,000 characters of text; a request over either limit gets `TtsOnlyError`. Its `rtf` is `null`, not `0`, when no audio came back.
 
 ### Added
