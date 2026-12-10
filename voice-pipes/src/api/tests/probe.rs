@@ -172,3 +172,38 @@ async fn probe_recordings_are_kept_to_the_newest_few() {
     }
     assert!(left.contains(&"a-capture.wav".to_string()), "{left:?}");
 }
+
+/// A WAV sent as the request body is decoded from memory, and what cannot
+/// be audio is refused with the status that says why.
+#[tokio::test]
+async fn a_probe_decodes_the_request_body_and_refuses_what_is_not_audio() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let path = scratch.path().join("body.wav");
+    let frame = crate::audio::AudioFrame {
+        samples: vec![100, -200, 300, -400],
+        sample_rate: 16_000,
+        channels: 1,
+    };
+    crate::audio::wav_writer::write_wav(&frame, &path).unwrap();
+    let no_fixture = AudioInput { fixture: None };
+
+    let body = Bytes::from(std::fs::read(&path).unwrap());
+    let (samples, sample_rate) = load_audio(&no_fixture, &body).await.unwrap();
+    assert_eq!(samples, frame.samples);
+    assert_eq!(sample_rate, 16_000);
+
+    let status = |result: Result<(Vec<i16>, u32), ProbeError>| result.unwrap_err().0;
+    assert_eq!(
+        status(load_audio(&no_fixture, &Bytes::new()).await),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status(load_audio(&no_fixture, &Bytes::from_static(b"not a wav")).await),
+        StatusCode::BAD_REQUEST
+    );
+    let too_big = Bytes::from(vec![0u8; MAX_AUDIO_BYTES + 1]);
+    assert_eq!(
+        status(load_audio(&no_fixture, &too_big).await),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}

@@ -1546,57 +1546,20 @@ pub async fn reconcile_sessions_from_captures(
     store: &dyn SessionStore,
     captures_dir: &Path,
 ) -> usize {
-    let Ok(rd) = std::fs::read_dir(captures_dir) else {
-        return 0; // captures dir absent → nothing to reconcile
+    // Walking the tree and reading each `metadata.json` are disk work; the
+    // store calls between them are async. So: list on the blocking pool,
+    // ask the store, and read only the sessions it does not have.
+    let root = captures_dir.to_path_buf();
+    let Ok(found) = tokio::task::spawn_blocking(move || capture_session_dirs(&root)).await else {
+        return 0;
     };
 
     let mut recovered = 0usize;
-    for entry in rd.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let session_id = match dir.file_name().and_then(|n| n.to_str()) {
-            Some(s) => s.to_string(),
-            None => continue,
-        };
+    for (session_id, dir) in found {
         if store.find_session(&session_id).await.is_some() {
             continue; // already indexed
         }
-        if !dir.join("metadata.json").is_file() {
-            // Check for tenant-partitioned capture directories: captures/<tenant_id>/<session_id>/
-            if let Ok(sub_rd) = std::fs::read_dir(&dir) {
-                for sub_entry in sub_rd.flatten() {
-                    let sub_dir = sub_entry.path();
-                    if !sub_dir.is_dir() {
-                        continue;
-                    }
-                    let sub_session_id = match sub_dir.file_name().and_then(|n| n.to_str()) {
-                        Some(s) => s.to_string(),
-                        None => continue,
-                    };
-                    if store.find_session(&sub_session_id).await.is_some() {
-                        continue;
-                    }
-                    let Ok(bytes) = std::fs::read(sub_dir.join("metadata.json")) else {
-                        continue;
-                    };
-                    let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                        continue;
-                    };
-                    store
-                        .push_session(session_record_from_capture_meta(
-                            &sub_session_id,
-                            &meta,
-                            &sub_dir,
-                        ))
-                        .await;
-                    recovered += 1;
-                }
-            }
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(dir.join("metadata.json")) else {
+        let Ok(bytes) = tokio::fs::read(dir.join("metadata.json")).await else {
             continue;
         };
         let Ok(meta) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -1616,6 +1579,38 @@ pub async fn reconcile_sessions_from_captures(
         );
     }
     recovered
+}
+
+/// Every capture directory under `captures_dir`, with its session id: a
+/// directory holding a `metadata.json`, either directly under the root or
+/// one level down in a tenant's directory (`captures/<tenant>/<session>/`).
+/// Blocking. A missing or unreadable root has none.
+fn capture_session_dirs(captures_dir: &Path) -> Vec<(String, PathBuf)> {
+    fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .filter_map(|path| {
+                let name = path.file_name()?.to_str()?.to_string();
+                Some((name, path))
+            })
+            .collect()
+    }
+    let is_capture = |dir: &Path| dir.join("metadata.json").is_file();
+
+    let mut found = Vec::new();
+    for (name, dir) in subdirs(captures_dir) {
+        if is_capture(&dir) {
+            found.push((name, dir));
+        } else {
+            found.extend(subdirs(&dir).into_iter().filter(|(_, sub)| is_capture(sub)));
+        }
+    }
+    found
 }
 
 /// Reconstruct a [`SessionRecord`] from a capture `metadata.json` value.

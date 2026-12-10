@@ -18,7 +18,7 @@
 //! with live sessions for the same threads, and refusing is louder than
 //! queueing.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Json;
@@ -217,10 +217,17 @@ fn fixture_path(name: &str) -> Result<PathBuf, ProbeError> {
 }
 
 /// Resolve a probe's audio: a named fixture, or a WAV in the request body.
-fn load_audio(input: &AudioInput, body: &[u8]) -> Result<(Vec<i16>, u32), ProbeError> {
+///
+/// The file read and the decode run on the blocking pool: a fixture is a
+/// disk read and a body can be megabytes of samples, and neither belongs on
+/// a thread that is also carrying live sessions' audio.
+async fn load_audio(input: &AudioInput, body: &Bytes) -> Result<(Vec<i16>, u32), ProbeError> {
     if let Some(name) = &input.fixture {
         let path = fixture_path(name)?;
-        return read_wav_file(&path);
+        return off_the_runtime(move || {
+            crate::audio::wav_reader::read_wav(&path).map_err(|e| unreadable_wav(&e))
+        })
+        .await;
     }
     if body.is_empty() {
         return Err(err(
@@ -228,7 +235,7 @@ fn load_audio(input: &AudioInput, body: &[u8]) -> Result<(Vec<i16>, u32), ProbeE
             "supply ?fixture=<name> or a WAV file as the request body",
         ));
     }
-    let bytes = body;
+    let bytes = body.clone();
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(err(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -238,23 +245,27 @@ fn load_audio(input: &AudioInput, body: &[u8]) -> Result<(Vec<i16>, u32), ProbeE
             ),
         ));
     }
-    // Written to a temp file because the WAV reader takes a path. Removed
-    // before returning either way.
-    let tmp = std::env::temp_dir().join(format!("vp-probe-{}.wav", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, bytes).map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("temp write: {e}"),
-        )
-    })?;
-    let out = read_wav_file(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    out
+    // Decoded where it lies: the caller's bytes never touch the disk.
+    off_the_runtime(move || {
+        crate::audio::wav_reader::read_wav_bytes(&bytes).map_err(|e| unreadable_wav(&e))
+    })
+    .await
 }
 
-fn read_wav_file(path: &Path) -> Result<(Vec<i16>, u32), ProbeError> {
-    let frame = crate::audio::wav_reader::read_wav(path)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("cannot read WAV: {e}")))?;
+fn unreadable_wav(error: &anyhow::Error) -> ProbeError {
+    err(StatusCode::BAD_REQUEST, format!("cannot read WAV: {error}"))
+}
+
+/// Run a blocking WAV read on the blocking pool and hand back its samples.
+async fn off_the_runtime(
+    read: impl FnOnce() -> Result<crate::audio::AudioFrame, ProbeError> + Send + 'static,
+) -> Result<(Vec<i16>, u32), ProbeError> {
+    let frame = tokio::task::spawn_blocking(read).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("reading the audio did not finish: {e}"),
+        )
+    })??;
     Ok((frame.samples, frame.sample_rate))
 }
 
@@ -272,7 +283,7 @@ fn is_empty_transcript(text: &str) -> bool {
 /// here without anyone editing a UI.
 pub async fn probe_fixtures() -> Result<Json<serde_json::Value>, ProbeError> {
     let path = fixture_dir().join("manifest.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| {
+    let text = tokio::fs::read_to_string(&path).await.map_err(|e| {
         err(
             StatusCode::NOT_FOUND,
             format!("no fixture manifest at {}: {e}", path.display()),
@@ -371,7 +382,7 @@ pub async fn probe_vad(
     body: Bytes,
 ) -> Result<Json<ApiResponse<VadProbeResponse>>, ProbeError> {
     let _permit = permit()?;
-    let (samples, sample_rate) = load_audio(&input, &body)?;
+    let (samples, sample_rate) = load_audio(&input, &body).await?;
     if sample_rate == 0 || samples.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "audio is empty"));
     }
@@ -558,7 +569,7 @@ pub async fn probe_stt(
     body: Bytes,
 ) -> Result<Json<ApiResponse<SttProbeResponse>>, ProbeError> {
     let _permit = permit()?;
-    let (samples, sample_rate) = load_audio(&input, &body)?;
+    let (samples, sample_rate) = load_audio(&input, &body).await?;
     if samples.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "audio is empty"));
     }

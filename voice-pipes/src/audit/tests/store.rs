@@ -926,3 +926,48 @@ async fn a_failed_sqlite_count_is_unknown_not_zero() {
     assert_eq!(store.total_processed().await, None);
     assert_eq!(store.errors_total().await, None);
 }
+
+/// Captures kept per tenant (`captures/<tenant>/<session>/`) are found one
+/// level down, alongside those directly under the root; a missing root has
+/// nothing to recover.
+#[tokio::test]
+async fn reconcile_finds_captures_under_a_tenant_directory() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let root = scratch.path();
+    let meta = serde_json::json!({ "start_time": "2026-01-01T00:00:00Z" }).to_string();
+    for dir in [
+        root.join("sess-flat"),
+        root.join("tenant-a").join("sess-nested"),
+        root.join("tenant-a").join("sess-indexed"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("metadata.json"), &meta).unwrap();
+    }
+    // Not captures: no metadata, unreadable metadata, and a stray file.
+    std::fs::create_dir_all(root.join("tenant-a").join("empty")).unwrap();
+    let broken = root.join("sess-broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("metadata.json"), "{ not json").unwrap();
+    std::fs::write(root.join("notes.txt"), "x").unwrap();
+
+    let store = InMemorySessionStore::new(100);
+    let indexed = root.join("tenant-a").join("sess-indexed");
+    store
+        .push_session(session_record_from_capture_meta(
+            "sess-indexed",
+            &serde_json::json!({}),
+            &indexed,
+        ))
+        .await;
+
+    assert_eq!(reconcile_sessions_from_captures(&store, root).await, 2);
+    assert!(store.find_session("sess-flat").await.is_some());
+    assert!(store.find_session("sess-nested").await.is_some());
+    assert!(store.find_session("sess-broken").await.is_none());
+    assert!(store.find_session("tenant-a").await.is_none());
+
+    assert_eq!(
+        reconcile_sessions_from_captures(&store, &root.join("absent")).await,
+        0
+    );
+}
