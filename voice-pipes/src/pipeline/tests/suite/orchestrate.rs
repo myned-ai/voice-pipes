@@ -19,11 +19,8 @@ async fn test_mock_pipeline_end_to_end() {
     let (llm_tx, llm_rx) = mpsc::channel::<TextFragment>(8);
     let (tts_tx, mut tts_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "test input".into(),
-    });
-    let tts: Arc<dyn TtsProvider> = Arc::new(MockTts { sample_rate: 22050 });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("test input"));
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(22050));
 
     // Use echo processor (identity)
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
@@ -86,11 +83,8 @@ async fn test_graceful_shutdown() {
     let (llm_tx, llm_rx) = mpsc::channel::<TextFragment>(8);
     let (tts_tx, tts_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "shutdown test".into(),
-    });
-    let tts: Arc<dyn TtsProvider> = Arc::new(MockTts { sample_rate: 22050 });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("shutdown test"));
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(22050));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
@@ -236,7 +230,7 @@ async fn test_turn_state_transitions() {
 async fn test_process_utterance_cancel() {
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(32);
     let cancel = CancellationToken::new();
-    let tts: Arc<dyn TtsProvider> = Arc::new(MockTts { sample_rate: 22050 });
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(22050));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
     let utterance = Utterance {
         text: "hello world".into(),
@@ -353,7 +347,7 @@ async fn test_orchestrator_nonblocking_llm_cancel() {
         event_tx,
         processors,
         Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
+        Arc::new(FakeTts::new(16000)),
         None,
         None,
         None,
@@ -429,7 +423,7 @@ async fn eou_sentinel_does_not_wait_for_the_llm_stream_to_close() {
             event_tx,
             processors,
             Arc::new(vec![]),
-            Arc::new(MockTts { sample_rate: 16000 }),
+            Arc::new(FakeTts::new(16000)),
             None,
             None,
             None,
@@ -496,7 +490,7 @@ async fn llm_generation_time_survives_a_stream_that_closes_after_the_audio() {
         event_tx,
         processors,
         Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
+        Arc::new(FakeTts::new(16000)),
         None,
         None,
         None,
@@ -548,7 +542,7 @@ async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
         event_tx,
         processors,
         Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
+        Arc::new(FakeTts::new(16000)),
         None,
         None,
         None,
@@ -617,7 +611,7 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         event_tx,
         Arc::new(vec![Box::new(BlockedTextProcessor)]),
         Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
+        Arc::new(FakeTts::new(16000)),
         None,
         None,
         None,
@@ -662,7 +656,7 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         event_tx2,
         Arc::new(vec![]),
         Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
+        Arc::new(FakeTts::new(16000)),
         None,
         None,
         None,
@@ -717,7 +711,7 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
 #[tokio::test]
 async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
-    let tts = Arc::new(MockTts { sample_rate: 16000 });
+    let tts = Arc::new(FakeTts::new(16000));
     let spec_cfg = crate::config::SpeculativeConfig {
         enabled: true,
         speculative_tts: true,
@@ -725,7 +719,7 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     };
     let manager = Arc::new(crate::pipeline::SpeculativeSessionManager::new(
         Arc::clone(&processors),
-        Arc::<MockTts>::clone(&tts),
+        Arc::<FakeTts>::clone(&tts),
         spec_cfg,
     ));
     manager.start_turn().await;
@@ -824,64 +818,19 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     );
 }
 
-struct DelayedLlm {
-    delay_ms: u64,
-}
-
-#[async_trait]
-impl TextProcessor for DelayedLlm {
-    fn name(&self) -> &'static str {
-        "delayed-llm"
-    }
-    async fn process(&self, input: &str) -> Result<String, TextProcessorError> {
-        Ok(input.to_string())
-    }
-    async fn process_stream(
-        &self,
-        _input: &str,
-        tx: mpsc::Sender<TextFragment>,
-        _cancel: CancellationToken,
-    ) -> Result<(), TextProcessorError> {
-        tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
-        let _ = tx
-            .send(TextFragment::new("Hello from delayed LLM.").with_is_end_of_response(true))
-            .await;
-        Ok(())
-    }
-}
-
-struct DelayedTts {
-    delay_ms: u64,
-}
-
-#[async_trait]
-impl TtsProvider for DelayedTts {
-    async fn synthesize(
-        &self,
-        _text: &str,
-    ) -> Result<crate::audio::AudioFrame, crate::tts::TtsError> {
-        tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
-        Ok(crate::audio::AudioFrame {
-            samples: vec![100i16; 1600],
-            sample_rate: 16000,
-            channels: 1,
-        })
-    }
-    fn sample_rate(&self) -> u32 {
-        16000
-    }
-    fn name(&self) -> &'static str {
-        "delayed-tts"
-    }
-}
-
 #[tokio::test]
 async fn telescoping_stage_latencies_sum_to_commit_to_first_audio() {
     let (audio_tx, mut audio_rx) = mpsc::channel(32);
     let (event_tx, _flag) = test_event_channel();
-    let processors: Arc<Vec<Box<dyn TextProcessor>>> =
-        Arc::new(vec![Box::new(DelayedLlm { delay_ms: 40 })]);
-    let tts: Arc<dyn TtsProvider> = Arc::new(DelayedTts { delay_ms: 30 });
+    let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(
+        FakeLlm::replying(["Hello from delayed LLM."])
+            .with_delay_before_each(std::time::Duration::from_millis(40)),
+    )]);
+    let tts: Arc<dyn TtsProvider> = Arc::new(
+        FakeTts::new(16000)
+            .with_frame(1600, 100)
+            .with_delay(std::time::Duration::from_millis(30)),
+    );
     let commit_start = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_millis(10))
         .unwrap_or_else(std::time::Instant::now);
@@ -1004,7 +953,7 @@ async fn audio_ledger_does_not_duplicate_final_caption_metadata_chunks() {
         fragments: vec![f1.to_string(), f2.to_string()],
     })]);
     // 1600 samples @ 16 kHz = 100 ms per fragment (200 ms total).
-    let tts: Arc<dyn TtsProvider> = Arc::new(DelayedTts { delay_ms: 0 });
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(16000).with_frame(1600, 100));
     let utterance = Utterance {
         text: "soil?".into(),
         utterance_id: 12,

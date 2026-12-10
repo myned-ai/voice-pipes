@@ -1,87 +1,19 @@
 use super::super::*;
-use crate::audio::AudioFrame;
-use crate::text::TextProcessorError;
-use crate::text::{TextFragment, TextProcessor};
+use crate::test_support::{FakeLlm, FakeTts};
+use crate::text::TextProcessor;
 use crate::transport::ServerMessage;
-use crate::tts::{TtsError, TtsProvider};
-use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Default)]
-struct MockLlmProcessor {
-    responses: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>>,
-}
-
-#[async_trait]
-impl TextProcessor for MockLlmProcessor {
-    fn name(&self) -> &'static str {
-        "mock-llm-spec"
-    }
-    async fn process(&self, _input: &str) -> Result<String, TextProcessorError> {
-        Ok(String::new())
-    }
-    async fn process_stream(
-        &self,
-        input: &str,
-        tx: mpsc::Sender<TextFragment>,
-        cancel: CancellationToken,
-    ) -> Result<(), TextProcessorError> {
-        let resp = {
-            let guard = self.responses.lock().unwrap();
-            guard.get(input).cloned()
-        };
-        if let Some(fragments) = resp {
-            for text in fragments {
-                if cancel.is_cancelled() {
-                    return Ok(());
-                }
-                let _ = tx
-                    .send(TextFragment::new(text.clone()).with_token_count(Some(1)))
-                    .await;
-                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            }
-        }
-        Ok(())
-    }
-}
-
-struct SpecMockTts;
-
-#[async_trait]
-impl TtsProvider for SpecMockTts {
-    async fn synthesize(&self, text: &str) -> Result<AudioFrame, TtsError> {
-        Ok(AudioFrame {
-            samples: vec![0i16; text.len() * 100],
-            sample_rate: 16000,
-            channels: 1,
-        })
-    }
-    fn sample_rate(&self) -> u32 {
-        16000
-    }
-    fn name(&self) -> &'static str {
-        "spec-mock-tts"
-    }
-}
-
 #[tokio::test]
 async fn test_speculative_session_manager_accepted() {
-    let responses = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    responses.lock().unwrap().insert(
-        "what is the cost".to_string(),
-        vec![
-            "one ".to_string(),
-            "million ".to_string(),
-            "dollars".to_string(),
-        ],
-    );
+    let llm = FakeLlm::new().on("what is the cost", ["one ", "million ", "dollars"]);
 
-    let processor = MockLlmProcessor { responses };
+    let processor = llm.with_delay_after_each(std::time::Duration::from_millis(2));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(processor)]);
-    let tts = Arc::new(SpecMockTts);
+    let tts = Arc::new(FakeTts::new(16000));
 
     let config = crate::config::SpeculativeConfig {
         enabled: true,
@@ -140,19 +72,11 @@ async fn test_speculative_session_manager_accepted() {
 
 #[tokio::test]
 async fn test_speculative_session_manager_rejected() {
-    let responses = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    responses.lock().unwrap().insert(
-        "what is the cost".to_string(),
-        vec![
-            "one ".to_string(),
-            "million ".to_string(),
-            "dollars".to_string(),
-        ],
-    );
+    let llm = FakeLlm::new().on("what is the cost", ["one ", "million ", "dollars"]);
 
-    let processor = MockLlmProcessor { responses };
+    let processor = llm.with_delay_after_each(std::time::Duration::from_millis(2));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(processor)]);
-    let tts = Arc::new(SpecMockTts);
+    let tts = Arc::new(FakeTts::new(16000));
 
     let config = crate::config::SpeculativeConfig {
         enabled: true,
@@ -196,19 +120,13 @@ async fn test_speculative_session_manager_rejected() {
 
 #[tokio::test]
 async fn test_speculative_session_manager_flicker() {
-    let responses = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    responses.lock().unwrap().insert(
-        "what is the cost".to_string(),
-        vec!["one ".to_string(), "million ".to_string()],
-    );
-    responses
-        .lock()
-        .unwrap()
-        .insert("what is the capital".to_string(), vec!["paris".to_string()]);
+    let llm = FakeLlm::new()
+        .on("what is the cost", ["one ", "million "])
+        .on("what is the capital", ["paris"]);
 
-    let processor = MockLlmProcessor { responses };
+    let processor = llm.with_delay_after_each(std::time::Duration::from_millis(2));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(processor)]);
-    let tts = Arc::new(SpecMockTts);
+    let tts = Arc::new(FakeTts::new(16000));
 
     let config = crate::config::SpeculativeConfig {
         enabled: true,
@@ -280,15 +198,11 @@ async fn test_speculative_session_manager_flicker() {
 
 #[tokio::test]
 async fn test_speculative_session_manager_tts() {
-    let responses = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    responses
-        .lock()
-        .unwrap()
-        .insert("hello".to_string(), vec!["world".to_string()]);
+    let llm = FakeLlm::new().on("hello", ["world"]);
 
-    let processor = MockLlmProcessor { responses };
+    let processor = llm.with_delay_after_each(std::time::Duration::from_millis(2));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(processor)]);
-    let tts = Arc::new(SpecMockTts);
+    let tts = Arc::new(FakeTts::new(16000));
 
     let config = crate::config::SpeculativeConfig {
         enabled: true,
@@ -351,16 +265,13 @@ async fn test_speculative_session_manager_tts() {
 #[tokio::test]
 async fn speculative_accepted_streams_end_when_production_finishes() {
     for commit_after_done in [false, true] {
-        let responses = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-        responses
-            .lock()
-            .unwrap()
-            .insert("hello".to_string(), vec!["world".to_string()]);
-        let processors: Arc<Vec<Box<dyn TextProcessor>>> =
-            Arc::new(vec![Box::new(MockLlmProcessor { responses })]);
+        let llm = FakeLlm::new().on("hello", ["world"]);
+        let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(
+            llm.with_delay_after_each(std::time::Duration::from_millis(2)),
+        )]);
         let manager = SpeculativeSessionManager::new(
             processors,
-            Arc::new(SpecMockTts),
+            Arc::new(FakeTts::new(16000)),
             crate::config::SpeculativeConfig {
                 enabled: true,
                 speculative_tts: true,
@@ -408,98 +319,16 @@ async fn speculative_accepted_streams_end_when_production_finishes() {
     }
 }
 
-#[derive(Clone)]
-struct LatencyMockLlmProcessor {
-    responses: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>>,
-    token_delay: std::time::Duration,
-}
-
-#[async_trait]
-impl TextProcessor for LatencyMockLlmProcessor {
-    fn name(&self) -> &'static str {
-        "latency-mock-llm"
-    }
-    async fn process(&self, _input: &str) -> Result<String, TextProcessorError> {
-        Ok(String::new())
-    }
-    async fn process_stream(
-        &self,
-        input: &str,
-        tx: mpsc::Sender<TextFragment>,
-        cancel: CancellationToken,
-    ) -> Result<(), TextProcessorError> {
-        let resp = {
-            let guard = self.responses.lock().unwrap();
-            guard.get(input).cloned()
-        };
-        if let Some(fragments) = resp {
-            let count = fragments.len();
-            for (i, text) in fragments.into_iter().enumerate() {
-                if cancel.is_cancelled() {
-                    return Ok(());
-                }
-                tokio::time::sleep(self.token_delay).await;
-                let _ = tx
-                    .send(
-                        TextFragment::new(text.clone())
-                            .with_is_end_of_response(i == count - 1)
-                            .with_token_count(Some(1)),
-                    )
-                    .await;
-            }
-        }
-        Ok(())
-    }
-}
-
-struct LatencyMockTts {
-    sample_rate: u32,
-    delay: std::time::Duration,
-}
-
-#[async_trait]
-impl TtsProvider for LatencyMockTts {
-    async fn synthesize(&self, text: &str) -> Result<AudioFrame, TtsError> {
-        tokio::time::sleep(self.delay).await;
-        let num_samples = text.len() * 100;
-        Ok(AudioFrame {
-            samples: vec![0i16; num_samples],
-            sample_rate: self.sample_rate,
-            channels: 1,
-        })
-    }
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-    fn name(&self) -> &'static str {
-        "latency-mock-tts"
-    }
-}
-
 #[tokio::test(start_paused = true)]
 async fn test_speculative_speedup_proof() {
-    let responses = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    responses.lock().unwrap().insert(
-        "what is the cost".to_string(),
-        vec![
-            "one ".to_string(),
-            "million ".to_string(),
-            "dollars".to_string(),
-        ],
-    );
+    let llm = FakeLlm::new().on("what is the cost", ["one ", "million ", "dollars"]);
 
     let token_delay = std::time::Duration::from_millis(40);
     let tts_delay = std::time::Duration::from_millis(20);
 
-    let processor = LatencyMockLlmProcessor {
-        responses: std::sync::Arc::clone(&responses),
-        token_delay,
-    };
+    let processor = llm.with_delay_before_each(token_delay).marking_the_end();
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(processor)]);
-    let tts = Arc::new(LatencyMockTts {
-        sample_rate: 16000,
-        delay: tts_delay,
-    });
+    let tts = Arc::new(FakeTts::new(16000).with_delay(tts_delay));
 
     // 1. Sequential Run (No Speculation)
     let utterance = Utterance {
@@ -564,7 +393,7 @@ async fn test_speculative_speedup_proof() {
     };
     let manager_spec_text = SpeculativeSessionManager::new(
         std::sync::Arc::clone(&processors),
-        std::sync::Arc::<LatencyMockTts>::clone(&tts),
+        std::sync::Arc::<FakeTts>::clone(&tts),
         config_spec_text,
     );
     manager_spec_text.start_turn().await;
@@ -638,7 +467,7 @@ async fn test_speculative_speedup_proof() {
     };
     let manager_spec_audio = SpeculativeSessionManager::new(
         std::sync::Arc::clone(&processors),
-        std::sync::Arc::<LatencyMockTts>::clone(&tts),
+        std::sync::Arc::<FakeTts>::clone(&tts),
         config_spec_audio,
     );
     manager_spec_audio.start_turn().await;

@@ -5,6 +5,7 @@
 use crate::agent::AgentEvent;
 use crate::config::PipelineConfig;
 use crate::pipeline::{AudioChunk, TurnMetricsSnapshot, TurnState, new_turn_state};
+use crate::test_support::{FakeStt, FakeTts};
 use crate::transport::direct::channel_pair;
 use crate::transport::serve::runner::context::ClassicSessionContext;
 use crate::transport::serve::turn::TurnTracker;
@@ -14,7 +15,6 @@ use crate::transport::{
     ClientControl, ClientMessage, PipelineState, ServerControl, ServerMessage, SessionConfig,
 };
 use crate::transport::{MessageRole, PipelineMessage};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use tokio::sync::mpsc;
@@ -49,100 +49,6 @@ pub(super) fn test_state_customised(
     agent: Option<crate::config::AgentSettings>,
     customise: impl FnOnce(&mut TransportState),
 ) -> Arc<TransportState> {
-    // Minimal mock STT that echoes "hello" for any input.
-    struct MockStt;
-
-    #[async_trait::async_trait]
-    impl crate::stt::SttProvider for MockStt {
-        async fn transcribe(
-            &self,
-            _audio: &crate::audio::AudioFrame,
-        ) -> Result<crate::stt::TranscriptionResult, crate::stt::SttError> {
-            Ok(crate::stt::TranscriptionResult::new("hello", true).with_confidence(Some(0.99)))
-        }
-
-        async fn transcribe_stream(
-            &self,
-            _req: crate::stt::RecognitionRequest,
-            mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
-            tx: mpsc::Sender<crate::stt::TranscriptionResult>,
-            _cancel: tokio_util::sync::CancellationToken,
-        ) -> Result<(), crate::stt::SttError> {
-            let mut got_audio = false;
-            while let Some(chunk) = audio_rx.recv().await {
-                if !chunk.samples.is_empty() {
-                    got_audio = true;
-                }
-                if chunk.is_last {
-                    break;
-                }
-            }
-            if got_audio {
-                let _ = tx
-                    .send(
-                        crate::stt::TranscriptionResult::new("hello", true)
-                            .with_confidence(Some(0.99)),
-                    )
-                    .await;
-            }
-            // Keep result_tx alive until audio_rx closes so the
-            // stt_task silence-commit timer has time to fire.
-            while audio_rx.recv().await.is_some() {}
-            Ok(())
-        }
-
-        fn expected_sample_rate(&self) -> u32 {
-            16000
-        }
-
-        fn name(&self) -> &'static str {
-            "mock-stt"
-        }
-
-        fn capabilities(&self) -> HashSet<crate::stt::SttCapability> {
-            HashSet::new()
-        }
-    }
-
-    // Minimal mock TTS that returns a fixed audio chunk.
-    struct MockTts;
-
-    #[async_trait::async_trait]
-    impl crate::tts::TtsProvider for MockTts {
-        async fn synthesize(
-            &self,
-            _text: &str,
-        ) -> Result<crate::audio::AudioFrame, crate::tts::TtsError> {
-            Ok(crate::audio::AudioFrame {
-                samples: vec![100; 1600],
-                sample_rate: 16000,
-                channels: 1,
-            })
-        }
-
-        fn sample_rate(&self) -> u32 {
-            16000
-        }
-
-        fn name(&self) -> &'static str {
-            "mock-tts"
-        }
-    }
-
-    // Minimal mock text processor (echo).
-    struct EchoProcessor;
-
-    #[async_trait::async_trait]
-    impl crate::text::TextProcessor for EchoProcessor {
-        async fn process(&self, input: &str) -> Result<String, crate::text::TextProcessorError> {
-            Ok(input.to_string())
-        }
-
-        fn name(&self) -> &'static str {
-            "echo"
-        }
-    }
-
     let config = PipelineConfig {
         pipeline: crate::config::PipelineSettings::default(),
         speculative: crate::config::SpeculativeConfig::default(),
@@ -171,9 +77,16 @@ pub(super) fn test_state_customised(
 
     let mut state = TransportState {
         config: Arc::new(config),
-        stt: with_stt.then(|| Arc::new(MockStt) as Arc<dyn crate::stt::SttProvider>),
-        tts: with_tts.then(|| Arc::new(MockTts) as Arc<dyn crate::tts::TtsProvider>),
-        processors: Arc::new(vec![Box::new(EchoProcessor)]),
+        stt: with_stt.then(|| {
+            // Hears "hello" in the first utterance, then holds the stream
+            // open so the silence-commit timer has time to fire.
+            Arc::new(FakeStt::new("hello").after_first_utterance())
+                as Arc<dyn crate::stt::SttProvider>
+        }),
+        tts: with_tts.then(|| {
+            Arc::new(FakeTts::new(16000).with_frame(1600, 100)) as Arc<dyn crate::tts::TtsProvider>
+        }),
+        processors: Arc::new(vec![Box::new(crate::text::EchoProcessor)]),
         audio_post_processors: Arc::new(vec![]),
         annotators: Arc::new(vec![]),
         active_sessions: Arc::new(AtomicUsize::new(0)),

@@ -46,3 +46,7 @@ pub mod vad;
 pub mod grpc;
 
 pub mod commands;
+
+#[cfg(test)]
+#[path = "tests/support.rs"]
+pub(crate) mod test_support;

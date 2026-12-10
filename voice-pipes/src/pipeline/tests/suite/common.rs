@@ -2,78 +2,17 @@ use crate::audio::AudioFrame;
 use crate::stt::SttProvider;
 use crate::stt::{SttCapability, SttError, TranscriptionResult};
 use crate::transport::ServerMessage;
-use crate::tts::{TtsError, TtsProvider};
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc;
 
+pub(super) use crate::test_support::{FakeLlm, FakeStt, FakeTts};
+
 /// Create a no-op event channel and error flag for `tts_task` tests.
 pub(super) fn test_event_channel() -> (mpsc::Sender<ServerMessage>, Arc<AtomicBool>) {
     let (tx, _rx) = mpsc::channel(8);
     (tx, Arc::new(AtomicBool::new(false)))
-}
-
-pub(super) struct MockStt {
-    pub(super) expected_rate: u32,
-    pub(super) response: String,
-}
-
-#[async_trait]
-impl SttProvider for MockStt {
-    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
-        Ok(TranscriptionResult::new(self.response.clone(), true).with_confidence(Some(0.99)))
-    }
-
-    async fn transcribe_stream(
-        &self,
-        _request: crate::stt::RecognitionRequest,
-        _audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
-        tx: mpsc::Sender<TranscriptionResult>,
-        _cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<(), SttError> {
-        let _ = tx
-            .send(TranscriptionResult::new(self.response.clone(), true).with_confidence(Some(0.99)))
-            .await;
-        Ok(())
-    }
-
-    fn expected_sample_rate(&self) -> u32 {
-        self.expected_rate
-    }
-
-    fn name(&self) -> &'static str {
-        "mock-stt"
-    }
-
-    fn capabilities(&self) -> std::collections::HashSet<SttCapability> {
-        std::collections::HashSet::new()
-    }
-}
-
-pub(super) struct MockTts {
-    pub(super) sample_rate: u32,
-}
-
-#[async_trait]
-impl TtsProvider for MockTts {
-    async fn synthesize(&self, text: &str) -> Result<AudioFrame, TtsError> {
-        // Generate a simple frame with length proportional to text
-        let num_samples = text.len() * 100;
-        Ok(AudioFrame {
-            samples: vec![0i16; num_samples],
-            sample_rate: self.sample_rate,
-            channels: 1,
-        })
-    }
-
-    fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    fn name(&self) -> &'static str {
-        "mock-tts"
-    }
 }
 
 /// A streaming provider that stays silent until it has consumed

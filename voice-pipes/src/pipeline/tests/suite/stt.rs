@@ -173,10 +173,7 @@ async fn test_stt_task_end_to_end() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "hello world".into(),
-    });
+    let stt = Arc::new(FakeStt::new("hello world"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     tokio::spawn(stt_task(
@@ -300,10 +297,7 @@ async fn test_stt_task_buffers_chunks() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "buffered".into(),
-    });
+    let stt = Arc::new(FakeStt::new("buffered"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     tokio::spawn(stt_task(
@@ -328,10 +322,8 @@ async fn test_stt_task_skips_empty_transcription() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "   ".into(), // whitespace-only
-    });
+    // Whitespace only.
+    let stt = Arc::new(FakeStt::new("   "));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     tokio::spawn(stt_task(
@@ -444,10 +436,7 @@ async fn test_stt_task_discards_short_utterance() {
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
     // Mock STT returns a single letter -- typical noise artifact.
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "L".into(),
-    });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("L"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     // min_utterance_chars = 2 -> "L" (1 char) should be discarded.
@@ -560,10 +549,7 @@ async fn test_stt_task_passes_long_enough_utterance() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "Hello world".into(),
-    });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("Hello world"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     // min_utterance_chars = 2 -> "Hello world" (11 chars) passes.

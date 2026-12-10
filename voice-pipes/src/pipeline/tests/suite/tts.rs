@@ -17,7 +17,7 @@ async fn test_tts_task_end_to_end() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let (evt_tx, err_flag) = test_event_channel();
 
     tokio::spawn(tts_task(
@@ -115,7 +115,7 @@ async fn test_tts_task_stateful_session_does_not_deadlock() {
     // other, matching the conditions under which the deadlock manifested.
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(4);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let (evt_tx, err_flag) = test_event_channel();
     let session: Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>> =
         Arc::new(tokio::sync::Mutex::new(Some(Box::new(ManyFrameSession {
@@ -178,7 +178,7 @@ async fn test_tts_task_fragment_idx_increments_without_audit() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(16);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let (evt_tx, err_flag) = test_event_channel();
 
     tokio::spawn(tts_task(
@@ -234,7 +234,7 @@ async fn test_tts_task_skips_empty_fragment() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let (evt_tx, err_flag) = test_event_channel();
 
     tokio::spawn(tts_task(
@@ -282,7 +282,7 @@ async fn test_tts_task_emits_tts_timing_on_empty_final_fragment() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let (evt_tx, err_flag) = test_event_channel();
 
     tokio::spawn(tts_task(
@@ -357,7 +357,7 @@ async fn test_tts_task_resamples_to_output_rate() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
 
     // Request resampling to 48000 Hz.
     let (evt_tx, err_flag) = test_event_channel();
@@ -419,7 +419,7 @@ async fn test_tts_task_resampler_is_fresh_per_fragment() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(16);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let (evt_tx, err_flag) = test_event_channel();
     tokio::spawn(tts_task(
         frag_rx,
@@ -483,7 +483,7 @@ async fn test_tts_task_no_resample_when_none() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
 
     // No output_rate => no resampling.
     let (evt_tx, err_flag) = test_event_channel();
@@ -527,7 +527,7 @@ async fn test_tts_task_fixed_chunking_splits_large_frames() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let chunking = Some(OutputChunkingConfig {
         enabled: true,
         frame_ms: 10,
@@ -580,7 +580,7 @@ async fn test_tts_task_fixed_chunking_preserves_fragment_boundaries() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let chunking = Some(OutputChunkingConfig {
         enabled: true,
         frame_ms: 13,
@@ -638,7 +638,7 @@ async fn test_tts_task_cancel_stops_processing() {
     let (frag_tx, frag_rx) = mpsc::channel::<TextFragment>(8);
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let tts = Arc::new(MockTts { sample_rate: 22050 });
+    let tts = Arc::new(FakeTts::new(22050));
     let cancel = CancellationToken::new();
 
     let (evt_tx, err_flag) = test_event_channel();
