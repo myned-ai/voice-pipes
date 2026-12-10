@@ -12,7 +12,7 @@ provider = "piper"
     let cfg: PipelineConfig = toml::from_str(toml_str).unwrap();
     assert_eq!(cfg.stt.as_ref().unwrap().provider, "parakeet-tdt");
     assert_eq!(cfg.tts.as_ref().unwrap().provider, "piper");
-    assert_eq!(cfg.pipeline.log_format, "compact");
+    assert_eq!(cfg.pipeline.log_format, LogFormat::Compact);
     assert!(!cfg.pipeline.audit.enabled);
     assert!(!cfg.pipeline.audit_tap.enabled);
     assert!(cfg.output.is_none());
@@ -73,7 +73,7 @@ sample_rate = 48000
 "#;
     let cfg: PipelineConfig = toml::from_str(toml_str).unwrap();
     assert_eq!(cfg.pipeline.name.as_deref(), Some("test-run"));
-    assert_eq!(cfg.pipeline.log_format, "json");
+    assert_eq!(cfg.pipeline.log_format, LogFormat::Json);
     assert!(cfg.pipeline.audit.enabled);
     assert_eq!(
         cfg.pipeline.audit.captures_dir.as_deref(),
@@ -140,7 +140,7 @@ diarize = true
 #[test]
 fn defaults_applied() {
     let cfg: PipelineConfig = toml::from_str("").unwrap();
-    assert_eq!(cfg.pipeline.log_format, "compact");
+    assert_eq!(cfg.pipeline.log_format, LogFormat::Compact);
     assert_eq!(cfg.pipeline.audit.buffer_size, 256);
     assert_eq!(cfg.pipeline.audit_tap.dir, PathBuf::from("audit_tap"));
     assert!(!cfg.pipeline.audit.enabled);
@@ -299,7 +299,7 @@ sample_rate = 22050
 "#;
     let base: PipelineConfig = toml::from_str(toml_str).unwrap();
     let overrides = CliOverrides {
-        log_format: Some("compact".to_string()),
+        log_format: Some(LogFormat::Compact),
         captures_dir: Some(PathBuf::from("my_audit/")),
         audit_tap: Some("before".to_string()),
         audit_tap_dir: Some(PathBuf::from("my_tap/")),
@@ -308,7 +308,7 @@ sample_rate = 22050
 
     let merged = merge(Some(base), overrides);
 
-    assert_eq!(merged.pipeline.log_format, "compact");
+    assert_eq!(merged.pipeline.log_format, LogFormat::Compact);
     assert!(merged.pipeline.audit.enabled);
     assert_eq!(
         merged.pipeline.audit.captures_dir,
@@ -341,7 +341,7 @@ fn merge_cli_only_no_config_file() {
 
     let merged = merge(None, overrides);
 
-    assert_eq!(merged.pipeline.log_format, "compact");
+    assert_eq!(merged.pipeline.log_format, LogFormat::Compact);
     assert!(merged.pipeline.audit_tap.enabled);
     assert_eq!(merged.pipeline.audit_tap.side.as_deref(), Some("both"));
     assert!(merged.stt.is_none());
@@ -369,7 +369,7 @@ model_dir = "models/parakeet-tdt"
 
     let merged = merge(Some(base), overrides);
 
-    assert_eq!(merged.pipeline.log_format, "json");
+    assert_eq!(merged.pipeline.log_format, LogFormat::Json);
     assert_eq!(
         merged.stt.as_ref().unwrap().model_dir.as_deref(),
         Some(Path::new("models/parakeet-tdt"))
@@ -1225,5 +1225,23 @@ fn example_feature_configs_parse_cleanly() {
         let raw = std::fs::read_to_string(root.join(file)).unwrap();
         let _cfg: PipelineConfig =
             toml::from_str(&raw).unwrap_or_else(|e| panic!("{file} must parse: {e}"));
+    }
+}
+
+/// A log format outside the set is refused when the config is read.
+#[test]
+fn an_unknown_log_format_is_refused_at_load() {
+    for name in ["xml", "JSON", ""] {
+        let toml = format!("[pipeline]\nlog_format = \"{name}\"\n");
+        let error = toml::from_str::<PipelineConfig>(&toml)
+            .expect_err(&format!("log_format {name:?} should be refused"))
+            .to_string();
+        assert!(error.contains("compact"), "{name:?}: {error}");
+    }
+    for format in [LogFormat::Compact, LogFormat::Json] {
+        let toml = format!("[pipeline]\nlog_format = \"{format}\"\n");
+        let config: PipelineConfig = toml::from_str(&toml).unwrap();
+        assert_eq!(config.pipeline.log_format, format);
+        assert_eq!(serde_json::to_value(format).unwrap(), format.as_str());
     }
 }

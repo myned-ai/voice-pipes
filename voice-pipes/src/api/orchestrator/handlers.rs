@@ -8,12 +8,13 @@ use chrono::Utc;
 
 use crate::api::types::{
     ApiError, ApiResponse, AuditFileItem, AuditFilesQuery, AuditMetrics, AuditTapItem,
-    AuditTapsQuery, ComponentMetrics, DiffQuery, DiffResponse, DispatchQuery, DispatchResponse,
-    DrainResponse, MetricsQuery, MetricsResponse, OrchestratorHealthResponse, OrchestratorState,
-    PaginatedResponse, PipelineGraphResponse, PipelineGroup, PipelineGroupWorker,
-    PipelineGroupsResponse, PipelineMetrics, PipelineQuery, SessionRecord, SessionStatus,
-    SessionSummary, SessionWithTurns, SessionsQuery, TurnRecord, WorkerComponentsRollup,
-    WorkerDetailResponse, WorkerFleetSummary, WorkerListItem, WorkerStatus, WorkersListResponse,
+    AuditTapsQuery, ComponentMetrics, DiffQuery, DiffResponse, DispatchPolicy, DispatchQuery,
+    DispatchResponse, DrainResponse, MetricsQuery, MetricsResponse, OrchestratorHealthResponse,
+    OrchestratorState, PaginatedResponse, PipelineGraphResponse, PipelineGroup,
+    PipelineGroupWorker, PipelineGroupsResponse, PipelineMetrics, PipelineQuery, SessionRecord,
+    SessionStatus, SessionSummary, SessionWithTurns, SessionsQuery, TurnRecord,
+    WorkerComponentsRollup, WorkerDetailResponse, WorkerFleetSummary, WorkerListItem, WorkerStatus,
+    WorkersListResponse,
 };
 
 use super::helpers::{
@@ -1071,27 +1072,12 @@ static ROUND_ROBIN_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::
 
 fn select_dispatch_index<T>(
     candidates: &[(String, u32, T, String, Option<String>)],
-    policy: &str,
+    policy: DispatchPolicy,
 ) -> usize {
-    match policy {
-        "round-robin" => {
-            ROUND_ROBIN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                % candidates.len()
-        }
-        "random" => {
-            let seq = ROUND_ROBIN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .subsec_nanos() as usize;
-            nanos.wrapping_add(seq.wrapping_mul(0x9E37_79B9)) % candidates.len()
-        }
-        _ => candidates
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, c)| c.1)
-            .map_or(0, |(i, _)| i),
-    }
+    let loads: Vec<u32> = candidates.iter().map(|c| c.1).collect();
+    policy.pick(&loads, || {
+        ROUND_ROBIN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    })
 }
 
 pub async fn dispatch(
@@ -1119,7 +1105,7 @@ pub async fn dispatch(
         })
         .unwrap_or_default();
 
-    let policy = q.policy.as_deref().unwrap_or(&state.config.dispatch.policy);
+    let policy = q.policy.unwrap_or(state.config.dispatch.policy);
 
     let adm = &state.config.dispatch.admission;
     let allow_queued_selection = adm.enabled && adm.max_queue_size > 0;

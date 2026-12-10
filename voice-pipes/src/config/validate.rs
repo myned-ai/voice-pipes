@@ -406,15 +406,6 @@ fn check_realtime_provider(cfg: &PipelineConfig, errors: &mut Vec<ConfigError>) 
 
 /// Pool sizes, the transport, the audit buffer and the agent's idle settings.
 fn check_runtime_ranges(cfg: &PipelineConfig, errors: &mut Vec<ConfigError>) {
-    if !matches!(cfg.pipeline.log_format.as_str(), "compact" | "json") {
-        errors.push(ConfigError::new(
-            "pipeline.log_format",
-            format!(
-                "must be \"compact\" or \"json\", got \"{}\"",
-                cfg.pipeline.log_format
-            ),
-        ));
-    }
     // Ranges the runtime relies on. Each of these is either divided by,
     // used as a channel or pool size, or compared as a threshold; a zero
     // or an inverted ordering would not fail at load and would misbehave

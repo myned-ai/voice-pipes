@@ -393,6 +393,6 @@ unless `required` is set. See [Deployment](../guides/deployment.md#authenticatio
 | `[workers] proxy_timeout_s` | integer | `10` | Bound on a proxied `PATCH /api/v1/workers/{id}/params` |
 | `[sessions] max_entries` | integer | |
 | `[sessions] store` | table | in-memory | Persistence backend |
-| `[dispatch] policy` | string | `"least-connections"` |
+| `[dispatch] policy` | string | `"least-connections"` | `"least-connections"`, `"round-robin"` or `"random"`; any other value is refused at load |
 | `[dispatch] require_pipeline_match` | bool | `false` |
 | `[audit] shared_dir` | path | `"audit/"` |

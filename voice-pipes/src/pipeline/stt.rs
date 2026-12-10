@@ -5,6 +5,7 @@ use tokio::sync::mpsc;
 use crate::stt::SttProvider;
 use crate::stt::turn::TurnDetector;
 
+use super::events::DropReason;
 use super::types::{AudioChunk, Utterance};
 
 /// STT task: receives audio chunks, buffers until end-of-utterance,
@@ -392,7 +393,8 @@ impl SttLoop {
             "stt_task: no final STT result after end-of-utterance; giving the turn up and restarting the recogniser"
         );
         let heard_words = self.turn.saw_interim_text;
-        self.turn.drop_turn(sink, "stt_timeout", heard_words);
+        self.turn
+            .drop_turn(sink, DropReason::SttTimeout, heard_words);
         self.final_due_since = None;
         self.final_overdue_warned = false;
         worker.restart().await;
@@ -726,7 +728,7 @@ impl Turn {
         self.last_final_result = Some(result.clone());
         if self.text.trim().is_empty() {
             let heard_words = self.saw_interim_text;
-            self.drop_turn(sink, "empty_transcript", heard_words);
+            self.drop_turn(sink, DropReason::EmptyTranscript, heard_words);
         }
         self.saw_interim_text = false;
     }
@@ -753,7 +755,7 @@ impl Turn {
     /// `reason`. Its words go, the next utterance is timed from its own
     /// start, its capture loses only this utterance's audio, and the
     /// detector starts afresh.
-    fn drop_turn(&mut self, sink: &TurnSink<'_>, reason: &str, had_interim_text: bool) {
+    fn drop_turn(&mut self, sink: &TurnSink<'_>, reason: DropReason, had_interim_text: bool) {
         self.dropped += 1;
         record_dropped(
             sink,
@@ -809,7 +811,7 @@ impl Turn {
                 via,
                 "discarding short utterance (likely noise)"
             );
-            self.drop_turn(sink, "too_short", false);
+            self.drop_turn(sink, DropReason::TooShort, false);
             return true;
         }
         tracing::info!(
@@ -1046,7 +1048,7 @@ async fn worker_exit_backoff(
 fn record_dropped(
     sink: &TurnSink<'_>,
     utterance_id: u32,
-    reason: &str,
+    reason: DropReason,
     text: &str,
     had_interim_text: bool,
     audio_start: Option<std::time::Instant>,
@@ -1054,14 +1056,14 @@ fn record_dropped(
     let audio_ms = audio_start.map_or(0, |t| t.elapsed().as_millis() as u64);
     tracing::info!(
         utterance_id,
-        reason,
+        reason = reason.as_str(),
         had_interim_text,
         audio_ms,
         "utterance dropped"
     );
     let event = crate::pipeline::events::PipelineEvent::UtteranceDropped {
         utterance_id,
-        reason: reason.to_string(),
+        reason,
         text: text.to_string(),
         had_interim_text,
         audio_ms,

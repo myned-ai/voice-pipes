@@ -311,12 +311,42 @@ impl Default for AnnotatorConfig {
 // so external plugin crates can use it without depending on the binary.
 pub use voice_pipes_sdk::TextProcessorConfig;
 
+/// How log lines are written (`pipeline.log_format`).
+///
+/// A closed set: a name outside it fails when the config is read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    /// One readable line per event.
+    #[default]
+    Compact,
+    /// One JSON object per event.
+    Json,
+}
+
+impl LogFormat {
+    /// The name the config and the command line use.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl std::fmt::Display for LogFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PipelineSettings {
     pub name: Option<String>,
-    #[serde(default = "default_log_format")]
-    pub log_format: String,
+    #[serde(default)]
+    pub log_format: LogFormat,
     #[serde(default)]
     pub audit: AuditConfig,
     #[serde(default)]
@@ -361,7 +391,7 @@ impl Default for PipelineSettings {
     fn default() -> Self {
         Self {
             name: None,
-            log_format: default_log_format(),
+            log_format: LogFormat::default(),
             audit: AuditConfig::default(),
             audit_tap: AuditTapConfig::default(),
             min_utterance_chars: default_min_utterance_chars(),
@@ -1199,10 +1229,6 @@ fn default_transport_max_sessions() -> usize {
 
 // ── Defaults ────────────────────────────────────────────────
 
-fn default_log_format() -> String {
-    "compact".to_string()
-}
-
 fn default_buffer_size() -> usize {
     256
 }
@@ -1219,7 +1245,7 @@ pub use voice_pipes_sdk::{ConfigError, ConfigErrorKind};
 /// Values extracted from CLI flags that can override config file settings.
 #[derive(Debug, Clone, Default)]
 pub struct CliOverrides {
-    pub log_format: Option<String>,
+    pub log_format: Option<LogFormat>,
     pub captures_dir: Option<PathBuf>,
     pub audit_tap: Option<String>,
     pub audit_tap_dir: Option<PathBuf>,

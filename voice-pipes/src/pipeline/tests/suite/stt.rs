@@ -1604,8 +1604,8 @@ async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once
     assert_eq!(
         announced,
         vec![
-            (1, "empty_transcript".to_string()),
-            (1, "empty_transcript".to_string())
+            (1, crate::pipeline::events::DropReason::EmptyTranscript),
+            (1, crate::pipeline::events::DropReason::EmptyTranscript)
         ],
         "both drops announced under the id the speech would have become"
     );

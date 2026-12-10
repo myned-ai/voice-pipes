@@ -8,7 +8,7 @@ use axum::Router;
 use tracing::{info, warn};
 
 use crate::api;
-use crate::api::types::{OrchestratorConfig, OrchestratorState};
+use crate::api::types::{OrchestratorConfig, OrchestratorState, SessionStoreProvider};
 #[cfg(feature = "session-sqlite")]
 use crate::audit::store::SqliteSessionStore;
 use crate::audit::store::{
@@ -17,23 +17,22 @@ use crate::audit::store::{
 
 // ── Orchestrate: orchestrator node ──────────────────────────
 
-/// Build the session/turn store from config. Unknown provider strings
-/// are a hard error (falling through to in-memory on a typo would silently
-/// lose history on restart), and a `SQLite` open failure is fatal rather than a
-/// silent degrade to in-memory.
+/// Build the session/turn store from config. A `SQLite` open failure is fatal
+/// rather than a silent degrade to in-memory. (A provider name outside the
+/// set never gets here: reading the config refuses it.)
 fn build_session_store(
     store_cfg: &crate::api::types::SessionPersistenceConfig,
     max_sessions: usize,
 ) -> Result<Arc<dyn crate::audit::store::SessionStore>, anyhow::Error> {
-    let store: Arc<dyn crate::audit::store::SessionStore> = match store_cfg.provider.as_str() {
+    let store: Arc<dyn crate::audit::store::SessionStore> = match store_cfg.provider {
         #[cfg(not(feature = "session-sqlite"))]
-        "sqlite" => {
+        SessionStoreProvider::Sqlite => {
             return Err(anyhow::anyhow!(
                 "sessions.store.provider \"sqlite\" needs a build with the `session-sqlite` feature"
             ));
         }
         #[cfg(feature = "session-sqlite")]
-        "sqlite" => {
+        SessionStoreProvider::Sqlite => {
             let path = store_cfg.path.as_deref().unwrap_or("sessions.db");
             let store =
                 SqliteSessionStore::new(PathBuf::from(path), max_sessions).map_err(|e| {
@@ -41,16 +40,11 @@ fn build_session_store(
                 })?;
             Arc::new(store)
         }
-        "fs" => {
+        SessionStoreProvider::Fs => {
             let dir = store_cfg.path.as_deref().unwrap_or("sessions_store/");
             Arc::new(FsSessionStore::new(PathBuf::from(dir), max_sessions))
         }
-        "memory" => Arc::new(InMemorySessionStore::new(max_sessions)),
-        other => {
-            return Err(anyhow::anyhow!(
-                "unknown sessions.store.provider \"{other}\"; expected \"memory\", \"fs\", or \"sqlite\""
-            ));
-        }
+        SessionStoreProvider::Memory => Arc::new(InMemorySessionStore::new(max_sessions)),
     };
     Ok(store)
 }

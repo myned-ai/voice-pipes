@@ -886,49 +886,92 @@ impl Default for OrchestratorSessionsConfig {
     }
 }
 
+/// Where the session/turn index is kept (`sessions.store.provider`).
+///
+/// A closed set: a name outside it fails when the config is read, so a
+/// misspelling cannot quietly become an in-memory store that loses its
+/// history on the next restart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionStoreProvider {
+    /// Bounded in-RAM ring buffer, lost on restart.
+    #[default]
+    Memory,
+    /// One JSON file per session/turn under `path`.
+    Fs,
+    /// Indexed `SQLite` database at `path`. Recommended for production:
+    /// durable, fast filtered queries, unbounded history.
+    Sqlite,
+}
+
 /// Configuration for the session/turn store backend.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SessionPersistenceConfig {
-    /// Backend for the session/turn index:
-    /// - `"memory"` (default) — bounded in-RAM ring buffer, lost on restart.
-    /// - `"fs"` — one JSON file per session/turn under `path`.
-    /// - `"sqlite"` — indexed `SQLite` database at `path`. Recommended for
-    ///   production: durable, fast filtered queries, unbounded history.
-    pub provider: String,
+    /// Backend for the session/turn index: `"memory"` (default), `"fs"` or
+    /// `"sqlite"`.
+    pub provider: SessionStoreProvider,
     /// For `"fs"`: directory holding `sessions/` and `turns/` subdirs.
     /// For `"sqlite"`: path to the database file (e.g. `sessions/sessions.db`).
     pub path: Option<String>,
 }
 
-impl Default for SessionPersistenceConfig {
-    fn default() -> Self {
-        Self {
-            provider: "memory".into(),
-            path: None,
+/// How a worker is chosen among those that match a dispatch request
+/// (`dispatch.policy`, or `policy` on one request).
+///
+/// A closed set: a name outside it is refused when the config or the request
+/// is read, where it used to mean least-connections without saying so.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DispatchPolicy {
+    /// The worker with the fewest active sessions; the first of them on a tie.
+    #[default]
+    LeastConnections,
+    /// Each worker in turn.
+    RoundRobin,
+    /// Any worker, each as likely as the next.
+    Random,
+}
+
+impl DispatchPolicy {
+    /// Index of the worker to use, given every candidate's load in order.
+    /// `0` when there are none: the caller's lookup then finds nothing.
+    ///
+    /// `next_turn` hands out the caller's rotation counter; it is called at
+    /// most once, and not at all for least-connections, so that policy never
+    /// disturbs another's rotation.
+    #[must_use]
+    pub fn pick(self, loads: &[u32], next_turn: impl FnOnce() -> usize) -> usize {
+        if loads.is_empty() {
+            return 0;
+        }
+        match self {
+            Self::LeastConnections => loads
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, load)| **load)
+                .map_or(0, |(i, _)| i),
+            Self::RoundRobin => next_turn() % loads.len(),
+            Self::Random => {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .subsec_nanos() as usize;
+                nanos.wrapping_add(next_turn().wrapping_mul(0x9E37_79B9)) % loads.len()
+            }
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DispatchConfig {
     /// Routing policy: "least-connections" (default), "round-robin", "random".
-    pub policy: String,
+    pub policy: DispatchPolicy,
     /// When true, reject dispatch requests that don't specify a pipeline filter.
     pub require_pipeline_match: bool,
     /// Admission control, per-tenant concurrency quota, and FIFO waiting queue.
     pub admission: AdmissionConfig,
-}
-
-impl Default for DispatchConfig {
-    fn default() -> Self {
-        Self {
-            policy: "least-connections".to_string(),
-            require_pipeline_match: false,
-            admission: AdmissionConfig::default(),
-        }
-    }
 }
 
 /// Admission control, per-tenant quota, and FIFO queue settings (`[dispatch.admission]`).
@@ -1209,7 +1252,7 @@ pub struct DispatchQuery {
     /// Comma-separated tags -- all must match.
     pub tags: Option<String>,
     /// Override the default dispatch policy.
-    pub policy: Option<String>,
+    pub policy: Option<DispatchPolicy>,
 }
 
 /// Dispatch response with the selected worker's connection info.
@@ -1228,7 +1271,7 @@ pub struct AcquireDispatchRequest {
     pub pipeline_name: Option<String>,
     pub pipeline_hash: Option<String>,
     pub tags: Option<String>,
-    pub policy: Option<String>,
+    pub policy: Option<DispatchPolicy>,
     pub tenant_id: Option<String>,
 }
 

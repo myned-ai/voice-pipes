@@ -54,6 +54,18 @@ pub struct SttExtras {
     pub stt_streaming_window_ms: Option<u32>,
 }
 
+/// Why a stage did not run on a turn, where its timings are `null`.
+///
+/// The names are read by the admin's reports: add one, never respell one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The agent supplied the words, so no model was asked.
+    AgentSay,
+    /// A speculative reply, already generated and synthesised, was used.
+    SpeculativeAccept,
+}
+
 /// Extras for a `kind = "llm"` component.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct LlmExtras {
@@ -98,7 +110,7 @@ pub struct LlmExtras {
     /// `"speculative_accept"`), when `ttft_ms` and `generation_ms` are `None`
     /// by design rather than missing due to cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stage_skipped_reason: Option<String>,
+    pub stage_skipped_reason: Option<SkipReason>,
     /// Count of KV-cache rollbacks/restarts triggered by STT flickering
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speculative_rollbacks: Option<u32>,
@@ -148,7 +160,7 @@ pub struct TtsExtras {
     /// Reason why the TTS synthesis stage was bypassed on this turn
     /// (`"speculative_accept"` when pre-synthesized speculative audio was used).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stage_skipped_reason: Option<String>,
+    pub stage_skipped_reason: Option<SkipReason>,
     /// Total synthesis span (ms) -- first LLM fragment -> last audio chunk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub synthesis_ms: Option<u64>,

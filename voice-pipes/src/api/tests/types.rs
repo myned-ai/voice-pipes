@@ -94,3 +94,95 @@ fn shipped_orchestrator_configs_parse_and_validate() {
         config.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
     }
 }
+
+/// A provider name outside the set is refused when the config is read. It
+/// used to be caught only when the store was built, and a blank or misspelt
+/// name must never become an in-memory store that loses history on restart.
+#[test]
+fn an_unknown_session_store_provider_is_refused_at_load() {
+    for name in ["sqlit", "", "Memory"] {
+        let toml = format!("[sessions.store]\nprovider = \"{name}\"\n");
+        let error = toml::from_str::<OrchestratorConfig>(&toml)
+            .expect_err(&format!("provider {name:?} should be refused"))
+            .to_string();
+        assert!(error.contains("memory"), "{name:?}: {error}");
+    }
+    for (name, provider) in [
+        ("memory", SessionStoreProvider::Memory),
+        ("fs", SessionStoreProvider::Fs),
+        ("sqlite", SessionStoreProvider::Sqlite),
+    ] {
+        let toml = format!("[sessions.store]\nprovider = \"{name}\"\n");
+        let config: OrchestratorConfig = toml::from_str(&toml).expect(name);
+        assert_eq!(config.sessions.store.provider, provider);
+    }
+    assert_eq!(
+        OrchestratorConfig::default().sessions.store.provider,
+        SessionStoreProvider::Memory
+    );
+}
+
+/// A misspelt policy used to mean least-connections without saying so.
+#[test]
+fn an_unknown_dispatch_policy_is_refused_at_load() {
+    for name in ["round_robin", "least-conn", ""] {
+        let toml = format!("[dispatch]\npolicy = \"{name}\"\n");
+        let error = toml::from_str::<OrchestratorConfig>(&toml)
+            .expect_err(&format!("policy {name:?} should be refused"))
+            .to_string();
+        assert!(error.contains("least-connections"), "{name:?}: {error}");
+    }
+    for (name, policy) in [
+        ("least-connections", DispatchPolicy::LeastConnections),
+        ("round-robin", DispatchPolicy::RoundRobin),
+        ("random", DispatchPolicy::Random),
+    ] {
+        let toml = format!("[dispatch]\npolicy = \"{name}\"\n");
+        let config: OrchestratorConfig = toml::from_str(&toml).expect(name);
+        assert_eq!(config.dispatch.policy, policy);
+        // The same spelling on a request, and back out again.
+        let request: AcquireDispatchRequest =
+            serde_json::from_str(&format!("{{\"policy\":\"{name}\"}}")).expect(name);
+        assert_eq!(request.policy, Some(policy));
+        assert_eq!(serde_json::to_value(policy).unwrap(), name);
+    }
+    assert_eq!(
+        OrchestratorConfig::default().dispatch.policy,
+        DispatchPolicy::LeastConnections
+    );
+}
+
+#[test]
+fn least_connections_picks_the_idlest_and_the_first_on_a_tie() {
+    let untouched = || -> usize { panic!("least-connections has no rotation to advance") };
+    assert_eq!(
+        DispatchPolicy::LeastConnections.pick(&[3, 1, 2], untouched),
+        1
+    );
+    assert_eq!(
+        DispatchPolicy::LeastConnections.pick(&[2, 1, 1], untouched),
+        1
+    );
+    assert_eq!(DispatchPolicy::LeastConnections.pick(&[], untouched), 0);
+}
+
+#[test]
+fn round_robin_follows_the_callers_counter() {
+    let loads = [9, 0, 0];
+    let picks: Vec<usize> = (0..5)
+        .map(|turn| DispatchPolicy::RoundRobin.pick(&loads, || turn))
+        .collect();
+    assert_eq!(picks, [0, 1, 2, 0, 1]);
+}
+
+#[test]
+fn random_stays_in_range_and_reaches_every_worker() {
+    let loads = [0, 0, 0];
+    let mut seen = [false; 3];
+    for turn in 0..300 {
+        let index = DispatchPolicy::Random.pick(&loads, || turn);
+        seen[index] = true;
+    }
+    assert_eq!(seen, [true; 3]);
+    assert_eq!(DispatchPolicy::Random.pick(&[], || 7), 0);
+}

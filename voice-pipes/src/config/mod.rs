@@ -35,9 +35,10 @@ pub use types::{
     AdaptiveQualityConfig, AgentSettings, AnnotatorConfig, AudioPostProcessorConfig, AuditConfig,
     AuditTapConfig, BargeInConfig, CircuitBreakerConfig, CliOverrides, ConfigError,
     ConfigErrorKind, DEFAULT_OUTPUT_EMIT_RATE, DEFAULT_VAD_NEG_THRESHOLD, DEFAULT_VAD_PRE_ROLL_MS,
-    EndpointObserverConfig, OutputChunkingConfig, OutputConfig, PipelineConfig, PipelineSettings,
-    PostProcessorMode, RealtimeProviderConfig, SpeculativeConfig, SttConfig, TextChunkingConfig,
-    TextProcessorConfig, TransportConfig, TtsConfig, TurnDetectionConfig, VadSettings,
+    EndpointObserverConfig, LogFormat, OutputChunkingConfig, OutputConfig, PipelineConfig,
+    PipelineSettings, PostProcessorMode, RealtimeProviderConfig, SpeculativeConfig, SttConfig,
+    TextChunkingConfig, TextProcessorConfig, TransportConfig, TtsConfig, TurnDetectionConfig,
+    VadSettings,
 };
 pub use validate::validate;
 

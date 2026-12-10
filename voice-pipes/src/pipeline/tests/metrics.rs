@@ -311,3 +311,53 @@ fn all_registered_descriptor_fields_have_non_empty_anchors_and_owner() {
         missing.join("\n")
     );
 }
+
+/// The admin's reports and the clients match on these names, so a rename
+/// here is a protocol change: this test is where it has to be admitted.
+#[test]
+fn drop_and_skip_reasons_keep_their_published_names() {
+    use crate::pipeline::events::{DropReason, PipelineEvent};
+    use crate::pipeline::extras::{LlmExtras, SkipReason, TtsExtras};
+
+    for (reason, name) in [
+        (DropReason::SttTimeout, "stt_timeout"),
+        (DropReason::EmptyTranscript, "empty_transcript"),
+        (DropReason::TooShort, "too_short"),
+    ] {
+        assert_eq!(reason.as_str(), name);
+        let event = serde_json::to_value(PipelineEvent::UtteranceDropped {
+            utterance_id: 7,
+            reason,
+            text: String::new(),
+            had_interim_text: false,
+            audio_ms: 120,
+        })
+        .unwrap();
+        assert_eq!(event["kind"], "utterance_dropped");
+        assert_eq!(event["reason"], name);
+    }
+
+    for (reason, name) in [
+        (SkipReason::AgentSay, "agent_say"),
+        (SkipReason::SpeculativeAccept, "speculative_accept"),
+    ] {
+        let llm = serde_json::to_value(LlmExtras {
+            stage_skipped_reason: Some(reason),
+            ..LlmExtras::default()
+        })
+        .unwrap();
+        assert_eq!(llm["stage_skipped_reason"], name);
+        let tts = serde_json::to_value(TtsExtras {
+            stage_skipped_reason: Some(reason),
+            ..TtsExtras::default()
+        })
+        .unwrap();
+        assert_eq!(tts["stage_skipped_reason"], name);
+    }
+    // A stage that ran has no reason, not an empty one.
+    let ran = serde_json::to_value(LlmExtras::default()).unwrap();
+    assert!(
+        ran.get("stage_skipped_reason")
+            .is_none_or(serde_json::Value::is_null)
+    );
+}

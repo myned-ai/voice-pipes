@@ -1114,7 +1114,7 @@ async fn run_session_inner(
                     let _ = out_tx
                         .send(ServerMessage::Control(ServerControl::UtteranceDropped {
                             utterance_id,
-                            reason,
+                            reason: reason.as_str().to_string(),
                             audio_ms,
                         }))
                         .await;

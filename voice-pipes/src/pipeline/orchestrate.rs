@@ -840,11 +840,11 @@ pub async fn process_utterance(
     }
 
     // Telescoping critical-path stages (`t_commit -> t_first_frag -> t_first_tts_audio -> t_first_emit`).
-    use super::extras::round_tenths_ms;
+    use super::extras::{SkipReason, round_tenths_ms};
     let llm_skip_reason = if is_accepted {
-        Some("speculative_accept".to_string())
+        Some(SkipReason::SpeculativeAccept)
     } else if utterance.source == UtteranceSource::AgentSay {
-        Some("agent_say".to_string())
+        Some(SkipReason::AgentSay)
     } else {
         None
     };
@@ -854,7 +854,7 @@ pub async fn process_utterance(
             first_frag_instant.map(|f| round_tenths_ms(f.saturating_duration_since(commit_start)))
         })
         .flatten();
-    let tts_skip_reason = tts_skipped.then(|| "speculative_accept".to_string());
+    let tts_skip_reason = tts_skipped.then_some(SkipReason::SpeculativeAccept);
     let tts_stage_anchor = if llm_ran {
         first_frag_instant
     } else {

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 
 use crate::api::types::{
-    DispatchQuery, OrchestratorConfig, OrchestratorState, WorkerCapacity, WorkerRecord,
-    WorkerStatus,
+    DispatchPolicy, DispatchQuery, OrchestratorConfig, OrchestratorState, WorkerCapacity,
+    WorkerRecord, WorkerStatus,
 };
 
 fn worker(id: &str, pipeline: &str, transport_address: &str) -> WorkerRecord {
@@ -351,7 +351,7 @@ async fn burst_dispatch_round_robin_cycles_across_workers() {
                 pipeline_name: Some("rr-voice".into()),
                 pipeline_hash: None,
                 tags: None,
-                policy: Some("round-robin".into()),
+                policy: Some(DispatchPolicy::RoundRobin),
             }),
         )
         .await;

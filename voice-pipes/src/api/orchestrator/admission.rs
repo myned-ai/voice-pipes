@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use tokio::sync::watch;
 
 use crate::api::types::{
-    AcquireDispatchRequest, AcquireDispatchResponse, ApiResponse, CapacitySnapshot,
+    AcquireDispatchRequest, AcquireDispatchResponse, ApiResponse, CapacitySnapshot, DispatchPolicy,
     OrchestratorState, TicketPollQuery, WorkerCapacity, WorkerStatus,
 };
 
@@ -310,7 +310,7 @@ fn matching_candidates(
 
 fn pick_available_worker<'a>(
     candidates: &'a [CandidateWorker],
-    policy: &str,
+    policy: DispatchPolicy,
     rr: &AtomicU64,
 ) -> Option<&'a CandidateWorker> {
     let available: Vec<&CandidateWorker> = candidates
@@ -320,16 +320,10 @@ fn pick_available_worker<'a>(
     if available.is_empty() {
         return None;
     }
-    let idx = match policy {
-        "round-robin" => {
-            usize::try_from(rr.fetch_add(1, Ordering::Relaxed)).unwrap_or(0) % available.len()
-        }
-        _ => available
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, c)| c.effective_active)
-            .map_or(0, |(i, _)| i),
-    };
+    let loads: Vec<u32> = available.iter().map(|c| c.effective_active).collect();
+    let idx = policy.pick(&loads, || {
+        usize::try_from(rr.fetch_add(1, Ordering::Relaxed)).unwrap_or(0)
+    });
     available.get(idx).copied()
 }
 
@@ -393,7 +387,7 @@ pub(crate) fn promote_queued_tickets(state: &OrchestratorState) {
     let now = Instant::now();
     clean_expired(&mut inner, state, &ctrl.counters, now);
 
-    let policy_default = state.config.dispatch.policy.clone();
+    let policy_default = state.config.dispatch.policy;
     let mut promoted_any = false;
     let mut idx = 0;
     while idx < inner.queue.len() {
@@ -405,11 +399,7 @@ pub(crate) fn promote_queued_tickets(state: &OrchestratorState) {
             break;
         };
         let candidates = matching_candidates(state, &ticket_ref.request);
-        let policy = ticket_ref
-            .request
-            .policy
-            .as_deref()
-            .unwrap_or(&policy_default);
+        let policy = ticket_ref.request.policy.unwrap_or(policy_default);
         let Some(chosen) = pick_available_worker(&candidates, policy, &ctrl.rr_counter).cloned()
         else {
             idx += 1;
@@ -633,10 +623,7 @@ pub async fn acquire_dispatch(
     }
 
     let (active, leased, limit) = fleet_totals(&inner, &state);
-    let policy = req
-        .policy
-        .as_deref()
-        .unwrap_or(&state.config.dispatch.policy);
+    let policy = req.policy.unwrap_or(state.config.dispatch.policy);
     let global_has_room = !adm.enabled || (limit > 0 && active.saturating_add(leased) < limit);
 
     if inner.queue.is_empty()
