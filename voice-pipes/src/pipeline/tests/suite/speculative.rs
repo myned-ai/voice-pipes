@@ -336,6 +336,7 @@ async fn test_speculative_speedup_proof() {
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,

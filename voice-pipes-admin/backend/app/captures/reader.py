@@ -292,6 +292,10 @@ def project_snapshot_metrics(snap: dict | None) -> dict:
         ex = stt.get("extras") or {}
         proc = _num(ex.get("processing_ms"))
         out["processing_ms"] = proc if proc is not None else _num(stt.get("latency_ms"))
+        # Where `processing_ms` starts. "end_of_speech" on current captures;
+        # absent on ones written when it started at the turn's first audio.
+        out["stt_processing_anchor"] = ex.get("processing_anchor")
+        out["stt_processing_missing_reason"] = ex.get("processing_missing_reason")
         out["endpointing_ms"] = _num(ex.get("endpointing_ms"))
         out["stt_rtfx"] = _num(ex.get("stt_rtfx"))
         out["stt_audio_duration_ms"] = _num(ex.get("stt_audio_duration_ms"))

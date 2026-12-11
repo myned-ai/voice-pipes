@@ -9,6 +9,7 @@ from ..captures.reader import _num
 from .turns import (
     _estimated_llm_wait_ms,
     _llm_has_work,
+    END_OF_SPEECH_ANCHOR,
     _stt_critical_ms,
     _usable_ttft_ms,
     tool_ack_ms,
@@ -672,9 +673,23 @@ def _detect_anomalies(
                 if owner == _TURN_DETECTION:
                     # Carried so the headline can name the setting and its value.
                     anomalies[-1]["silence_timeout_ms"] = stt["silence_timeout_ms"]
-            # Skip processing-time anomaly for streaming STT (metric n/a).
             if (
-                stt.get("mode") != "streaming"
+                stt.get("processing_anchor") == END_OF_SPEECH_ANCHOR
+                and isinstance(stt.get("processing_ms"), (int, float))
+                and stt["processing_ms"] > targets["stt_processing_ms"]
+            ):
+                # End of speech → final transcript, measured by the engine for
+                # every recogniser: the caller waited for all of it (inside
+                # the endpointing wait), so it is judged as it stands.
+                add("stt.processing_high", stt["processing_ms"], targets["stt_processing_ms"],
+                    "STT took too long to finalise after the end of speech",
+                    on_critical_path=True,
+                    on_path_observed=stt["processing_ms"])
+            # Captures from before the anchor moved (`processing_ms` started
+            # at the turn's first audio). Skip for streaming STT (metric n/a).
+            elif (
+                stt.get("processing_anchor") != END_OF_SPEECH_ANCHOR
+                and stt.get("mode") != "streaming"
                 and isinstance(stt.get("processing_ms"), (int, float))
                 and stt["processing_ms"] > targets["stt_processing_ms"]
             ):

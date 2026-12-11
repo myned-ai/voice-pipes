@@ -11,12 +11,42 @@
         "health": {
           "role": "latency",
           "direction": "lower_is_better",
-          "budget": 800.0
+          "budget": 800.0,
+          "on_critical_path": true
         },
-        "start_anchor": "speech_commit / last_chunk_in",
+        "start_anchor": "end_of_speech_sent",
         "end_anchor": "final_transcript",
-        "includes": "Model inference wall time (batch: full utterance; streaming: last chunk inference)",
-        "owner": "provider"
+        "includes": "Engine-measured wait from the turn's last audio being handed to the recogniser to its final transcript: hand-over wait, flush and decoding of what was not yet recognised. Never the caller's speaking time. null with processing_missing_reason when the final came first",
+        "owner": "engine",
+        "contained_in": "endpointing_ms"
+      },
+      {
+        "key": "processing_anchor",
+        "label": "Processing anchor",
+        "unit": "raw",
+        "health": {
+          "role": "diagnostic",
+          "direction": "lower_is_better",
+          "on_critical_path": false
+        },
+        "start_anchor": "end_of_speech_sent",
+        "end_anchor": "end_of_speech_sent",
+        "includes": "Start anchor of processing_ms: end_of_speech. Absent on captures written when it started at the turn's first audio",
+        "owner": "engine"
+      },
+      {
+        "key": "processing_missing_reason",
+        "label": "Processing missing reason",
+        "unit": "raw",
+        "health": {
+          "role": "diagnostic",
+          "direction": "lower_is_better",
+          "on_critical_path": false
+        },
+        "start_anchor": "final_transcript",
+        "end_anchor": "final_transcript",
+        "includes": "Why processing_ms is null on a spoken turn (final_preceded_commit: the recogniser finalised before the engine signalled the end of speech)",
+        "owner": "engine"
       },
       {
         "key": "endpointing_ms",

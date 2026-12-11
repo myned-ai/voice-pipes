@@ -98,10 +98,10 @@ pub enum PipelineEvent {
     },
     /// STT finished producing the final transcript for this utterance.
     ///
-    /// `elapsed_ms` is the duration measured by the STT pipeline from the
-    /// final speech frame (end-of-speech / endpointing decision) to the
-    /// final transcript being available.  `None` for text-source utterances
-    /// that bypass STT.
+    /// `elapsed_ms` is the engine's measurement from the turn's end of
+    /// speech being handed to the recogniser to its final transcript.
+    /// `None` for text-source utterances that bypass STT, and when the
+    /// final came before the end of speech.
     SttCompleted {
         utterance_id: u32,
         elapsed_ms: Option<u64>,

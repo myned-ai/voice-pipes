@@ -151,6 +151,7 @@ async fn test_llm_task_cancel_stops_processing() {
             utterance_id: 1,
             confidence: None,
             stt_latency: None,
+            stt_latency_missing: None,
             endpointing_latency: None,
             source: UtteranceSource::default(),
             inference_metrics: None,
@@ -173,6 +174,7 @@ async fn test_llm_task_cancel_stops_processing() {
             utterance_id: 2,
             confidence: None,
             stt_latency: None,
+            stt_latency_missing: None,
             endpointing_latency: None,
             source: UtteranceSource::default(),
             inference_metrics: None,
@@ -237,6 +239,7 @@ async fn test_process_utterance_cancel() {
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         endpointing_latency: None,
         source: UtteranceSource::default(),
         inference_metrics: None,
@@ -320,6 +323,7 @@ async fn test_orchestrator_nonblocking_llm_cancel() {
         utterance_id: 0,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -412,6 +416,7 @@ async fn eou_sentinel_does_not_wait_for_the_llm_stream_to_close() {
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -480,6 +485,7 @@ async fn llm_generation_time_survives_a_stream_that_closes_after_the_audio() {
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -531,6 +537,7 @@ async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
         utterance_id: 7,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::AgentSay,
         endpointing_latency: None,
         inference_metrics: None,
@@ -602,6 +609,7 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         utterance_id: 10001,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::AgentSay,
         endpointing_latency: None,
         inference_metrics: None,
@@ -647,6 +655,7 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::Audio,
         endpointing_latency: None,
         inference_metrics: None,
@@ -748,6 +757,7 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
         utterance_id: 9,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -841,6 +851,7 @@ async fn telescoping_stage_latencies_sum_to_commit_to_first_audio() {
         utterance_id: 11,
         confidence: Some(0.95),
         stt_latency: Some(std::time::Duration::from_millis(25)),
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: Some(std::time::Duration::from_millis(320)),
         inference_metrics: None,
@@ -902,6 +913,8 @@ async fn telescoping_stage_latencies_sum_to_commit_to_first_audio() {
     );
 
     assert_eq!(snap.stt_latency_ms(), Some(25));
+    assert_eq!(stt_span.extras["processing_anchor"], "end_of_speech");
+    assert!(stt_span.extras.get("processing_missing_reason").is_none());
     assert!(stt_span.latency_ms.is_some());
     assert!(llm.latency_ms.is_some());
     assert!(llm.finished_at_ms.is_some());
@@ -961,6 +974,7 @@ async fn audio_ledger_does_not_duplicate_final_caption_metadata_chunks() {
         utterance_id: 12,
         confidence: Some(0.95),
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -1135,6 +1149,7 @@ async fn orchestrate_records_leading_silence_audible_ttfb_and_text_aggregation()
         utterance_id: 42,
         confidence: Some(0.99),
         stt_latency: None,
+        stt_latency_missing: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,

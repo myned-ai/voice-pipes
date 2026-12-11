@@ -58,8 +58,9 @@ pub enum AuditEvent {
     SttResult {
         utterance_id: u32,
         text: String,
-        /// From the utterance's first audio to this result; `None` when
-        /// the engine did not measure it (no audio, or a speech-to-speech
+        /// From the end of speech being handed to the recogniser to this
+        /// result; `None` when the engine has no such span (no audio, a
+        /// final that came before the end of speech, or a speech-to-speech
         /// provider that recognises inside its own model).
         latency: Option<Duration>,
     },

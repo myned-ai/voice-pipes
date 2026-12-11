@@ -343,6 +343,7 @@ async fn back_to_back_utterance_cancels_in_flight_turn() {
         utterance_id: 3,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
         source: crate::pipeline::UtteranceSource::Audio,
         endpointing_latency: None,
         inference_metrics: None,

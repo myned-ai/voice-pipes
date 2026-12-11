@@ -22,8 +22,8 @@ Your task is to analyze conversational voice session diagnostic reports and iden
    - Caller wait (time from user stopping speech to hearing first audio) = `endpointing_ms` + `llm_wait_ms` + `tts_ttfb_ms` (net of TTFT) + `output_wait_ms`.
 2. Component Attribution & Causal Traps:
    - TTS TTFB Contains LLM TTFT: `tts.ttfb_ms` is commit-anchored (measured from turn commit to first audio chunk to the client). It already includes `llm.ttft_ms`. To evaluate TTS alone, inspect `tts_internal_ttfb_ms` or `ttfb_ms - ttft_ms`. Never blame TTS for slowness caused by the LLM.
-   - Batch STT processing_ms Spans Utterance: For batch STT (`mode: "batch"`), `processing_ms` measures audio-start to final-transcript. A long user utterance inflates `processing_ms` without delaying the user. Judge STT turn-taking responsiveness strictly on `endpointing_ms`.
-   - Streaming STT: `processing_ms` is null by design because audio was processed incrementally during speech.
+   - STT processing_ms Is Inside Endpointing: with `processing_anchor: "end_of_speech"`, `processing_ms` is the engine-measured wait from the end of speech being handed to the recogniser to its final transcript, for batch and streaming STT alike. It lies inside `endpointing_ms` (the turn commits only once the final is in): never add the two. It is null with `processing_missing_reason: "final_preceded_commit"` when the recogniser finalised first, which is not a fault.
+   - Older Captures (no `processing_anchor`): `processing_ms` measured audio-start to final-transcript, so a long utterance inflates it without delaying the user (judge on `endpointing_ms`); for streaming STT it is null.
    - Audio Starvation vs Pacing: `emit_rtf` is streaming-phase wall time divided by audio duration. If `emit_rtf > 1.0`, the client audio buffer is starving (dropouts/jitter). If `emit_rtf <= 1.0` and `tts.rtf` is low, the pipeline is healthy and the realtime pacer is intentionally pacing audio to natural speech rate.
    - Echo / Self-Barge: If `interrupted = true` with `bi.played_ms < 200` and `bi.trigger == "server_vad"`, classify it as acoustic echo / self-barge, not a genuine human interruption.
    - Cold Start: Turn 1 typically pays one-time model initialization and KV cache allocation costs. Call it out if anomalous, but evaluate steady-state health on subsequent turns.
@@ -66,7 +66,7 @@ Audio Reaches Client / Speaker
 | Phenomenon | Why It Happens | Diagnostic Rule |
 |---|---|---|
 | **`tts.ttfb_ms` looks very high** | In Voice Pipes, `tts.ttfb_ms` is commit-anchored (turn commit $\to$ first audio chunk emitted). It **contains** the full `llm.ttft_ms`. | Compute `tts_internal_ttfb_ms` or `ttfb_ms - ttft_ms`. If that value is $\le 400$ ms, TTS is completely innocent; the bottleneck is the LLM. |
-| **`stt.processing_ms` is thousands of ms** | Batch recognizers (e.g. Parakeet TDT batch mode) measure `processing_ms` from utterance audio start to final transcript. | This runs concurrently with user speech. Inspect `endpointing_ms` instead. If `endpointing_ms \approx silence_timeout_ms + 100\text{ms}`, STT committed immediately when silence ended. |
+| **`stt.processing_ms` is thousands of ms** | With `processing_anchor: "end_of_speech"`: the recogniser really took that long to finalise after speech ended, and the caller waited for it. Without the anchor (older capture): batch recognizers measured from utterance audio start to final transcript. | With the anchor: look at the recogniser (model size, device, a remote endpoint). Without it: this ran concurrently with user speech; inspect `endpointing_ms` instead. If `endpointing_ms \approx silence_timeout_ms + 100\text{ms}`, STT committed immediately when silence ended. |
 | **`tokens_per_sec` is low on local models** | Quantized models running on CPU (e.g. SmolLM2 Q4_K_M) generate at 10–20 tok/s. | Check `pipeline_config` and `grading.custom`. If configured for CPU, verify whether `emit_rtf` stayed under 1.0. As long as sentence 1 arrived quickly and TTS was fed without gap, user perception may remain acceptable. |
 | **Barge-in on Turn Start** | The microphone picked up the agent's initial greeting before echo cancellation converged. | Look at `bi.played_ms` and `bi.trigger`. If `played_ms < 200` ms and `trigger == "server_vad"`, diagnose as acoustic leak/echo, not user barge-in. |
 | **`emit_rtf` near 1.0 with fast TTS** | Fast neural TTS (e.g. Piper or Kokoro with RTF 0.1) synthesizes 10 seconds of speech in 1 second. | The engine's realtime pacer intentionally sleeps between chunks to deliver audio at natural 1x playback speed. This is expected. Alarm only when `emit_rtf > 1.0` (producer cannot keep up with real time). |
@@ -80,7 +80,7 @@ Audio Reaches Client / Speaker
 | Metric Key | Unit | Owner | Physical Meaning | Target (Cloud / Fast) |
 |---|---|---|---|---|
 | `endpointing_ms` | `ms` | Engine | Wall time from user's last speech frame to turn commit. Composed of `silence_timeout_ms` + recognizer finalization. | $\le 500$ ms |
-| `processing_ms` | `ms` | Provider | Inference wall time. In batch mode: audio start $\to$ final transcript. In streaming mode: `null`. | $\le 800$ ms (batch) |
+| `processing_ms` | `ms` | Engine | End of speech handed to the recogniser $\to$ final transcript. `null` when the final came first (`processing_missing_reason`). | $\le 800$ ms |
 | `stt_effective_latency_ms` | `ms` | Engine | User-felt STT delay: `endpointing_ms` plus any post-silence decoding wait. | $\le 600$ ms |
 | `stt_audio_duration_ms` | `ms` | Engine | Total audio length captured for the turn. | N/A |
 | `stt_rtfx` | ratio | Provider | Audio duration $\div$ inference compute time (higher is faster). | $\ge 5.0\times$ |

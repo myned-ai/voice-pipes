@@ -438,7 +438,7 @@ export const TurnCard = ({ utt, sessionId, llmTiming, ttsTiming, sttTiming, orch
               {summary.stt_mode === 'streaming' && (
                 <span
                   className={`ml-1 ${isDark ? 'text-sky-400/70' : 'text-sky-600'}`}
-                  title="Streaming STT — transcript arrives incrementally during user speech; processing_ms not directly comparable to batch providers"
+                  title="Streaming STT — the transcript arrives incrementally during user speech"
                 >
                   (streaming)
                 </span>

@@ -142,7 +142,7 @@ judge any component **without hardcoding provider names**:
 | `role` | `latency` \| `throughput` \| `quality` \| `diagnostic` — what the metric *is*. |
 | `direction` | `lower_is_better` \| `higher_is_better`. |
 | `budget` | Target for the metric in its unit (the §9 budget, made per-field). |
-| `on_critical_path` | Whether the metric contributes to user-perceived latency. `null` = *conditional* — the consumer derives it from the timeline/overlap (e.g. STT `processing_ms`, which overlaps speech for incremental models). |
+| `on_critical_path` | Whether the metric contributes to user-perceived latency. `null` = *conditional* — the consumer derives it from the timeline/overlap. |
 | `severity_bands` | `{ warn, moderate, severe }` multipliers of `budget` for graded severity. |
 
 `health` is **advisory**: a consumer MUST still render the metric by `key`/`unit` when `health`
@@ -230,7 +230,8 @@ Keys below are the canonical `extras` keys per `kind`. Names, units, and meaning
 ### 5.1 STT (`kind: "stt"`)
 | Key | Unit | Definition |
 |---|---|---|
-| `processing_ms` | ms | STT inference wall-time for the utterance. |
+| `processing_ms` | ms | Engine-measured wait from the turn's last audio (end of speech) being handed to the recogniser to its final transcript. The same for every provider; never contains the caller's speaking time; lies inside `endpointing_ms`. Absent, with `processing_missing_reason: "final_preceded_commit"`, when the recogniser finalised before the end of speech was signalled. |
+| `processing_anchor` | raw | `end_of_speech`: where `processing_ms` starts. Absent on captures written when it started at the turn's first audio. |
 | `endpointing_ms` | ms | Delay from true end-of-speech (last VAD-speech frame before trailing hangover silence) to the STT cutoff decision. |
 | `stt_audio_duration_ms` | ms | Wall-clock duration of audio consumed. |
 | `stt_rtfx` | ratio | Realtime factor, audio ÷ wall (>1 = faster than realtime). |

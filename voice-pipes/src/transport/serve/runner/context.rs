@@ -1235,6 +1235,7 @@ impl ClassicSessionContext<'_> {
             utterance_id: self.tracker.next_text_id(),
             confidence: None,
             stt_latency: None,
+            stt_latency_missing: None,
             source,
             endpointing_latency: None,
             inference_metrics: None,

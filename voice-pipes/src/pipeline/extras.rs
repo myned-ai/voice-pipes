@@ -16,12 +16,28 @@
 
 use serde::Serialize;
 
+/// The start anchor of [`SttExtras::processing_ms`], as written to
+/// [`SttExtras::processing_anchor`].
+pub const PROCESSING_ANCHOR: &str = "end_of_speech";
+
 /// Extras for a `kind = "stt"` component.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SttExtras {
-    /// End-of-speech flush -> final transcript (ms).
+    /// How long the recogniser took to answer the end of speech (ms): from
+    /// the turn's last audio being handed to it, to its final transcript.
+    /// Measured by the engine for every provider; it never contains the
+    /// caller's speaking time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub processing_ms: Option<u64>,
+    /// Where `processing_ms` starts: [`PROCESSING_ANCHOR`] on every spoken
+    /// turn. A capture without it was written when the span started at the
+    /// turn's first audio, and a reader must not compare the two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processing_anchor: Option<&'static str>,
+    /// Why `processing_ms` is absent on a spoken turn (see
+    /// [`SttLatencyMissing`](super::types::SttLatencyMissing)).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processing_missing_reason: Option<super::types::SttLatencyMissing>,
     /// Last speech frame -> turn-commit decision (VAD silence wait, ms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpointing_ms: Option<u64>,

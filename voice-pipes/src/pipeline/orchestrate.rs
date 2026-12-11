@@ -828,6 +828,8 @@ pub async fn process_utterance(
         let stt_proc_ms = utterance.stt_latency.map(|d| d.as_millis() as u64);
         stt_span.extras_typed(&SttExtras {
             processing_ms: stt_proc_ms,
+            processing_anchor: Some(super::extras::PROCESSING_ANCHOR),
+            processing_missing_reason: utterance.stt_latency_missing,
             endpointing_ms: utterance.endpointing_latency.map(|d| d.as_millis() as u64),
             stt_audio_duration_ms: stt_inference.and_then(|m| m.audio_duration_ms),
             stt_rtfx: stt_inference.and_then(|m| m.rtfx),

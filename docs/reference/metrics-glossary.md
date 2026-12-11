@@ -1,7 +1,7 @@
 # Metrics glossary
 
 **Status:** active
-**Last verified:** 2026-09-06
+**Last verified:** 2026-12-11
 **Owner:** Docs
 
 The canonical metric keys you will meet in `turn_metrics`, `metadata.json`,
@@ -24,7 +24,9 @@ this page is the short version.
 
 | Key | Unit | Owner | Anchors | Meaning / Includes |
 |---|---|---|---|---|
-| `processing_ms` | `ms` | `provider` | `speech_commit / last_chunk_in` → `final_transcript` | Model inference wall time (batch: full utterance; streaming: last chunk inference) |
+| `processing_ms` | `ms` | `engine` | `end_of_speech_sent` → `final_transcript`<br>*(contained in `endpointing_ms`)* | Engine-measured wait from the turn's last audio being handed to the recogniser to its final transcript: hand-over wait, flush and decoding of what was not yet recognised. Never the caller's speaking time. null with processing_missing_reason when the final came first |
+| `processing_anchor` | `raw` | `engine` | `end_of_speech_sent` → `end_of_speech_sent` | Start anchor of processing_ms: end_of_speech. Absent on captures written when it started at the turn's first audio |
+| `processing_missing_reason` | `raw` | `engine` | `final_transcript` → `final_transcript` | Why processing_ms is null on a spoken turn (final_preceded_commit: the recogniser finalised before the engine signalled the end of speech) |
 | `endpointing_ms` | `ms` | `engine` | `last_speech_frame` → `turn_commit` | VAD hangover silence and configured silence_timeout_ms |
 | `stt_audio_duration_ms` | `ms` | `engine` | `turn_start` → `turn_commit` | Total audio duration consumed by the STT stage |
 | `stt_rtfx` | `ratio` | `provider` | `turn_start` → `final_transcript` | Audio duration divided by inference wall time (higher is faster) |

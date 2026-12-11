@@ -842,6 +842,87 @@ async fn a_slow_recogniser_shows_in_stt_latency_however_the_audio_arrives() {
     }
 }
 
+/// The caller's speaking time is not in `stt_latency`: it runs from the end
+/// of speech, so a long utterance answered at once reports a short wait.
+/// Measured from the turn's first audio, it would be at least
+/// [`LATENCY_GAP`] here.
+#[tokio::test]
+async fn speaking_time_is_not_in_stt_latency() {
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let stt: Arc<dyn SttProvider> = Arc::new(MultiMockStt {
+        expected_rate: 16000,
+        responses: vec!["a long sentence".into()],
+        call_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    });
+    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
+    tokio::spawn(stt_task(
+        mic_rx, text_tx, None, stt, td, None, None, 0, None, None,
+    ));
+
+    mic_tx
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
+        .await
+        .unwrap();
+    // The caller keeps talking.
+    tokio::time::sleep(LATENCY_GAP).await;
+    let speech_ended = std::time::Instant::now();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
+
+    let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
+        .await
+        .expect("an utterance")
+        .expect("the channel stays open");
+    let since_end = speech_ended.elapsed();
+
+    let latency = utt.stt_latency.expect("a spoken turn has a latency");
+    assert!(
+        latency <= since_end,
+        "stt_latency {latency:?} is longer than the time since speech ended \
+         ({since_end:?}): it contains speaking time"
+    );
+    assert_eq!(utt.stt_latency_missing, None);
+}
+
+/// A recogniser that finalises before the engine signals the end of speech
+/// has no wait to measure: the turn carries no latency and says why, never
+/// a zero.
+#[tokio::test]
+async fn a_final_before_the_end_of_speech_has_no_latency_and_says_why() {
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
+    tokio::spawn(stt_task(
+        mic_rx,
+        text_tx,
+        None,
+        Arc::new(FinalOnFirstChunkStt),
+        td,
+        None,
+        None,
+        0,
+        None,
+        None,
+    ));
+
+    // Audio and no end of speech: the recogniser answers by itself.
+    mic_tx
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
+        .await
+        .unwrap();
+
+    let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
+        .await
+        .expect("an utterance")
+        .expect("the channel stays open");
+    assert_eq!(utt.text, "still here");
+    assert_eq!(utt.stt_latency, None);
+    assert_eq!(
+        utt.stt_latency_missing,
+        Some(crate::pipeline::types::SttLatencyMissing::FinalPrecededCommit)
+    );
+}
+
 /// Hears "still here" in the first chunk it is given, and nothing after.
 struct FinalOnFirstChunkStt;
 

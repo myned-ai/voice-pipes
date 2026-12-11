@@ -410,20 +410,30 @@ impl ComponentMetricDescriptor {
     /// typed `extras_typed` helper -- adding a new STT extras field
     /// requires updating both `SttExtras` and this descriptor.
     pub fn stt_default() -> Self {
-        use MetricUnit::{Count, Ms, Ratio};
+        use MetricUnit::{Count, Ms, Ratio, Raw};
         Self {
             component_id: "stt".into(),
             kind: "stt".into(),
             label: "Speech-to-Text".into(),
             fields: vec![
-                // `on_critical_path: None` — conditional: for incremental /
-                // streaming models processing overlaps the user's speech, so the
-                // engine decides the contribution from the timeline / RTFx.
+                // The caller waits for this, inside the endpointing wait: the
+                // turn commits only once the final transcript is in.
                 MetricFieldDescriptor::new("processing_ms", "Processing", Ms)
-                    .latency(800.0, None)
-                    .anchors("speech_commit / last_chunk_in", "final_transcript")
-                    .owner("provider")
-                    .includes("Model inference wall time (batch: full utterance; streaming: last chunk inference)"),
+                    .latency(800.0, Some(true))
+                    .anchors("end_of_speech_sent", "final_transcript")
+                    .owner("engine")
+                    .contained_in("endpointing_ms")
+                    .includes("Engine-measured wait from the turn's last audio being handed to the recogniser to its final transcript: hand-over wait, flush and decoding of what was not yet recognised. Never the caller's speaking time. null with processing_missing_reason when the final came first"),
+                MetricFieldDescriptor::new("processing_anchor", "Processing anchor", Raw)
+                    .diagnostic()
+                    .anchors("end_of_speech_sent", "end_of_speech_sent")
+                    .owner("engine")
+                    .includes("Start anchor of processing_ms: end_of_speech. Absent on captures written when it started at the turn's first audio"),
+                MetricFieldDescriptor::new("processing_missing_reason", "Processing missing reason", Raw)
+                    .diagnostic()
+                    .anchors("final_transcript", "final_transcript")
+                    .owner("engine")
+                    .includes("Why processing_ms is null on a spoken turn (final_preceded_commit: the recogniser finalised before the engine signalled the end of speech)"),
                 // VAD silence wait before commit — always on the critical path.
                 MetricFieldDescriptor::new("endpointing_ms", "Endpointing", Ms)
                     .latency(500.0, Some(true))

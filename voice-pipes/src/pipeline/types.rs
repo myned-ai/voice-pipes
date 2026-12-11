@@ -530,6 +530,27 @@ impl UtteranceSource {
     }
 }
 
+/// Why a spoken turn has no recognition latency.
+///
+/// The names are read by the admin's reports: add one, never respell one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SttLatencyMissing {
+    /// The final transcript arrived before the engine told the recogniser
+    /// that speech had ended (a recogniser that endpoints by itself), so
+    /// there is no wait to measure.
+    FinalPrecededCommit,
+}
+
+impl SttLatencyMissing {
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FinalPrecededCommit => "final_preceded_commit",
+        }
+    }
+}
+
 /// Transcription result passed from STT to LLM.
 #[derive(Debug, Clone, Default)]
 pub struct Utterance {
@@ -537,8 +558,12 @@ pub struct Utterance {
     pub utterance_id: u32,
     /// Overall confidence score from STT (0.0-1.0), if available.
     pub confidence: Option<f32>,
-    /// STT processing time (end-of-speech audio flush -> final transcript).
+    /// How long the recogniser took to answer the end of speech: from the
+    /// turn's last audio being handed to it, to its final transcript.
+    /// Measured by the engine, the same way for every provider.
     pub stt_latency: Option<std::time::Duration>,
+    /// Why `stt_latency` is `None` on a turn that was spoken.
+    pub stt_latency_missing: Option<SttLatencyMissing>,
     /// Where this utterance came from.
     pub source: UtteranceSource,
     /// Time from last speech audio frame to turn-commit decision (VAD silence wait).

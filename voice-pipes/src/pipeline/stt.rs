@@ -6,7 +6,7 @@ use crate::stt::SttProvider;
 use crate::stt::turn::TurnDetector;
 
 use super::events::DropReason;
-use super::types::{AudioChunk, Utterance};
+use super::types::{AudioChunk, SttLatencyMissing, Utterance};
 
 /// STT task: receives audio chunks, buffers until end-of-utterance,
 /// resamples if needed, transcribes, and sends the text downstream.
@@ -259,6 +259,14 @@ impl SttLoop {
         }
         if is_end {
             self.input.finish_utterance(&mut samples);
+            // Recognition is timed from here: the end of speech, before the
+            // last chunk is handed over, so a recogniser slow to take it
+            // shows. Only for a turn that carried audio: an empty end has
+            // nothing to recognise, and its clock would be charged to the
+            // next utterance.
+            if self.turn.audio_start.is_some() {
+                self.turn.end_sent_at = Some(std::time::Instant::now());
+            }
             // The clocks run from the first unanswered end of speech: a
             // caller who keeps talking must not keep a silent recogniser
             // alive by re-arming them.
@@ -326,6 +334,7 @@ impl SttLoop {
                         utterance_id: self.turn.utterance_id,
                         confidence: result.confidence,
                         stt_latency: None,
+                        stt_latency_missing: None,
                         source: crate::pipeline::types::UtteranceSource::default(),
                         endpointing_latency: None,
                         inference_metrics: None,
@@ -653,8 +662,13 @@ struct Turn {
     last_final_result: Option<crate::stt::TranscriptionResult>,
     /// When its first audio arrived.
     audio_start: Option<std::time::Instant>,
-    /// How long recognition took for its latest final.
+    /// When its latest end of speech was about to be handed to the
+    /// recogniser: where [`Turn::stt_latency`] starts.
+    end_sent_at: Option<std::time::Instant>,
+    /// From the end of speech to its latest final.
     stt_latency: Option<std::time::Duration>,
+    /// Why `stt_latency` is `None` for a turn that carried audio.
+    stt_latency_missing: Option<SttLatencyMissing>,
     /// Its microphone audio, recorded with it when the session is captured.
     capture: CaptureBuffer,
     /// The rate of the audio in `capture`: the client's.
@@ -685,7 +699,9 @@ impl Turn {
             last_final_segment: None,
             last_final_result: None,
             audio_start: None,
+            end_sent_at: None,
             stt_latency: None,
+            stt_latency_missing: None,
             capture: CaptureBuffer::default(),
             capture_sr: 0,
             dropped: 0,
@@ -733,15 +749,25 @@ impl Turn {
         self.saw_interim_text = false;
     }
 
-    /// How long recognising the turn took so far, and its text, in the
-    /// capture. The text is the turn's, not the last final's: a recogniser
-    /// that finalises in pieces sends several finals per turn, and the
-    /// capture must hold what the model is sent.
+    /// How long the recogniser took to answer the turn's end of speech, and
+    /// the turn's text, in the capture. The text is the turn's, not the last
+    /// final's: a recogniser that finalises in pieces sends several finals
+    /// per turn, and the capture must hold what the model is sent.
+    ///
+    /// The time runs from the latest end of speech handed to the recogniser
+    /// to this final, so it never contains the caller's speaking time. A
+    /// final that arrives before any end of speech (a recogniser that
+    /// endpoints by itself) has no such span: it is recorded without a
+    /// latency and with the reason, never as zero.
     fn record_final(&mut self, sink: &TurnSink<'_>) {
-        // No audio, no latency: a final for a turn that carried none is
-        // recorded without one, never as zero.
-        let stt_latency = self.audio_start.map(|t| t.elapsed());
+        let (stt_latency, missing) = match (self.audio_start, self.end_sent_at) {
+            // No audio, no latency: nothing was recognised.
+            (None, _) => (None, None),
+            (Some(_), Some(end)) => (Some(end.elapsed()), None),
+            (Some(_), None) => (None, Some(SttLatencyMissing::FinalPrecededCommit)),
+        };
         self.stt_latency = stt_latency;
+        self.stt_latency_missing = missing;
         if let Some(a) = sink.audit {
             a.record(crate::audit::AuditEvent::SttResult {
                 utterance_id: self.utterance_id,
@@ -787,6 +813,9 @@ impl Turn {
             });
         }
         self.audio_start = None;
+        self.end_sent_at = None;
+        self.stt_latency = None;
+        self.stt_latency_missing = None;
         sink.turn_detector.turn_ended();
     }
 
@@ -845,6 +874,7 @@ impl Turn {
             utterance_id: self.utterance_id,
             confidence,
             stt_latency: self.stt_latency.take(),
+            stt_latency_missing: self.stt_latency_missing.take(),
             source: crate::pipeline::types::UtteranceSource::default(),
             endpointing_latency: Some(endpointing_latency),
             inference_metrics: self
@@ -860,6 +890,7 @@ impl Turn {
         self.utterance_id += 1;
         self.dropped = 0;
         self.audio_start = None;
+        self.end_sent_at = None;
         sink.turn_detector.turn_ended();
         true
     }

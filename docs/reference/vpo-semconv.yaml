@@ -163,7 +163,13 @@ groups:
     attributes:
       - id: vpo.stt.processing_ms
         type: int
-        brief: "STT inference wall-time for the utterance. unit=ms"
+        brief: "Engine-measured wait from the end of speech being handed to the recogniser to its final transcript; absent when the final came first. unit=ms"
+      - id: vpo.stt.processing_anchor
+        type: string
+        brief: "Start anchor of processing_ms (end_of_speech); absent on captures that measured from the turn's first audio. unit=raw"
+      - id: vpo.stt.processing_missing_reason
+        type: string
+        brief: "Why processing_ms is absent on a spoken turn (final_preceded_commit). unit=raw"
       - id: vpo.stt.endpointing_ms
         type: int
         brief: "Delay from end-of-speech to STT cutoff decision. unit=ms"

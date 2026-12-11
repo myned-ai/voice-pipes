@@ -206,6 +206,7 @@ async fn process_utterance_llm_produces_tts_audio() {
         utterance_id: 1,
         confidence: Some(0.95),
         stt_latency: None,
+        stt_latency_missing: None,
         endpointing_latency: None,
         source: voice_pipes::pipeline::UtteranceSource::default(),
         inference_metrics: None,
