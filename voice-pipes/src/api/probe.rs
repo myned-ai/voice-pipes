@@ -18,7 +18,7 @@
 //! with live sessions for the same threads, and refusing is louder than
 //! queueing.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Json;
@@ -127,7 +127,8 @@ pub struct SttProbeResponse {
     pub input_duration_ms: u64,
     pub processing_ms: f64,
     /// Audio seconds per wall second. Below 1.0 means slower than real time.
-    pub rtfx: f64,
+    /// `null` when no processing time was measured.
+    pub rtfx: Option<f64>,
     /// True when the transcript holds no alphanumeric character -- speech went
     /// in and nothing came back. Called out here so a caller does not have to
     /// eyeball `".."` and decide what it means.
@@ -140,7 +141,9 @@ pub struct TtsProbeResponse {
     pub chars: usize,
     pub audio_duration_ms: u64,
     pub synthesis_ms: f64,
-    pub rtf: f64,
+    /// Synthesis time over audio duration. `null` when no audio came back:
+    /// there is no ratio to report, and `0` would read as instant.
+    pub rtf: Option<f64>,
     pub sample_rate: u32,
     /// Name of the synthesised audio, fetchable via
     /// `GET /debug/probe/audio/{name}`. Not inlined: a reply of any length
@@ -214,10 +217,17 @@ fn fixture_path(name: &str) -> Result<PathBuf, ProbeError> {
 }
 
 /// Resolve a probe's audio: a named fixture, or a WAV in the request body.
-fn load_audio(input: &AudioInput, body: &[u8]) -> Result<(Vec<i16>, u32), ProbeError> {
+///
+/// The file read and the decode run on the blocking pool: a fixture is a
+/// disk read and a body can be megabytes of samples, and neither belongs on
+/// a thread that is also carrying live sessions' audio.
+async fn load_audio(input: &AudioInput, body: &Bytes) -> Result<(Vec<i16>, u32), ProbeError> {
     if let Some(name) = &input.fixture {
         let path = fixture_path(name)?;
-        return read_wav_file(&path);
+        return off_the_runtime(move || {
+            crate::audio::wav_reader::read_wav(&path).map_err(|e| unreadable_wav(&e))
+        })
+        .await;
     }
     if body.is_empty() {
         return Err(err(
@@ -225,7 +235,7 @@ fn load_audio(input: &AudioInput, body: &[u8]) -> Result<(Vec<i16>, u32), ProbeE
             "supply ?fixture=<name> or a WAV file as the request body",
         ));
     }
-    let bytes = body;
+    let bytes = body.clone();
     if bytes.len() > MAX_AUDIO_BYTES {
         return Err(err(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -235,23 +245,27 @@ fn load_audio(input: &AudioInput, body: &[u8]) -> Result<(Vec<i16>, u32), ProbeE
             ),
         ));
     }
-    // Written to a temp file because the WAV reader takes a path. Removed
-    // before returning either way.
-    let tmp = std::env::temp_dir().join(format!("vp-probe-{}.wav", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, bytes).map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("temp write: {e}"),
-        )
-    })?;
-    let out = read_wav_file(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    out
+    // Decoded where it lies: the caller's bytes never touch the disk.
+    off_the_runtime(move || {
+        crate::audio::wav_reader::read_wav_bytes(&bytes).map_err(|e| unreadable_wav(&e))
+    })
+    .await
 }
 
-fn read_wav_file(path: &Path) -> Result<(Vec<i16>, u32), ProbeError> {
-    let frame = crate::audio::wav_reader::read_wav(path)
-        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("cannot read WAV: {e}")))?;
+fn unreadable_wav(error: &anyhow::Error) -> ProbeError {
+    err(StatusCode::BAD_REQUEST, format!("cannot read WAV: {error}"))
+}
+
+/// Run a blocking WAV read on the blocking pool and hand back its samples.
+async fn off_the_runtime(
+    read: impl FnOnce() -> Result<crate::audio::AudioFrame, ProbeError> + Send + 'static,
+) -> Result<(Vec<i16>, u32), ProbeError> {
+    let frame = tokio::task::spawn_blocking(read).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("reading the audio did not finish: {e}"),
+        )
+    })??;
     Ok((frame.samples, frame.sample_rate))
 }
 
@@ -269,7 +283,7 @@ fn is_empty_transcript(text: &str) -> bool {
 /// here without anyone editing a UI.
 pub async fn probe_fixtures() -> Result<Json<serde_json::Value>, ProbeError> {
     let path = fixture_dir().join("manifest.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| {
+    let text = tokio::fs::read_to_string(&path).await.map_err(|e| {
         err(
             StatusCode::NOT_FOUND,
             format!("no fixture manifest at {}: {e}", path.display()),
@@ -284,6 +298,14 @@ pub async fn probe_fixtures() -> Result<Json<serde_json::Value>, ProbeError> {
 
 /// Prefix every probe-written audio file carries.
 const PROBE_AUDIO_PREFIX: &str = "probe-tts-";
+
+/// `numerator / denominator`, or `None` when the denominator is not a
+/// positive number. A ratio over nothing is missing, not 0: an `rtf` of 0
+/// reads as instant synthesis and an `rtfx` of 0 as a recogniser that never
+/// finished.
+fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
+    (denominator > 0.0).then(|| numerator / denominator)
+}
 
 /// Is `name` exactly a file the TTS probe could have written?
 ///
@@ -360,7 +382,7 @@ pub async fn probe_vad(
     body: Bytes,
 ) -> Result<Json<ApiResponse<VadProbeResponse>>, ProbeError> {
     let _permit = permit()?;
-    let (samples, sample_rate) = load_audio(&input, &body)?;
+    let (samples, sample_rate) = load_audio(&input, &body).await?;
     if sample_rate == 0 || samples.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "audio is empty"));
     }
@@ -397,13 +419,7 @@ pub async fn probe_vad(
     let input = samples.clone();
     tokio::spawn(async move {
         for chunk in samples.chunks(frame) {
-            let c = AudioChunk {
-                samples: chunk.to_vec(),
-                sample_rate,
-                channels: 1,
-                is_end_of_utterance: false,
-                ..Default::default()
-            };
+            let c = AudioChunk::audio(chunk.to_vec(), sample_rate);
             if raw_tx.send(c).await.is_err() {
                 return;
             }
@@ -553,7 +569,7 @@ pub async fn probe_stt(
     body: Bytes,
 ) -> Result<Json<ApiResponse<SttProbeResponse>>, ProbeError> {
     let _permit = permit()?;
-    let (samples, sample_rate) = load_audio(&input, &body)?;
+    let (samples, sample_rate) = load_audio(&input, &body).await?;
     if samples.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "audio is empty"));
     }
@@ -595,11 +611,7 @@ pub async fn probe_stt(
         transcript,
         input_duration_ms,
         processing_ms,
-        rtfx: if processing_ms > 0.0 {
-            input_duration_ms as f64 / processing_ms
-        } else {
-            0.0
-        },
+        rtfx: ratio(input_duration_ms as f64, processing_ms),
     })))
 }
 
@@ -660,11 +672,7 @@ pub async fn probe_tts(
         chars: input.text.chars().count(),
         audio_duration_ms,
         synthesis_ms,
-        rtf: if audio_duration_ms > 0 {
-            synthesis_ms / audio_duration_ms as f64
-        } else {
-            0.0
-        },
+        rtf: ratio(synthesis_ms, audio_duration_ms as f64),
         sample_rate: frame.sample_rate,
         audio_file,
     })))
@@ -721,154 +729,5 @@ pub async fn probe_llm(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_transcript_of_punctuation_counts_as_empty() {
-        // The exact shape a recogniser returns when it was handed speech and
-        // found no words in it.
-        for t in ["..", "", "   ", "...", "?!", "—"] {
-            assert!(is_empty_transcript(t), "{t:?} should count as empty");
-        }
-        for t in ["hello", "42", "o, how are you?"] {
-            assert!(!is_empty_transcript(t), "{t:?} should not count as empty");
-        }
-    }
-
-    #[test]
-    fn silence_before_speech_is_not_counted_as_lost_speech() {
-        // The false alarm this replaced: a recording with a second of quiet
-        // before the speaker began was reported as "900 ms cut from the
-        // front of the utterance -- enough to lose the first word", because
-        // the probe counted dropped audio rather than dropped speech. Here,
-        // fifty frames of room tone precede an utterance and none of it is
-        // speech.
-        let mut rms = vec![0.002; 50];
-        rms.extend(vec![0.2; 40]);
-        assert_eq!(speech_frames_dropped(&rms, 0, 50, 90), 0);
-    }
-
-    #[test]
-    fn speech_dropped_before_the_onset_is_counted() {
-        // The detector fired late: twelve frames of the word's quiet start
-        // were dropped before forwarding began.
-        let mut rms = vec![0.002; 30];
-        rms.extend(vec![0.05; 12]); // "the", unstressed but plainly speech
-        rms.extend(vec![0.3; 40]); // what the detector caught
-        assert_eq!(speech_frames_dropped(&rms, 0, 42, 82), 12);
-    }
-
-    #[test]
-    fn a_hot_microphone_s_room_tone_is_not_speech() {
-        // Room tone that clears the absolute floor but is a small fraction of
-        // the utterance's level is still room tone.
-        let mut rms = vec![0.015; 30];
-        rms.extend(vec![0.4; 40]);
-        assert_eq!(speech_frames_dropped(&rms, 0, 30, 70), 0);
-    }
-
-    #[test]
-    fn forwarded_audio_is_located_exactly_in_the_input() {
-        let frame = 320;
-        let mut input = vec![0i16; frame * 10];
-        for (i, s) in input[frame * 6..frame * 7].iter_mut().enumerate() {
-            *s = i as i16 + 1;
-        }
-        let run = vec![input[frame * 6..frame * 7].to_vec()];
-        assert_eq!(locate(&input, frame, &run, 0), Some(6));
-        assert_eq!(
-            locate(&input, frame, &run, 7),
-            None,
-            "search must honour `from`"
-        );
-    }
-
-    #[test]
-    fn pre_roll_over_digital_silence_is_not_placed_at_the_start() {
-        // Twenty silent frames, then speech from frame 20. The filter forwards
-        // five frames of pre-roll (all zeros) and then the speech. Matching the
-        // first chunk alone finds a zero frame at 0; the run occurs only at 15.
-        let frame = 320;
-        let mut input = vec![0i16; frame * 30];
-        for s in &mut input[frame * 20..] {
-            *s = 1000;
-        }
-        let run: Vec<Vec<i16>> = (15..25)
-            .map(|f| input[f * frame..(f + 1) * frame].to_vec())
-            .collect();
-        assert_eq!(locate(&input, frame, &run, 0), Some(15));
-    }
-
-    #[test]
-    fn only_files_the_tts_probe_writes_can_be_fetched() {
-        // The route reads from the tap store, which also holds captures; the
-        // name must be exactly the shape the probe produces.
-        let ok = format!("probe-tts-{}.wav", uuid::Uuid::new_v4());
-        assert!(is_probe_audio_name(&ok));
-        for bad in [
-            "probe-tts-.wav",
-            "probe-tts-not-a-uuid.wav",
-            "session_audio.wav",
-            "../probe-tts-00000000-0000-0000-0000-000000000000.wav",
-            "probe-tts-00000000-0000-0000-0000-000000000000.wav.txt",
-            "probe-tts-00000000-0000-0000-0000-000000000000",
-        ] {
-            assert!(!is_probe_audio_name(bad), "{bad:?} must not be servable");
-        }
-    }
-
-    #[test]
-    fn fixture_names_cannot_escape_the_fixture_directory() {
-        // The name builds a filesystem path from caller input.
-        for bad in [
-            "../secret",
-            "a/b",
-            "a\\b",
-            "..",
-            "",
-            "with space",
-            "semi;colon",
-        ] {
-            assert!(
-                fixture_path(bad).is_err(),
-                "{bad:?} should be rejected as a fixture name"
-            );
-        }
-    }
-
-    /// Writing one probe recording past the limit leaves the limit, and the
-    /// recording that goes is the oldest; other files in the store stay.
-    #[tokio::test]
-    async fn probe_recordings_are_kept_to_the_newest_few() {
-        let dir = std::env::temp_dir().join(format!("vp-probe-prune-{}", uuid::Uuid::new_v4()));
-        let store = crate::audit::store::LocalFsAuditStore::new(dir.clone());
-        let mut names = Vec::new();
-        for _ in 0..4 {
-            let name = format!("{PROBE_AUDIO_PREFIX}{}.wav", uuid::Uuid::new_v4());
-            crate::audit::store::AuditStore::put(&store, &name, b"RIFF")
-                .await
-                .unwrap();
-            names.push(name);
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        crate::audit::store::AuditStore::put(&store, "a-capture.wav", b"RIFF")
-            .await
-            .unwrap();
-
-        prune_probe_audio(&store, 3).await;
-
-        let left: Vec<String> = crate::audit::store::AuditStore::list(&store, "")
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|b| b.key)
-            .collect();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(!left.contains(&names[0]), "the oldest stayed: {left:?}");
-        for kept in &names[1..] {
-            assert!(left.contains(kept), "{kept} went: {left:?}");
-        }
-        assert!(left.contains(&"a-capture.wav".to_string()), "{left:?}");
-    }
-}
+#[path = "tests/probe.rs"]
+mod tests;

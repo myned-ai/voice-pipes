@@ -100,7 +100,7 @@ impl TurnAnnotatorMetrics {
         }
         let mut v = self.latencies_ms.clone();
         v.sort_unstable();
-        Some(v[v.len() / 2])
+        v.get(v.len() / 2).copied()
     }
 
     fn latency_max(&self) -> Option<u64> {
@@ -433,9 +433,10 @@ impl Hub {
         } else {
             (samples.len() as u64 / u64::from(channels.max(1))) * 1000 / u64::from(sample_rate)
         };
-        if self.batch.is_none() {
-            let start_ms = *self.emitted(utterance_id);
-            self.batch = Some(Batch {
+        let start_ms = *self.emitted(utterance_id);
+        *self.emitted(utterance_id) += chunk_ms;
+        let (release, threshold_hit) = {
+            let batch = self.batch.get_or_insert_with(|| Batch {
                 utterance_id,
                 sample_rate,
                 channels,
@@ -443,10 +444,6 @@ impl Hub {
                 start_ms,
                 first_released: false,
             });
-        }
-        *self.emitted(utterance_id) += chunk_ms;
-        let (release, threshold_hit) = {
-            let batch = self.batch.as_mut().expect("batch just ensured");
             batch.samples.extend_from_slice(&samples);
             let threshold = if batch.first_released {
                 self.cfg.batch_ms
@@ -565,8 +562,9 @@ impl Hub {
         while let Some(p) = self.pending.front()
             && now.duration_since(p.sent_at) >= timeout
         {
-            let p = self.pending.pop_front().expect("front exists");
-            self.record_failure(p.utterance_id);
+            let utterance_id = p.utterance_id;
+            self.pending.pop_front();
+            self.record_failure(utterance_id);
         }
     }
 

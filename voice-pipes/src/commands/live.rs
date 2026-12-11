@@ -428,22 +428,25 @@ pub async fn run_live(
                 &utterance,
                 proc_tx,
                 event_tx,
-                procs,
-                pipeline::empty_chain(),
-                tts,
-                None,
-                output_rate,
-                output_chunking,
                 cancel_proc,
-                utt_audit,
-                None,
-                std::sync::Arc::new(parking_lot::Mutex::new(pipeline::AudioLedger::default())),
-                // Live mode does not benchmark cold-start; opt out semantically
-                // by starting from `false` so every turn reports `cold_start = false`.
-                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                None,
-                live_sanitize_cfg,
-                None,
+                crate::pipeline::TurnContext {
+                    processors: procs,
+                    post_processors: pipeline::empty_chain(),
+                    tts,
+                    tts_session: None,
+                    output_rate,
+                    output_chunking,
+                    audit: utt_audit,
+                    pe_tx: None,
+                    ledger: std::sync::Arc::new(parking_lot::Mutex::new(
+                        pipeline::AudioLedger::default(),
+                    )), // Live mode does not benchmark cold-start; opt out semantically
+                    // by starting from `false` so every turn reports `cold_start = false`.
+                    tts_cold_start: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    spec_manager: None,
+                    sanitize_cfg: live_sanitize_cfg,
+                    default_tts_hints: None,
+                },
             )
             .await;
         });

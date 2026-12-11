@@ -17,7 +17,7 @@ mod error_policy;
 mod registry;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub use auto_degrade::{AutoDegradeConfig, AutoDegrader};
 pub use error_policy::{ErrorAction, classify_streaming_error};

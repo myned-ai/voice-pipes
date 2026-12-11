@@ -8,7 +8,7 @@ use axum::Router;
 use tracing::{info, warn};
 
 use crate::api;
-use crate::api::types::{OrchestratorConfig, OrchestratorState};
+use crate::api::types::{OrchestratorConfig, OrchestratorState, SessionStoreProvider};
 #[cfg(feature = "session-sqlite")]
 use crate::audit::store::SqliteSessionStore;
 use crate::audit::store::{
@@ -17,23 +17,22 @@ use crate::audit::store::{
 
 // ── Orchestrate: orchestrator node ──────────────────────────
 
-/// Build the session/turn store from config. Unknown provider strings
-/// are a hard error (falling through to in-memory on a typo would silently
-/// lose history on restart), and a `SQLite` open failure is fatal rather than a
-/// silent degrade to in-memory.
+/// Build the session/turn store from config. A `SQLite` open failure is fatal
+/// rather than a silent degrade to in-memory. (A provider name outside the
+/// set never gets here: reading the config refuses it.)
 fn build_session_store(
     store_cfg: &crate::api::types::SessionPersistenceConfig,
     max_sessions: usize,
 ) -> Result<Arc<dyn crate::audit::store::SessionStore>, anyhow::Error> {
-    let store: Arc<dyn crate::audit::store::SessionStore> = match store_cfg.provider.as_str() {
+    let store: Arc<dyn crate::audit::store::SessionStore> = match store_cfg.provider {
         #[cfg(not(feature = "session-sqlite"))]
-        "sqlite" => {
+        SessionStoreProvider::Sqlite => {
             return Err(anyhow::anyhow!(
                 "sessions.store.provider \"sqlite\" needs a build with the `session-sqlite` feature"
             ));
         }
         #[cfg(feature = "session-sqlite")]
-        "sqlite" => {
+        SessionStoreProvider::Sqlite => {
             let path = store_cfg.path.as_deref().unwrap_or("sessions.db");
             let store =
                 SqliteSessionStore::new(PathBuf::from(path), max_sessions).map_err(|e| {
@@ -41,18 +40,25 @@ fn build_session_store(
                 })?;
             Arc::new(store)
         }
-        "fs" => {
+        SessionStoreProvider::Fs => {
             let dir = store_cfg.path.as_deref().unwrap_or("sessions_store/");
             Arc::new(FsSessionStore::new(PathBuf::from(dir), max_sessions))
         }
-        "memory" => Arc::new(InMemorySessionStore::new(max_sessions)),
-        other => {
-            return Err(anyhow::anyhow!(
-                "unknown sessions.store.provider \"{other}\"; expected \"memory\", \"fs\", or \"sqlite\""
-            ));
-        }
+        SessionStoreProvider::Memory => Arc::new(InMemorySessionStore::new(max_sessions)),
     };
     Ok(store)
+}
+
+/// Read the orchestrator file (or the defaults), apply the environment
+/// overrides and refuse a config the orchestrator cannot run with.
+fn load_config(path: Option<&std::path::Path>) -> Result<OrchestratorConfig, anyhow::Error> {
+    let mut config = match path {
+        Some(path) => toml::from_str(&std::fs::read_to_string(path)?)?,
+        None => OrchestratorConfig::default(),
+    };
+    config.dispatch.admission.apply_env_overrides();
+    config.validate()?;
+    Ok(config)
 }
 
 /// Run the orchestrator node.
@@ -69,14 +75,7 @@ pub async fn run_orchestrate<F>(
 where
     F: FnOnce(&OrchestratorConfig) -> Vec<Router<Arc<OrchestratorState>>>,
 {
-    let mut config: OrchestratorConfig = if let Some(path) = config_path {
-        let text = std::fs::read_to_string(&path)?;
-        let cfg: OrchestratorConfig = toml::from_str(&text)?;
-        cfg
-    } else {
-        OrchestratorConfig::default()
-    };
-    config.dispatch.admission.apply_env_overrides();
+    let mut config = load_config(config_path.as_deref())?;
 
     if let Ok(cwd) = std::env::current_dir() {
         if config.captures_dir.is_relative() {
@@ -130,6 +129,7 @@ where
         tap_store: None,
         start_time: Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     });
 
     // Background task: mark silent workers dead, then remove them.
@@ -144,6 +144,7 @@ where
                 chrono::Duration::seconds(heartbeat_timeout as i64),
                 chrono::Duration::seconds(dead_grace as i64),
             );
+            api::orchestrator::admission::release_sessions_of_gone_workers(&reaper_state);
             api::orchestrator::admission::promote_queued_tickets(&reaper_state);
         }
     });
@@ -158,6 +159,8 @@ where
         api::auth::SurfaceAuth::resolve(&auth_cfg.admin_token_env, "orchestrator admin API");
     let internal_auth =
         api::auth::SurfaceAuth::resolve(&auth_cfg.internal_token_env, "orchestrator internal API");
+    // The orchestrator signs client JWTs with this secret.
+    api::jwt::check_secret_env(&auth_cfg.client_jwt_secret_env)?;
     admin_auth.enforce_required(auth_cfg.required)?;
     internal_auth.enforce_required(auth_cfg.required)?;
     admin_auth.log_status();
@@ -175,7 +178,7 @@ where
     // CORS sits outside auth so preflights (which carry no token) are
     // answered; the internal surface is never called from a browser and is
     // unaffected by it.
-    let cors = api::orchestrator::build_cors(&state.config.cors_origins);
+    let cors = api::orchestrator::build_cors(&state.config.cors_origins)?;
     let app = admin_router.merge(internal_router).layer(cors);
 
     let (listener, actual_port) =

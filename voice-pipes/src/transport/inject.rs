@@ -72,7 +72,10 @@ pub async fn inject_audio_file(
     let source_str = source.display().to_string();
     info!(source = %source_str, speed, "starting audio injection");
 
-    let frame = read_wav(source)?;
+    // The whole file is read and decoded at once; keep that off the thread
+    // the session's own audio runs on.
+    let path = source.to_path_buf();
+    let frame = tokio::task::spawn_blocking(move || read_wav(&path)).await??;
 
     let sample_rate = frame.sample_rate;
     let channels = frame.channels;

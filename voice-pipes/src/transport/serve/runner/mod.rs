@@ -3,8 +3,9 @@
 //! Wires transport sessions into the voice pipeline, providing the
 //! full audio round-trip: client audio -> STT -> LLM -> TTS -> client audio.
 
-pub mod context;
-pub mod utils;
+pub(super) mod context;
+pub(super) mod utils;
+mod warmup;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,6 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::audit::streaming::AuditEvent;
-use crate::component::HealthStatus;
 use crate::pipeline;
 use crate::pipeline::events::PipelineEvent;
 use crate::transport::session::TransportSession;
@@ -30,15 +30,64 @@ use super::turn::{self, TurnTracker};
 use context::ClassicSessionContext;
 use utils::effective_output_chunking;
 
-/// RAII guard that decrements `TransportState::active_sessions` on drop, so the
-/// live-session count is corrected even if the runner panics.
-struct ActiveSessionGuard {
+/// One counted place among the worker's live sessions.
+///
+/// Taking it increments `TransportState::active_sessions`; dropping it
+/// decrements, so the count is corrected even if the runner panics (a manual
+/// decrement after the await was skipped on any panic and burned the slot
+/// until `/readyz` rejected everything).
+#[derive(Debug)]
+pub struct SessionSlot {
     state: Arc<TransportState>,
 }
 
-impl Drop for ActiveSessionGuard {
+impl SessionSlot {
+    /// Reserve a slot only while the worker is under `max_sessions`.
+    ///
+    /// The check and the increment are one atomic step. A handler that read
+    /// the count and left the increment to the session let a burst of
+    /// upgrades all pass the check and run past the cap.
+    pub fn try_reserve(state: &Arc<TransportState>) -> Option<Self> {
+        let max = state.max_sessions;
+        let mut seen = state.active_sessions.load(Ordering::Acquire);
+        // A compare-and-swap loop: it retries only when another upgrade
+        // changed the count between the read and the write.
+        loop {
+            if seen >= max {
+                return None;
+            }
+            match state.active_sessions.compare_exchange_weak(
+                seen,
+                seen + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self::counted(state)),
+                Err(now) => seen = now,
+            }
+        }
+    }
+
+    /// Take a slot whatever the count: for callers that admit sessions by
+    /// their own rule (an in-process transport, a test).
+    pub fn take(state: &Arc<TransportState>) -> Self {
+        state.active_sessions.fetch_add(1, Ordering::AcqRel);
+        Self::counted(state)
+    }
+
+    fn counted(state: &Arc<TransportState>) -> Self {
+        if let Some(notify) = &state.active_sessions_notify {
+            notify.notify_one();
+        }
+        Self {
+            state: Arc::clone(state),
+        }
+    }
+}
+
+impl Drop for SessionSlot {
     fn drop(&mut self) {
-        self.state.active_sessions.fetch_sub(1, Ordering::Relaxed);
+        self.state.active_sessions.fetch_sub(1, Ordering::AcqRel);
         if let Some(notify) = &self.state.active_sessions_notify {
             notify.notify_one();
         }
@@ -52,6 +101,20 @@ impl Drop for ActiveSessionGuard {
 /// Exits when the transport connection closes or an unrecoverable
 /// error occurs.
 pub async fn run_session(session: Box<dyn TransportSession + Send>, state: Arc<TransportState>) {
+    let slot = SessionSlot::take(&state);
+    run_session_in(session, state, slot).await;
+}
+
+/// [`run_session`] in a slot the caller already holds: a network handler
+/// reserves it with [`SessionSlot::try_reserve`] before it accepts the
+/// upgrade, so the session cap holds under a burst.
+pub async fn run_session_in(
+    session: Box<dyn TransportSession + Send>,
+    state: Arc<TransportState>,
+    slot: SessionSlot,
+) {
+    // Held to the end of the session, panic unwind included.
+    let _slot = slot;
     // Pre-handshake transport-layer id, used only for early diagnostics
     // before we've negotiated the canonical session_id from the session
     // store.  The orchestrator and capture artefacts both key off the
@@ -61,17 +124,6 @@ pub async fn run_session(session: Box<dyn TransportSession + Send>, state: Arc<T
     // captures dir on disk.
     let transport_id = session.metadata().session_id.clone();
     let tenant_id = session.metadata().tenant_id.clone();
-    // RAII guard: increment now, decrement on drop -- including a panic unwind
-    // inside the runner. Previously a manual `fetch_sub` after the await was
-    // skipped on any panic (an `.expect()` or a poisoned ledger lock), which
-    // permanently burned a capacity slot until `/readyz` rejected everything.
-    state.active_sessions.fetch_add(1, Ordering::Relaxed);
-    if let Some(notify) = &state.active_sessions_notify {
-        notify.notify_one();
-    }
-    let _active_guard = ActiveSessionGuard {
-        state: Arc::clone(&state),
-    };
 
     // ── Dispatch: classic STT/LLM/TTS vs. realtime S2S ──────
     //
@@ -221,6 +273,11 @@ async fn run_session_inner(
     else {
         return (None, Ok(Vec::new()));
     };
+    // Cancelled on every way out of this function. The duration watchdog and
+    // the pump wait on this token, and the watchdog holds an `out_tx` clone
+    // that keeps the pacer alive: without this, a session that ended by
+    // itself left them running until the session duration limit.
+    let _pump_cancel_on_exit = pump_cancel.clone().drop_guard();
 
     // Precondition: what the session needs depends on its mode, not on the
     // engine. `SessionMode::TextInVoiceOut` and `Text` take no audio input, so
@@ -493,6 +550,7 @@ async fn run_session_inner(
     // fresh session, so the first turn of each rep is the cold one).
     let tts_cold_start: std::sync::Arc<std::sync::atomic::AtomicBool> =
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let tts_only_gate = utils::TtsOnlyGate::default();
 
     // ── Open stateful TTS session ───────────────────────────
     let tts_provider = Arc::clone(&tts_root);
@@ -515,6 +573,29 @@ async fn run_session_inner(
         }
     };
 
+    // Reclaim the inbound receiver before saying `Listening`. Until this
+    // point a drain task has been discarding the client's audio (and
+    // holding its other frames, which come back first here); a client told
+    // it is being listened to while that task still ran lost whatever it
+    // said in between, which for a short utterance is all of it.
+    let mut in_rx = match drain.finish().await {
+        Ok(rx) => rx,
+        Err(join_err) => {
+            warn!(
+                session_id = %session_id,
+                error = %join_err,
+                "setup drain task panicked; closing session"
+            );
+            drop(out_tx);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
+            pump_cancel.cancel();
+            return (
+                Some(session_id),
+                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
+            );
+        }
+    };
+
     // Announce the initial `Listening` state right after `SessionReady` and
     // before spawning background warm-up tasks, so startup ordering is
     // deterministic and mirrors the realtime runner.
@@ -525,199 +606,71 @@ async fn run_session_inner(
         .await;
 
     // ── Component warm-ups ──────────────────────────────────
-    // Spawn STT / LLM / TTS warm-ups in parallel as background tasks.
-    // Goal: amortise the cold-start tax (TLS handshake + provider-side
-    // model load + voice-model load) off the user's first turn.  Each
-    // task is fire-and-forget -- the orchestration loop starts immediately
-    // and races against the first audio frame.  Per-component elapsed
-    // time is emitted as a `warmup_completed` audit trace event so the
-    // diagnostic report can show whether utt-0 actually overlapped a
-    // pending warm-up.  Default no-op trait impls mean providers without
-    // a meaningful warm-up cost effectively nothing.
-    fn emit_warmup(
-        audit: &Option<crate::audit::StreamingAuditSink>,
-        component: &str,
-        provider: &str,
-        elapsed_ms: u64,
-        ok: bool,
-        err: Option<String>,
-    ) {
-        if let Some(a) = audit {
-            a.record(crate::audit::AuditEvent::Trace(
-                crate::audit::TraceEvent::new(
-                    component,
-                    "warmup_completed",
-                    serde_json::json!({
-                        "component": component,
-                        "provider": provider,
-                        "elapsed_ms": elapsed_ms,
-                        "ok": ok,
-                        "error": err,
-                    }),
-                ),
-            ));
-        }
-    }
+    // Warm the STT, the TTS and the text processors in parallel, in the
+    // background, so the cold-start cost (TLS handshake, provider-side model
+    // load) is not paid on the user's first turn. The orchestration loop
+    // starts at once and races against the first audio frame; what each
+    // warm-up took goes to the capture (see `warmup`). A provider with
+    // nothing to warm has a no-op `warm_up` and costs nothing.
+    let warm = warmup::Reporter {
+        session_id: session_id.clone(),
+        out_tx: out_tx.clone(),
+        audit: streaming_audit.clone(),
+    };
 
     // Skipped entirely for text-input modes, which have no STT to warm.
     if let Some(stt_root) = stt_root.as_ref() {
-        // STT warm-up. A provider whose warm-up is per process was warmed by
-        // the worker at start and must not be warmed here, where it would
-        // hold an inference set against the caller's first utterance.
-        let stt_provider = Arc::clone(stt_root);
-        if stt_provider.warm_up_scope() == crate::stt::WarmUpScope::PerProcess {
-            emit_warmup(&streaming_audit, "stt", &stt_name, 0, true, None);
+        // A provider whose warm-up is per process was warmed by the worker
+        // at start and must not be warmed here, where it would hold an
+        // inference set against the caller's first utterance.
+        if stt_root.warm_up_scope() == crate::stt::WarmUpScope::PerProcess {
+            warm.already_warm(&warmup::Stage::STT, &stt_name);
         } else {
-            let audit = streaming_audit.clone();
-            let stt_label = stt_name.clone();
-            let warm_session_id = session_id.clone();
-            let out_tx_warm = out_tx.clone();
+            let (stt, name, warm) = (Arc::clone(stt_root), stt_name.clone(), warm.clone());
             tokio::spawn(async move {
-                let t0 = std::time::Instant::now();
-                let res = stt_provider.warm_up().await;
-                let elapsed = t0.elapsed().as_millis() as u64;
-                let (ok, err) = match res {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(e.to_string())),
-                };
-                tracing::debug!(
-                    session_id = %warm_session_id,
-                    component = "stt",
-                    provider = %stt_label,
-                    elapsed_ms = elapsed,
-                    ok,
-                    "stt warm-up done"
-                );
-                if let Some(reason) = err.as_deref() {
-                    // A failed warm-up means the backend is unreachable/unloaded.
-                    // Flip the component Unhealthy (so /health reports it) and warn
-                    // the client at connect time instead of waiting for the first
-                    // turn to fail.
-                    if let Some(component) = stt_provider.as_component() {
-                        component.set_health(HealthStatus::unhealthy(format!(
-                            "warm-up failed: {reason}"
-                        )));
-                    }
-                    let _ = out_tx_warm
-                        .send(ServerMessage::Control(ServerControl::Error {
-                            code: ErrorCode::SttWarmupFailed,
-                            message: format!("STT provider '{stt_label}' is unavailable: {reason}"),
-                            severity: ErrorSeverity::Warning,
-                            turn_id: None,
-                            component: Some(ErrorComponent::Stt),
-                        }))
-                        .await;
-                } else if let Some(component) = stt_provider.as_component() {
-                    // Warm-up succeeded: clear a prior warm-up/connection Unhealthy
-                    // mark so a recovered backend is reflected in /health. Leave
-                    // Degraded/Healthy (owned by the auto-degrader) untouched.
-                    if component.health().state == crate::component::HealthState::Unhealthy {
-                        component.set_health(HealthStatus::healthy());
-                    }
-                }
-                emit_warmup(&audit, "stt", &stt_label, elapsed, ok, err);
+                let started = std::time::Instant::now();
+                let result = stt.warm_up().await;
+                warm.finished(
+                    &warmup::Stage::STT,
+                    &name,
+                    started,
+                    result,
+                    stt.as_component(),
+                )
+                .await;
             });
         }
     }
     {
-        // TTS warm-up
-        let tts_provider = Arc::clone(&tts_root);
-        let audit = streaming_audit.clone();
-        let tts_label = tts_name.clone();
-        let warm_session_id = session_id.clone();
-        let out_tx_warm = out_tx.clone();
+        let (tts, name, warm) = (Arc::clone(&tts_root), tts_name.clone(), warm.clone());
         tokio::spawn(async move {
-            let t0 = std::time::Instant::now();
-            let res = tts_provider.warm_up().await;
-            let elapsed = t0.elapsed().as_millis() as u64;
-            let (ok, err) = match res {
-                Ok(()) => (true, None),
-                Err(e) => (false, Some(e.to_string())),
-            };
-            tracing::debug!(
-                session_id = %warm_session_id,
-                component = "tts",
-                provider = %tts_label,
-                elapsed_ms = elapsed,
-                ok,
-                "tts warm-up done"
-            );
-            if let Some(reason) = err.as_deref() {
-                // See the STT warm-up above: surface an unreachable TTS backend
-                // (e.g. the VibeVoice sidecar not running) at connect time.
-                if let Some(component) = tts_provider.as_component() {
-                    component
-                        .set_health(HealthStatus::unhealthy(format!("warm-up failed: {reason}")));
-                }
-                let _ = out_tx_warm
-                    .send(ServerMessage::Control(ServerControl::Error {
-                        code: ErrorCode::TtsWarmupFailed,
-                        message: format!("TTS provider '{tts_label}' is unavailable: {reason}"),
-                        severity: ErrorSeverity::Warning,
-                        turn_id: None,
-                        component: Some(ErrorComponent::Tts),
-                    }))
-                    .await;
-            } else if let Some(component) = tts_provider.as_component() {
-                // See the STT warm-up above: clear a prior warm-up Unhealthy
-                // mark on recovery.
-                if component.health().state == crate::component::HealthState::Unhealthy {
-                    component.set_health(HealthStatus::healthy());
-                }
-            }
-            emit_warmup(&audit, "tts", &tts_label, elapsed, ok, err);
+            let started = std::time::Instant::now();
+            let result = tts.warm_up().await;
+            warm.finished(
+                &warmup::Stage::TTS,
+                &name,
+                started,
+                result,
+                tts.as_component(),
+            )
+            .await;
         })
     };
     {
-        // Text-processor / LLM chain warm-up.  session_processors is an
-        // Arc<Vec<...>>, so we can share it with the background task.
-        let procs = Arc::clone(&session_processors);
-        let audit = streaming_audit.clone();
-        let warm_session_id = session_id.clone();
-        let out_tx_warm = out_tx.clone();
+        // One after another: a chain's processors often share a backend.
+        let processors = Arc::clone(&session_processors);
         tokio::spawn(async move {
-            for proc in procs.iter() {
-                let name = proc.name().to_string();
-                let t0 = std::time::Instant::now();
-                let res = proc.warm_up().await;
-                let elapsed = t0.elapsed().as_millis() as u64;
-                let (ok, err) = match res {
-                    Ok(()) => (true, None),
-                    Err(e) => (false, Some(e.to_string())),
-                };
-                tracing::debug!(
-                    session_id = %warm_session_id,
-                    component = "llm",
-                    processor = %name,
-                    elapsed_ms = elapsed,
-                    ok,
-                    "llm warm-up done"
-                );
-                if let Some(reason) = err.as_deref() {
-                    // See the STT warm-up above: surface an unreachable LLM
-                    // backend at connect time rather than on the first turn.
-                    if let Some(component) = proc.as_component() {
-                        component.set_health(HealthStatus::unhealthy(format!(
-                            "warm-up failed: {reason}"
-                        )));
-                    }
-                    let _ = out_tx_warm
-                        .send(ServerMessage::Control(ServerControl::Error {
-                            code: ErrorCode::LlmWarmupFailed,
-                            message: format!("text processor '{name}' is unavailable: {reason}"),
-                            severity: ErrorSeverity::Warning,
-                            turn_id: None,
-                            component: Some(ErrorComponent::Llm),
-                        }))
-                        .await;
-                } else if let Some(component) = proc.as_component() {
-                    // See the STT warm-up above: clear a prior warm-up Unhealthy
-                    // mark on recovery.
-                    if component.health().state == crate::component::HealthState::Unhealthy {
-                        component.set_health(HealthStatus::healthy());
-                    }
-                }
-                emit_warmup(&audit, "llm", &name, elapsed, ok, err);
+            for processor in processors.iter() {
+                let started = std::time::Instant::now();
+                let result = processor.warm_up().await;
+                warm.finished(
+                    &warmup::Stage::LLM,
+                    processor.name(),
+                    started,
+                    result,
+                    processor.as_component(),
+                )
+                .await;
             }
         })
     };
@@ -748,26 +701,6 @@ async fn run_session_inner(
     if let Some(ref manager) = spec_manager {
         manager.start_turn().await;
     }
-
-    // Setup complete: reclaim the inbound receiver from the drain task,
-    // with any messages the client sent during setup put back in front.
-    let mut in_rx = match drain.finish().await {
-        Ok(rx) => rx,
-        Err(join_err) => {
-            warn!(
-                session_id = %session_id,
-                error = %join_err,
-                "setup drain task panicked; closing session"
-            );
-            drop(out_tx);
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
-            pump_cancel.cancel();
-            return (
-                Some(session_id),
-                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
-            );
-        }
-    };
 
     // Optional opening greeting configured under `[agent] greeting = "..."`:
     // fired once on the first loop iteration via the canonical `agent_say` path.
@@ -978,7 +911,7 @@ async fn run_session_inner(
                     Some(ClientMessage::Control(ClientControl::TtsOnlySynthesize {
                         id, text, language, voice,
                     })) => {
-                        ctx.handle_tts_only_synthesize(id, text, language, voice, &tts_cold_start, state);
+                        ctx.handle_tts_only_synthesize(id, text, language, voice, &tts_cold_start, &tts_only_gate, state);
                     }
                     Some(ClientMessage::Control(ClientControl::Say { text, interrupt })) => {
                         if text.trim().is_empty() {
@@ -1005,18 +938,7 @@ async fn run_session_inner(
                     }
                     Some(ClientMessage::Control(ClientControl::CommitInput)) => {
                         debug!(session_id = %session_id, "client commit_input received");
-                        let eou = crate::pipeline::AudioChunk {
-                            samples: Vec::new(),
-                            sample_rate: client_sample_rate,
-                            channels: 1,
-                            is_end_of_utterance: true,
-                            caption: None,
-                            utterance_id: 0,
-                            full_text: None,
-                            extras: None,
-                            last_speech_at: None,
-                            synth_duration: None,
-                        };
+                        let eou = crate::pipeline::AudioChunk::sentinel(client_sample_rate);
                         ctx.handle_audio(eou, session_mode).await;
                     }
                     Some(ClientMessage::Control(ClientControl::ClearInput)) => {
@@ -1067,7 +989,7 @@ async fn run_session_inner(
                     let _ = out_tx
                         .send(ServerMessage::Control(ServerControl::UtteranceDropped {
                             utterance_id,
-                            reason,
+                            reason: reason.as_str().to_string(),
                             audio_ms,
                         }))
                         .await;

@@ -10,7 +10,7 @@ use crate::audit::store::{AuditStore, StoredBlob};
 
 // ── Helpers ─────────────────────────────────────────────────
 
-pub fn worker_counts(state: &OrchestratorState) -> (usize, usize, usize, usize, usize) {
+pub(crate) fn worker_counts(state: &OrchestratorState) -> (usize, usize, usize, usize, usize) {
     let mut total = 0usize;
     let mut active = 0usize;
     let mut initializing = 0usize;
@@ -28,7 +28,7 @@ pub fn worker_counts(state: &OrchestratorState) -> (usize, usize, usize, usize, 
     (total, active, initializing, draining, dead)
 }
 
-pub fn compute_histogram(values: &[u64]) -> HistogramSummary {
+pub(crate) fn compute_histogram(values: &[u64]) -> HistogramSummary {
     if values.is_empty() {
         return HistogramSummary::default();
     }
@@ -36,18 +36,26 @@ pub fn compute_histogram(values: &[u64]) -> HistogramSummary {
     sorted.sort_unstable();
     let len = sorted.len();
     let sum: u64 = sorted.iter().sum();
+    // The value `percent` of the way up the sorted samples, clamped to the
+    // last one.
+    let at = |percent: usize| {
+        sorted
+            .get((len * percent / 100).min(len - 1))
+            .copied()
+            .unwrap_or_default()
+    };
 
     HistogramSummary {
-        p50: sorted[len * 50 / 100],
-        p90: sorted[len * 90 / 100],
-        p99: sorted[(len * 99 / 100).min(len - 1)],
+        p50: at(50),
+        p90: at(90),
+        p99: at(99),
         mean: sum / len as u64,
-        min: sorted[0],
-        max: sorted[len - 1],
+        min: at(0),
+        max: at(100),
     }
 }
 
-pub fn parse_audit_blobs(
+pub(crate) fn parse_audit_blobs(
     blobs: &[StoredBlob],
     session_filter: Option<&str>,
     type_filter: Option<&str>,
@@ -88,7 +96,7 @@ pub fn parse_audit_blobs(
     items
 }
 
-pub fn parse_tap_blobs(
+pub(crate) fn parse_tap_blobs(
     blobs: &[StoredBlob],
     label_filter: Option<&str>,
     tag_filter: Option<&str>,
@@ -100,14 +108,14 @@ pub fn parse_tap_blobs(
         // Parse: {seq:04}_{label}_{tag}_{rate}hz.wav
         let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
         let parts: Vec<&str> = stem.split('_').collect();
-        if parts.len() < 4 {
+        let [sequence, label, tag, rate, ..] = parts.as_slice() else {
             continue;
-        }
+        };
 
-        let sequence: u64 = parts[0].parse().unwrap_or(0);
-        let label = parts[1].to_string();
-        let tag = parts[2].to_string();
-        let rate_str = parts[3].trim_end_matches("hz");
+        let sequence: u64 = sequence.parse().unwrap_or(0);
+        let label = (*label).to_string();
+        let tag = (*tag).to_string();
+        let rate_str = rate.trim_end_matches("hz");
         let sample_rate: u32 = rate_str.parse().unwrap_or(0);
 
         if let Some(lf) = label_filter
@@ -136,7 +144,7 @@ pub fn parse_tap_blobs(
     items
 }
 
-pub async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
+pub(crate) async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
     if key.contains("..") {
         return (
             StatusCode::BAD_REQUEST,
@@ -174,18 +182,15 @@ pub async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
             ))),
         )
             .into_response(),
+        // The store refuses a malformed key; that is the caller's mistake,
+        // not a server failure.
+        Err(crate::audit::store::AuditStoreError::InvalidKey { .. }) => (
+            StatusCode::BAD_REQUEST,
+            Json(ApiResponse::<()>::bad_request("Invalid filename")),
+        )
+            .into_response(),
         Err(e) => {
-            // The store refuses malformed keys with a validation error;
-            // that is the caller's mistake, not a server failure.
-            let msg = e.to_string();
-            if msg.contains("invalid blob key") {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(ApiResponse::<()>::bad_request("Invalid filename")),
-                )
-                    .into_response();
-            }
-            tracing::warn!(key, error = %msg, "blob read failed");
+            tracing::warn!(key, error = %e, "blob read failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(ApiResponse::<()>::internal_error("blob read failed")),
@@ -196,7 +201,7 @@ pub async fn serve_blob(store: &dyn AuditStore, key: &str) -> Response {
 }
 
 /// Recursively compare two JSON values, collecting all leaf differences.
-pub fn collect_diffs(
+pub(crate) fn collect_diffs(
     prefix: &str,
     a: &serde_json::Value,
     b: &serde_json::Value,

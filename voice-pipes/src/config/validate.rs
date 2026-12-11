@@ -6,12 +6,12 @@ use super::types::{ConfigError, ConfigErrorKind, PipelineConfig, RealtimeProvide
 /// Longest system prompt, persona instruction or idle message accepted
 /// from the config. These strings go into every request or session; a
 /// longer body of material belongs in `knowledge_base_path`.
-pub const MAX_PROMPT_BYTES: usize = 32 * 1024;
+pub(super) const MAX_PROMPT_BYTES: usize = 32 * 1024;
 /// Caps on repeated tables that are instantiated per session.
-pub const MAX_TEXT_PROCESSORS: usize = 16;
-pub const MAX_POST_PROCESSORS: usize = 16;
-pub const MAX_AUDIO_FILTERS: usize = 16;
-pub const MAX_STATIC_CLIENT_TOOLS: usize = 64;
+pub(super) const MAX_TEXT_PROCESSORS: usize = 16;
+pub(super) const MAX_POST_PROCESSORS: usize = 16;
+pub(super) const MAX_AUDIO_FILTERS: usize = 16;
+pub(super) const MAX_STATIC_CLIENT_TOOLS: usize = 64;
 
 /// Validate a merged config. Returns a list of errors (empty = valid).
 pub fn validate(cfg: &PipelineConfig) -> Vec<ConfigError> {
@@ -305,13 +305,13 @@ fn check_grading(cfg: &PipelineConfig, errors: &mut Vec<ConfigError>) {
                 .iter()
                 .filter_map(|(n, v)| v.map(|v| (*n, v)))
                 .collect();
-            for pair in set.windows(2) {
-                if pair[0].1 >= pair[1].1 {
+            for (lower, upper) in set.iter().zip(set.iter().skip(1)) {
+                if lower.1 >= upper.1 {
                     errors.push(ConfigError::new(
-                        format!("grading.levels.{}", pair[1].0),
+                        format!("grading.levels.{}", upper.0),
                         format!(
                             "must be greater than `{}` ({}), got {}",
-                            pair[0].0, pair[0].1, pair[1].1
+                            lower.0, lower.1, upper.1
                         ),
                     ));
                 }
@@ -406,15 +406,6 @@ fn check_realtime_provider(cfg: &PipelineConfig, errors: &mut Vec<ConfigError>) 
 
 /// Pool sizes, the transport, the audit buffer and the agent's idle settings.
 fn check_runtime_ranges(cfg: &PipelineConfig, errors: &mut Vec<ConfigError>) {
-    if !matches!(cfg.pipeline.log_format.as_str(), "compact" | "json") {
-        errors.push(ConfigError::new(
-            "pipeline.log_format",
-            format!(
-                "must be \"compact\" or \"json\", got \"{}\"",
-                cfg.pipeline.log_format
-            ),
-        ));
-    }
     // Ranges the runtime relies on. Each of these is either divided by,
     // used as a channel or pool size, or compared as a threshold; a zero
     // or an inverted ordering would not fail at load and would misbehave

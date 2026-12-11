@@ -1,8 +1,3 @@
-#![expect(
-    clippy::needless_range_loop,
-    reason = "DSP kernels index several buffers by one position; iterator chains obscure the math"
-)]
-
 use tokio::sync::mpsc;
 
 use crate::audio::resample::resample;
@@ -77,10 +72,10 @@ pub async fn playback_task(mut audio_rx: mpsc::Receiver<AudioChunk>) {
 
         let device_samples = process_chunk_for_device(&chunk, device_channels, device_rate);
 
-        let mut written = 0;
-        while written < device_samples.len() {
-            if let Ok(()) = prod.push(device_samples[written]) {
-                written += 1;
+        let mut pending = device_samples.iter().copied().peekable();
+        while let Some(sample) = pending.peek().copied() {
+            if let Ok(()) = prod.push(sample) {
+                pending.next();
             } else {
                 // Buffer is full; yield to let CPAL read some samples
                 tokio::task::yield_now().await;
@@ -153,11 +148,7 @@ pub(crate) fn process_chunk_for_device(
         // Other channel mismatch: pad or truncate
         for frame in samples.chunks_exact(input_channels) {
             for i in 0..device_channels {
-                if i < input_channels {
-                    out.push(frame[i] as f32 / i16::MAX as f32);
-                } else {
-                    out.push(0.0);
-                }
+                out.push(frame.get(i).map_or(0.0, |s| *s as f32 / i16::MAX as f32));
             }
         }
     }

@@ -187,15 +187,22 @@ impl TtsProvider for GrpcTtsProvider {
         };
 
         let mut stream = response.into_inner();
+        // Time spent waiting for the consumer to take a frame is delivery,
+        // not synthesis: it stays out of the provider's latency sample.
+        let mut send_wait = std::time::Duration::ZERO;
         loop {
             tokio::select! {
-                () = cancel.cancelled() => {
-                    break;
-                }
+                // An interrupted synthesis is neither a success nor an
+                // error: its duration says when the caller barged in, not
+                // how long the provider takes, so it is not a latency sample.
+                () = cancel.cancelled() => return Ok(()),
                 msg_res = stream.message() => {
                     match msg_res.map_err(grpc_to_tts_error) {
                         Ok(Some(frame)) => {
-                            if tx.send(proto_to_audio_frame(frame)).await.is_err() {
+                            let handed_over = std::time::Instant::now();
+                            let delivered = tx.send(proto_to_audio_frame(frame)).await.is_ok();
+                            send_wait += handed_over.elapsed();
+                            if !delivered {
                                 break;
                             }
                         }
@@ -208,7 +215,8 @@ impl TtsProvider for GrpcTtsProvider {
                 }
             }
         }
-        self.core.record_ok(start.elapsed());
+        self.core
+            .record_ok(start.elapsed().saturating_sub(send_wait));
         Ok(())
     }
 
@@ -350,3 +358,7 @@ fn proto_to_audio_frame(frame: proto::AudioFrame) -> AudioFrame {
         channels: 1,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/grpc.rs"]
+mod tests;

@@ -19,11 +19,8 @@ async fn test_mock_pipeline_end_to_end() {
     let (llm_tx, llm_rx) = mpsc::channel::<TextFragment>(8);
     let (tts_tx, mut tts_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "test input".into(),
-    });
-    let tts: Arc<dyn TtsProvider> = Arc::new(MockTts { sample_rate: 22050 });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("test input"));
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(22050));
 
     // Use echo processor (identity)
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
@@ -42,33 +39,24 @@ async fn test_mock_pipeline_end_to_end() {
     tokio::spawn(tts_task(
         llm_rx,
         tts_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     // Feed an utterance
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -97,11 +85,8 @@ async fn test_graceful_shutdown() {
     let (llm_tx, llm_rx) = mpsc::channel::<TextFragment>(8);
     let (tts_tx, tts_rx) = mpsc::channel::<AudioChunk>(8);
 
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "shutdown test".into(),
-    });
-    let tts: Arc<dyn TtsProvider> = Arc::new(MockTts { sample_rate: 22050 });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("shutdown test"));
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(22050));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
@@ -118,17 +103,19 @@ async fn test_graceful_shutdown() {
     let h3 = tokio::spawn(tts_task(
         llm_rx,
         tts_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
     // Use a simple drain consumer instead of playback_task, because
     // cpal::Stream is !Send and cannot be spawned onto tokio.
@@ -168,6 +155,9 @@ async fn test_llm_task_cancel_stops_processing() {
             utterance_id: 1,
             confidence: None,
             stt_latency: None,
+            stt_latency_missing: None,
+            stt_audio: None,
+            turn_end: None,
             endpointing_latency: None,
             source: UtteranceSource::default(),
             inference_metrics: None,
@@ -190,6 +180,9 @@ async fn test_llm_task_cancel_stops_processing() {
             utterance_id: 2,
             confidence: None,
             stt_latency: None,
+            stt_latency_missing: None,
+            stt_audio: None,
+            turn_end: None,
             endpointing_latency: None,
             source: UtteranceSource::default(),
             inference_metrics: None,
@@ -213,18 +206,7 @@ async fn test_mic_audio_splitter() {
 
     tokio::spawn(mic_audio_splitter(input_rx, stt_tx, mon_tx));
 
-    let chunk = AudioChunk {
-        samples: vec![42i16; 50],
-        sample_rate: 16000,
-        channels: 1,
-        is_end_of_utterance: false,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    };
+    let chunk = AudioChunk::audio(vec![42i16; 50], 16000);
     input_tx.send(chunk.clone()).await.unwrap();
 
     let stt_chunk = stt_rx.recv().await.unwrap();
@@ -258,13 +240,16 @@ async fn test_turn_state_transitions() {
 async fn test_process_utterance_cancel() {
     let (audio_tx, mut audio_rx) = mpsc::channel::<AudioChunk>(32);
     let cancel = CancellationToken::new();
-    let tts: Arc<dyn TtsProvider> = Arc::new(MockTts { sample_rate: 22050 });
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(22050));
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
     let utterance = Utterance {
         text: "hello world".into(),
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         endpointing_latency: None,
         source: UtteranceSource::default(),
         inference_metrics: None,
@@ -285,20 +270,22 @@ async fn test_process_utterance_cancel() {
                 &utterance,
                 audio_tx,
                 event_tx,
-                processors,
-                crate::pipeline::empty_chain(),
-                tts,
-                None,
-                None,
-                None,
                 cancel,
-                None,
-                None,
-                ledger,
-                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                None,
-                None,
-                None,
+                crate::pipeline::TurnContext {
+                    processors,
+                    post_processors: crate::pipeline::empty_chain(),
+                    tts,
+                    tts_session: None,
+                    output_rate: None,
+                    output_chunking: None,
+                    audit: None,
+                    pe_tx: None,
+                    ledger,
+                    tts_cold_start: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    spec_manager: None,
+                    sanitize_cfg: None,
+                    default_tts_hints: None,
+                },
             )
             .await;
         }
@@ -341,13 +328,16 @@ impl TextProcessor for BlockedTextProcessor {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_orchestrator_nonblocking_llm_cancel() {
     let utterance = Utterance {
         text: "hello".into(),
         utterance_id: 0,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -366,27 +356,31 @@ async fn test_orchestrator_nonblocking_llm_cancel() {
         cancel_clone.cancel();
     });
 
-    let before = std::time::Instant::now();
+    // On the test clock: the cancel lands at 50 ms and a call that waited
+    // for the processor instead would return at 5 s.
+    let before = tokio::time::Instant::now();
     let ledger = Arc::new(parking_lot::Mutex::new(AudioLedger::default()));
 
     let _metrics = process_utterance(
         &utterance,
         audio_tx,
         event_tx,
-        processors,
-        Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
-        None,
-        None,
-        None,
         cancel,
-        None,
-        None,
-        ledger,
-        Arc::new(AtomicBool::new(false)),
-        None,
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors,
+            post_processors: Arc::new(vec![]),
+            tts: Arc::new(FakeTts::new(16000)),
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: None,
+            pe_tx: None,
+            ledger,
+            tts_cold_start: Arc::new(AtomicBool::new(false)),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
 
@@ -438,6 +432,9 @@ async fn eou_sentinel_does_not_wait_for_the_llm_stream_to_close() {
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -449,20 +446,22 @@ async fn eou_sentinel_does_not_wait_for_the_llm_stream_to_close() {
             &utterance,
             audio_tx,
             event_tx,
-            processors,
-            Arc::new(vec![]),
-            Arc::new(MockTts { sample_rate: 16000 }),
-            None,
-            None,
-            None,
             CancellationToken::new(),
-            None,
-            None,
-            ledger,
-            Arc::new(AtomicBool::new(false)),
-            None,
-            None,
-            None,
+            crate::pipeline::TurnContext {
+                processors,
+                post_processors: Arc::new(vec![]),
+                tts: Arc::new(FakeTts::new(16000)),
+                tts_session: None,
+                output_rate: None,
+                output_chunking: None,
+                audit: None,
+                pe_tx: None,
+                ledger,
+                tts_cold_start: Arc::new(AtomicBool::new(false)),
+                spec_manager: None,
+                sanitize_cfg: None,
+                default_tts_hints: None,
+            },
         )
         .await
     });
@@ -489,6 +488,68 @@ async fn eou_sentinel_does_not_wait_for_the_llm_stream_to_close() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), task).await;
 }
 
+/// Metric conformance for `generation_ms`: an LLM whose stream stays open
+/// for 1.5 s after its last fragment took at least that long to generate,
+/// and the turn says so. The task that reports it used to be aborted as soon
+/// as the audio was done, so the number went missing for exactly these LLMs.
+///
+/// On the real clock: the engine times the LLM with `std::time::Instant`,
+/// which a paused tokio clock does not move.
+#[tokio::test]
+async fn llm_generation_time_survives_a_stream_that_closes_after_the_audio() {
+    let (audio_tx, mut audio_rx) = mpsc::channel(32);
+    let (event_tx, _flag) = test_event_channel();
+    let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(SlowCloseLlm)]);
+    let utterance = Utterance {
+        text: "hi".into(),
+        utterance_id: 1,
+        confidence: None,
+        stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
+        source: UtteranceSource::default(),
+        endpointing_latency: None,
+        inference_metrics: None,
+        committed_at: None,
+    };
+    let drain = tokio::spawn(async move { while audio_rx.recv().await.is_some() {} });
+    let snap = process_utterance(
+        &utterance,
+        audio_tx,
+        event_tx,
+        CancellationToken::new(),
+        crate::pipeline::TurnContext {
+            processors,
+            post_processors: Arc::new(vec![]),
+            tts: Arc::new(FakeTts::new(16000)),
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: None,
+            pe_tx: None,
+            ledger: Arc::new(parking_lot::Mutex::new(AudioLedger::default())),
+            tts_cold_start: Arc::new(AtomicBool::new(false)),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
+    )
+    .await;
+    let _ = drain.await;
+
+    let llm = snap.component_by_kind("llm").expect("llm component span");
+    let generation_ms = llm
+        .extras
+        .get("generation_ms")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or_else(|| panic!("generation_ms is missing: {:?}", llm.extras));
+    assert!(
+        (1500.0..3000.0).contains(&generation_ms),
+        "the 1.5 s the stream stayed open is in generation_ms: {generation_ms}"
+    );
+}
+
 #[tokio::test]
 async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
     let (audio_tx, mut audio_rx) = mpsc::channel(32);
@@ -500,6 +561,9 @@ async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
         utterance_id: 7,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::AgentSay,
         endpointing_latency: None,
         inference_metrics: None,
@@ -511,20 +575,22 @@ async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
         &utterance,
         audio_tx,
         event_tx,
-        processors,
-        Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
-        None,
-        None,
-        None,
         CancellationToken::new(),
-        None,
-        None,
-        ledger,
-        Arc::new(AtomicBool::new(false)),
-        None,
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors,
+            post_processors: Arc::new(vec![]),
+            tts: Arc::new(FakeTts::new(16000)),
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: None,
+            pe_tx: None,
+            ledger,
+            tts_cold_start: Arc::new(AtomicBool::new(false)),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
     let _ = drain.await;
@@ -550,7 +616,10 @@ async fn agent_say_turn_has_null_llm_ttft_and_skip_reason() {
 
 #[tokio::test]
 async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
-    let dir = std::env::temp_dir().join("vp_agent_say_llm_timing_audit_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join("vp_agent_say_llm_timing_audit_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store: Arc<dyn crate::audit::store::AuditStore> =
         Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
@@ -568,6 +637,9 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         utterance_id: 10001,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::AgentSay,
         endpointing_latency: None,
         inference_metrics: None,
@@ -577,20 +649,22 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         &greeting,
         audio_tx,
         event_tx,
-        Arc::new(vec![Box::new(BlockedTextProcessor)]),
-        Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
-        None,
-        None,
-        None,
         CancellationToken::new(),
-        Some(audit.clone()),
-        None,
-        Arc::new(parking_lot::Mutex::new(AudioLedger::default())),
-        Arc::clone(&tts_cold),
-        None,
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors: Arc::new(vec![Box::new(BlockedTextProcessor)]),
+            post_processors: Arc::new(vec![]),
+            tts: Arc::new(FakeTts::new(16000)),
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: Some(audit.clone()),
+            pe_tx: None,
+            ledger: Arc::new(parking_lot::Mutex::new(AudioLedger::default())),
+            tts_cold_start: Arc::clone(&tts_cold),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
     let _ = drain.await;
@@ -613,6 +687,9 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         utterance_id: 1,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::Audio,
         endpointing_latency: None,
         inference_metrics: None,
@@ -622,20 +699,22 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
         &user_utt,
         audio_tx2,
         event_tx2,
-        Arc::new(vec![]),
-        Arc::new(vec![]),
-        Arc::new(MockTts { sample_rate: 16000 }),
-        None,
-        None,
-        None,
         CancellationToken::new(),
-        Some(audit),
-        None,
-        Arc::new(parking_lot::Mutex::new(AudioLedger::default())),
-        Arc::clone(&tts_cold),
-        None,
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors: Arc::new(vec![]),
+            post_processors: Arc::new(vec![]),
+            tts: Arc::new(FakeTts::new(16000)),
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: Some(audit),
+            pe_tx: None,
+            ledger: Arc::new(parking_lot::Mutex::new(AudioLedger::default())),
+            tts_cold_start: Arc::clone(&tts_cold),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
     let _ = drain2.await;
@@ -676,10 +755,10 @@ async fn agent_say_skips_llm_timing_and_user_turn_tags_utterance_id() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![]);
-    let tts = Arc::new(MockTts { sample_rate: 16000 });
+    let tts = Arc::new(FakeTts::new(16000));
     let spec_cfg = crate::config::SpeculativeConfig {
         enabled: true,
         speculative_tts: true,
@@ -687,13 +766,13 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     };
     let manager = Arc::new(crate::pipeline::SpeculativeSessionManager::new(
         Arc::clone(&processors),
-        Arc::<MockTts>::clone(&tts),
+        Arc::<FakeTts>::clone(&tts),
         spec_cfg,
     ));
     manager.start_turn().await;
     manager.handle_partial("hello world").await;
 
-    let start_wait = std::time::Instant::now();
+    let start_wait = tokio::time::Instant::now();
     loop {
         let state = manager.state.lock().await;
         if !state.buffered_audio.is_empty() {
@@ -714,6 +793,9 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
         utterance_id: 9,
         confidence: None,
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -725,20 +807,22 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
         &utterance,
         audio_tx,
         event_tx,
-        processors,
-        Arc::new(vec![]),
-        tts,
-        None,
-        None,
-        None,
         CancellationToken::new(),
-        None,
-        None,
-        ledger,
-        Arc::new(AtomicBool::new(false)),
-        Some(manager),
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors,
+            post_processors: Arc::new(vec![]),
+            tts,
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: None,
+            pe_tx: None,
+            ledger,
+            tts_cold_start: Arc::new(AtomicBool::new(false)),
+            spec_manager: Some(manager),
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
     let _ = drain.await;
@@ -786,64 +870,19 @@ async fn speculative_accepted_turn_has_null_llm_ttft_and_skip_reason() {
     );
 }
 
-struct DelayedLlm {
-    delay_ms: u64,
-}
-
-#[async_trait]
-impl TextProcessor for DelayedLlm {
-    fn name(&self) -> &'static str {
-        "delayed-llm"
-    }
-    async fn process(&self, input: &str) -> Result<String, TextProcessorError> {
-        Ok(input.to_string())
-    }
-    async fn process_stream(
-        &self,
-        _input: &str,
-        tx: mpsc::Sender<TextFragment>,
-        _cancel: CancellationToken,
-    ) -> Result<(), TextProcessorError> {
-        tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
-        let _ = tx
-            .send(TextFragment::new("Hello from delayed LLM.").with_is_end_of_response(true))
-            .await;
-        Ok(())
-    }
-}
-
-struct DelayedTts {
-    delay_ms: u64,
-}
-
-#[async_trait]
-impl TtsProvider for DelayedTts {
-    async fn synthesize(
-        &self,
-        _text: &str,
-    ) -> Result<crate::audio::AudioFrame, crate::tts::TtsError> {
-        tokio::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
-        Ok(crate::audio::AudioFrame {
-            samples: vec![100i16; 1600],
-            sample_rate: 16000,
-            channels: 1,
-        })
-    }
-    fn sample_rate(&self) -> u32 {
-        16000
-    }
-    fn name(&self) -> &'static str {
-        "delayed-tts"
-    }
-}
-
 #[tokio::test]
 async fn telescoping_stage_latencies_sum_to_commit_to_first_audio() {
     let (audio_tx, mut audio_rx) = mpsc::channel(32);
     let (event_tx, _flag) = test_event_channel();
-    let processors: Arc<Vec<Box<dyn TextProcessor>>> =
-        Arc::new(vec![Box::new(DelayedLlm { delay_ms: 40 })]);
-    let tts: Arc<dyn TtsProvider> = Arc::new(DelayedTts { delay_ms: 30 });
+    let processors: Arc<Vec<Box<dyn TextProcessor>>> = Arc::new(vec![Box::new(
+        FakeLlm::replying(["Hello from delayed LLM."])
+            .with_delay_before_each(std::time::Duration::from_millis(40)),
+    )]);
+    let tts: Arc<dyn TtsProvider> = Arc::new(
+        FakeTts::new(16000)
+            .with_frame(1600, 100)
+            .with_delay(std::time::Duration::from_millis(30)),
+    );
     let commit_start = std::time::Instant::now()
         .checked_sub(std::time::Duration::from_millis(10))
         .unwrap_or_else(std::time::Instant::now);
@@ -852,6 +891,9 @@ async fn telescoping_stage_latencies_sum_to_commit_to_first_audio() {
         utterance_id: 11,
         confidence: Some(0.95),
         stt_latency: Some(std::time::Duration::from_millis(25)),
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::default(),
         endpointing_latency: Some(std::time::Duration::from_millis(320)),
         inference_metrics: None,
@@ -863,20 +905,22 @@ async fn telescoping_stage_latencies_sum_to_commit_to_first_audio() {
         &utterance,
         audio_tx,
         event_tx,
-        processors,
-        Arc::new(vec![]),
-        tts,
-        None,
-        None,
-        None,
         CancellationToken::new(),
-        None,
-        None,
-        ledger,
-        Arc::new(AtomicBool::new(false)),
-        None,
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors,
+            post_processors: Arc::new(vec![]),
+            tts,
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: None,
+            pe_tx: None,
+            ledger,
+            tts_cold_start: Arc::new(AtomicBool::new(false)),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
     let _ = drain.await;
@@ -913,6 +957,8 @@ async fn telescoping_stage_latencies_sum_to_commit_to_first_audio() {
     );
 
     assert_eq!(snap.stt_latency_ms(), Some(25));
+    assert_eq!(stt_span.extras["processing_anchor"], "end_of_speech");
+    assert!(stt_span.extras.get("processing_missing_reason").is_none());
     assert!(stt_span.latency_ms.is_some());
     assert!(llm.latency_ms.is_some());
     assert!(llm.finished_at_ms.is_some());
@@ -966,12 +1012,15 @@ async fn audio_ledger_does_not_duplicate_final_caption_metadata_chunks() {
         fragments: vec![f1.to_string(), f2.to_string()],
     })]);
     // 1600 samples @ 16 kHz = 100 ms per fragment (200 ms total).
-    let tts: Arc<dyn TtsProvider> = Arc::new(DelayedTts { delay_ms: 0 });
+    let tts: Arc<dyn TtsProvider> = Arc::new(FakeTts::new(16000).with_frame(1600, 100));
     let utterance = Utterance {
         text: "soil?".into(),
         utterance_id: 12,
         confidence: Some(0.95),
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -984,20 +1033,22 @@ async fn audio_ledger_does_not_duplicate_final_caption_metadata_chunks() {
         &utterance,
         audio_tx,
         event_tx,
-        processors,
-        Arc::new(vec![]),
-        tts,
-        None,
-        None,
-        None,
         CancellationToken::new(),
-        None,
-        None,
-        Arc::clone(&ledger),
-        Arc::new(AtomicBool::new(false)),
-        None,
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors,
+            post_processors: Arc::new(vec![]),
+            tts,
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: None,
+            pe_tx: None,
+            ledger: Arc::clone(&ledger),
+            tts_cold_start: Arc::new(AtomicBool::new(false)),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
     let _ = drain.await;
@@ -1146,6 +1197,9 @@ async fn orchestrate_records_leading_silence_audible_ttfb_and_text_aggregation()
         utterance_id: 42,
         confidence: Some(0.99),
         stt_latency: None,
+        stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,
@@ -1158,20 +1212,22 @@ async fn orchestrate_records_leading_silence_audible_ttfb_and_text_aggregation()
         &utterance,
         audio_tx,
         event_tx,
-        processors,
-        Arc::new(vec![]),
-        tts,
-        None,
-        None,
-        None,
         CancellationToken::new(),
-        None,
-        None,
-        ledger,
-        Arc::new(AtomicBool::new(false)),
-        None,
-        None,
-        None,
+        crate::pipeline::TurnContext {
+            processors,
+            post_processors: Arc::new(vec![]),
+            tts,
+            tts_session: None,
+            output_rate: None,
+            output_chunking: None,
+            audit: None,
+            pe_tx: None,
+            ledger,
+            tts_cold_start: Arc::new(AtomicBool::new(false)),
+            spec_manager: None,
+            sanitize_cfg: None,
+            default_tts_hints: None,
+        },
     )
     .await;
     let _ = drain.await;

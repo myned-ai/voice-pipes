@@ -923,6 +923,11 @@ Written by `AuditEvent::UtteranceDone` at the end of every turn.
 }
 ```
 
+`latency_ms` runs from the utterance's first audio to the final transcript.
+It is `null` when the engine did not measure it: a final for a turn that
+carried no audio, and every speech-to-speech turn, where recognition
+happens inside the provider's model.
+
 Absent for text-mode turns (no audio input).
 
 ### 6.4 `NNN_llm_output.json`

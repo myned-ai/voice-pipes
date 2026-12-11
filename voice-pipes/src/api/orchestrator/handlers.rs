@@ -8,12 +8,13 @@ use chrono::Utc;
 
 use crate::api::types::{
     ApiError, ApiResponse, AuditFileItem, AuditFilesQuery, AuditMetrics, AuditTapItem,
-    AuditTapsQuery, ComponentMetrics, DiffQuery, DiffResponse, DispatchQuery, DispatchResponse,
-    DrainResponse, MetricsQuery, MetricsResponse, OrchestratorHealthResponse, OrchestratorState,
-    PaginatedResponse, PipelineGraphResponse, PipelineGroup, PipelineGroupWorker,
-    PipelineGroupsResponse, PipelineMetrics, PipelineQuery, SessionRecord, SessionStatus,
-    SessionSummary, SessionWithTurns, SessionsQuery, TurnRecord, WorkerComponentsRollup,
-    WorkerDetailResponse, WorkerFleetSummary, WorkerListItem, WorkerStatus, WorkersListResponse,
+    AuditTapsQuery, ComponentMetrics, DiffQuery, DiffResponse, DispatchPolicy, DispatchQuery,
+    DispatchResponse, DrainResponse, MetricsQuery, MetricsResponse, OrchestratorHealthResponse,
+    OrchestratorState, PaginatedResponse, PipelineGraphResponse, PipelineGroup,
+    PipelineGroupWorker, PipelineGroupsResponse, PipelineMetrics, PipelineQuery, SessionRecord,
+    SessionStatus, SessionSummary, SessionWithTurns, SessionsQuery, TurnRecord,
+    WorkerComponentsRollup, WorkerDetailResponse, WorkerFleetSummary, WorkerListItem, WorkerStatus,
+    WorkersListResponse,
 };
 
 use super::helpers::{
@@ -23,7 +24,7 @@ use super::pipeline_graph::build_pipeline_graph;
 
 // ── GET /api/v1/health ──────────────────────────────────────
 
-pub async fn health(
+pub(super) async fn health(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<OrchestratorHealthResponse>> {
     let uptime = state.start_time.elapsed().as_secs();
@@ -78,7 +79,7 @@ pub async fn health(
 
 /// Kubernetes liveness probe -- returns 200 if the orchestrator process is
 /// alive, 503 otherwise.
-pub async fn orch_liveness() -> impl IntoResponse {
+pub(super) async fn orch_liveness() -> impl IntoResponse {
     (
         StatusCode::OK,
         Json(serde_json::json!({ "status": "alive" })),
@@ -90,7 +91,9 @@ pub async fn orch_liveness() -> impl IntoResponse {
 /// Kubernetes readiness probe -- returns 200 when at least one active worker
 /// is registered and the orchestrator can route traffic.  Returns 503 when
 /// no workers are available.
-pub async fn orch_readiness(State(state): State<Arc<OrchestratorState>>) -> impl IntoResponse {
+pub(super) async fn orch_readiness(
+    State(state): State<Arc<OrchestratorState>>,
+) -> impl IntoResponse {
     let (_total, active, _initializing, _draining, _dead) = worker_counts(&state);
     if active == 0 {
         return (
@@ -112,7 +115,7 @@ pub async fn orch_readiness(State(state): State<Arc<OrchestratorState>>) -> impl
 
 // ── GET /api/v1/config ──────────────────────────────────────
 
-pub async fn orch_config(
+pub(super) async fn orch_config(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<serde_json::Value>> {
     let val = serde_json::json!({ "orchestrator": state.config });
@@ -121,7 +124,7 @@ pub async fn orch_config(
 
 // ── GET /api/v1/paths ──────────────────────────────────────────────
 
-pub async fn paths_config(
+pub(super) async fn paths_config(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<serde_json::Value>> {
     let mut captures_dir = None;
@@ -153,7 +156,7 @@ pub async fn paths_config(
 
 // ── GET /api/v1/config/pipeline ─────────────────────────────
 
-pub async fn pipeline_config(
+pub(super) async fn pipeline_config(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<serde_json::Value>> {
     // Return pipeline config from first registered worker
@@ -213,7 +216,7 @@ pub(super) fn parse_worker_pipeline_config(
     })
 }
 
-pub async fn pipeline_graph(
+pub(super) async fn pipeline_graph(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<PipelineQuery>,
 ) -> Json<ApiResponse<PipelineGraphResponse>> {
@@ -266,11 +269,10 @@ pub async fn pipeline_graph(
                             crate::api::param_schema::ParamValueType::Enum => {
                                 if let Some(c) = &param.constraints {
                                     if let Some(opts) = &c.options {
-                                        if opts.is_empty() {
-                                            serde_json::json!("<remote>")
-                                        } else {
-                                            serde_json::json!(opts[0].clone())
-                                        }
+                                        opts.first().map_or_else(
+                                            || serde_json::json!("<remote>"),
+                                            |first| serde_json::json!(first.clone()),
+                                        )
                                     } else {
                                         serde_json::json!("<remote>")
                                     }
@@ -294,7 +296,7 @@ pub async fn pipeline_graph(
 
 // ── GET /api/v1/metrics ─────────────────────────────────────
 
-pub async fn metrics(
+pub(super) async fn metrics(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<MetricsQuery>,
 ) -> Json<ApiResponse<MetricsResponse>> {
@@ -371,10 +373,7 @@ pub async fn metrics(
         tts: ComponentMetrics {
             latency_ms: compute_histogram(&tts_latencies),
         },
-        audit: AuditMetrics {
-            records_total: 0,
-            records_dropped: 0,
-        },
+        audit: AuditMetrics::default(),
         components: collect_components_rollup(&state, q.worker_id.as_deref()),
     };
 
@@ -413,7 +412,7 @@ fn page_offset(page: usize, per_page: usize) -> usize {
 
 // ── GET /api/v1/workers ─────────────────────────────────────
 
-pub async fn list_workers(
+pub(super) async fn list_workers(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<WorkersListResponse>> {
     let items: Vec<WorkerListItem> = state
@@ -442,7 +441,7 @@ pub async fn list_workers(
 
 // ── GET /api/v1/workers/{id} ────────────────────────────────
 
-pub async fn get_worker(
+pub(super) async fn get_worker(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -491,7 +490,7 @@ pub async fn get_worker(
 /// Empty `components` + `aggregate_health: None` means the worker has not
 /// yet sent component data (e.g. an old binary, or a worker that just
 /// registered and hasn't ticked the heartbeat loop yet).
-pub async fn get_worker_components(
+pub(super) async fn get_worker_components(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -521,7 +520,7 @@ pub async fn get_worker_components(
 /// UI's fleet-wide health panel without N follow-up requests. Workers that
 /// have not yet reported components are still included with empty data so
 /// the UI can show "no data yet" instead of dropping the row.
-pub async fn list_components(
+pub(super) async fn list_components(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<Vec<WorkerComponentsRollup>>> {
     let mut items: Vec<WorkerComponentsRollup> = state
@@ -573,7 +572,7 @@ fn collect_components_rollup(
 
 // ── POST /api/v1/workers/{id}/drain ─────────────────────────
 
-pub async fn drain_worker(
+pub(super) async fn drain_worker(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -598,6 +597,103 @@ pub async fn drain_worker(
     }
 }
 
+/// A registered worker's debug API as the proxy handlers reach it.
+struct WorkerProxy {
+    base: String,
+    client: reqwest::Client,
+}
+
+impl WorkerProxy {
+    /// The worker registered as `id`, or the response that says why it
+    /// cannot be reached: 404 for an unknown id, 500 when the orchestrator's
+    /// own credential cannot be put in a header.
+    fn to(state: &OrchestratorState, id: &str) -> Result<Self, Box<Response>> {
+        let Some(address) = state.workers.get(id).map(|w| w.value().address.clone()) else {
+            return Err(Box::new(
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(ApiResponse::<()>::not_found(format!(
+                        "Worker {id} not found"
+                    ))),
+                )
+                    .into_response(),
+            ));
+        };
+        let client = state
+            .worker_client
+            .get(&state.config.auth.internal_token_env)
+            .map_err(|e| Box::new(fleet_client_unavailable(&e)))?;
+        // The debug API listens on `address`; rewrite a wildcard bind to a
+        // host that can be connected to.
+        Ok(Self {
+            base: format!("http://{}", connectable_addr(&address)),
+            client,
+        })
+    }
+
+    /// A request to `path` on the worker, bounded by `timeout`.
+    fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        timeout: std::time::Duration,
+    ) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.base))
+            .timeout(timeout)
+    }
+}
+
+/// The one HTTP client every worker proxy shares, so proxied requests reuse
+/// connections instead of building a client (and a pool) per request. It
+/// carries the internal credential the worker debug surface enforces.
+#[derive(Debug, Default, Clone)]
+pub struct WorkerClient(std::sync::OnceLock<reqwest::Client>);
+
+impl WorkerClient {
+    fn get(&self, token_env: &str) -> Result<reqwest::Client, crate::api::auth::FleetClientError> {
+        if let Some(client) = self.0.get() {
+            return Ok(client.clone());
+        }
+        let auth = crate::api::auth::SurfaceAuth::resolve(token_env, "worker debug proxy");
+        // Each request sets its own bound; this one is only the ceiling.
+        let client = crate::api::auth::http_client_with_bearer_and_timeout(
+            &auth,
+            std::time::Duration::from_mins(5),
+        )?;
+        Ok(self.0.get_or_init(|| client).clone())
+    }
+}
+
+/// True for a bare file name that is safe to place in a URL path as is.
+fn plain_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// The 502 for a worker that did not answer. The error's Display carries the
+/// worker URL, so the caller gets the kind of failure and the log the detail.
+fn worker_unreachable(worker_id: &str, what: &str, error: &reqwest::Error) -> Response {
+    let kind = if error.is_timeout() {
+        "timed out"
+    } else if error.is_connect() {
+        "connection refused"
+    } else {
+        "request failed"
+    };
+    tracing::warn!(worker_id = %worker_id, error = %error, "{what} failed");
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(ApiResponse::<()>::internal_error(format!(
+            "worker {worker_id} unreachable: {kind}"
+        ))),
+    )
+        .into_response()
+}
+
 // ── PATCH /api/v1/workers/{id}/params ───────────────────────
 
 /// Transparent proxy: forwards the body to the worker's `PATCH /debug/params`.
@@ -605,68 +701,32 @@ pub async fn drain_worker(
 /// The orchestrator does not validate or transform the body -- Layer 2's
 /// schema-driven validation runs inside the worker (and on the component
 /// server in the gRPC case).
-pub async fn proxy_worker_params(
+pub(super) async fn proxy_worker_params(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
-
-    // Worker debug API listens on `address`; rewrite to a connectable host.
-    let connect_host = connectable_addr(&address);
-    let url = format!("http://{connect_host}/debug/params");
-
-    // The worker debug surface enforces the shared internal credential;
-    // attach it so proxying keeps working when auth is on.
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker debug proxy",
-    );
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_secs(state.config.workers.proxy_timeout_s),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
-    };
-    let result = client.patch(&url).json(&body).send().await;
-    match result {
+    let sent = worker
+        .request(
+            reqwest::Method::PATCH,
+            "/debug/params",
+            state.proxy_timeout(),
+        )
+        .json(&body)
+        .send()
+        .await;
+    match sent {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let bytes = resp.bytes().await.unwrap_or_default();
             (status, [("content-type", "application/json")], bytes).into_response()
         }
-        Err(e) => {
-            // The error's Display carries the worker URL; the caller gets
-            // the kind of failure, the log gets the detail.
-            let kind = if e.is_timeout() {
-                "timed out"
-            } else if e.is_connect() {
-                "connection refused"
-            } else {
-                "request failed"
-            };
-            tracing::warn!(worker_id = %id, error = %e, "params proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable: {kind}"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "params proxy", &e),
     }
 }
 
@@ -710,51 +770,30 @@ fn probe_json_response(worker_id: &str, status: StatusCode, body: axum::body::By
 /// Separate from the POST proxy below because it takes no body and reads the
 /// worker's committed manifest, which is what stops a caller's fixture list
 /// drifting from the fixtures that actually exist.
-pub async fn proxy_worker_probe_fixtures(
+pub(super) async fn proxy_worker_probe_fixtures(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
-    let url = format!("http://{}/debug/probe/fixtures", connectable_addr(&address));
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker probe proxy",
-    );
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_secs(state.config.workers.proxy_timeout_s),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
-    };
-    match client.get(&url).send().await {
+    let sent = worker
+        .request(
+            reqwest::Method::GET,
+            "/debug/probe/fixtures",
+            state.proxy_timeout(),
+        )
+        .send()
+        .await;
+    match sent {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let bytes = resp.bytes().await.unwrap_or_default();
             probe_json_response(&id, status, bytes)
         }
-        Err(e) => {
-            tracing::warn!(worker_id = %id, error = %e, "fixture list proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "fixture list proxy", &e),
     }
 }
 
@@ -765,47 +804,33 @@ pub async fn proxy_worker_probe_fixtures(
 /// Unlike the JSON proxies above, this passes the worker's content type
 /// through rather than stamping `application/json` on it: the body is a WAV,
 /// and relabelling it would make a browser refuse to play it.
-pub async fn proxy_worker_probe_audio(
+pub(super) async fn proxy_worker_probe_audio(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path((id, name)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
-    };
     // The worker validates the name against the one shape its probe writes;
-    // this layer only refuses separators so the name cannot become a path.
-    if name.contains(['/', '\\']) || name.contains("..") {
+    // this layer keeps anything that could change the URL's meaning (a
+    // separator, `?`, `#`, `%`) out of the path it builds.
+    if !plain_file_name(&name) {
         return (
             StatusCode::BAD_REQUEST,
             Json(ApiResponse::<()>::bad_request("invalid audio name")),
         )
             .into_response();
     }
-    let url = format!(
-        "http://{}/debug/probe/audio/{name}",
-        connectable_addr(&address)
-    );
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker probe proxy",
-    );
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_secs(state.config.workers.proxy_timeout_s),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
-    match client.get(&url).send().await {
+    let sent = worker
+        .request(
+            reqwest::Method::GET,
+            &format!("/debug/probe/audio/{name}"),
+            state.proxy_timeout(),
+        )
+        .send()
+        .await;
+    match sent {
         Ok(resp) => {
             let status =
                 StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -818,16 +843,7 @@ pub async fn proxy_worker_probe_audio(
             let bytes = resp.bytes().await.unwrap_or_default();
             (status, [("content-type", content_type)], bytes).into_response()
         }
-        Err(e) => {
-            tracing::warn!(worker_id = %id, error = %e, "probe audio proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "probe audio proxy", &e),
     }
 }
 
@@ -843,7 +859,7 @@ pub async fn proxy_worker_probe_audio(
 /// `kind` is restricted here rather than forwarded blindly: it is caller input
 /// that becomes part of a URL, and an open proxy into a worker's debug surface
 /// is a larger thing than a probe.
-pub async fn proxy_worker_probe(
+pub(super) async fn proxy_worker_probe(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path((id, kind)): axum::extract::Path<(String, String)>,
     query: Query<std::collections::HashMap<String, String>>,
@@ -861,34 +877,9 @@ pub async fn proxy_worker_probe(
             .into_response();
     }
 
-    let address = match state.workers.get(&id) {
-        Some(entry) => entry.value().address.clone(),
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ApiResponse::<()>::not_found(format!(
-                    "Worker {id} not found"
-                ))),
-            )
-                .into_response();
-        }
-    };
-
-    let connect_host = connectable_addr(&address);
-    let url = format!("http://{connect_host}/debug/probe/{kind}");
-
-    let internal_auth = crate::api::auth::SurfaceAuth::resolve(
-        &state.config.auth.internal_token_env,
-        "worker probe proxy",
-    );
-    // A probe may load a model on its first call, which outlasts the ordinary
-    // proxy timeout; the worker caps its own run and frees the permit.
-    let client = match crate::api::auth::http_client_with_bearer_and_timeout(
-        &internal_auth,
-        std::time::Duration::from_mins(3),
-    ) {
-        Ok(client) => client,
-        Err(e) => return fleet_client_unavailable(&e),
+    let worker = match WorkerProxy::to(&state, &id) {
+        Ok(worker) => worker,
+        Err(refusal) => return *refusal,
     };
 
     let content_type = if kind == "vad" || kind == "stt" {
@@ -896,8 +887,14 @@ pub async fn proxy_worker_probe(
     } else {
         "application/json"
     };
-    let result = client
-        .post(&url)
+    // A probe may load a model on its first call, which outlasts the ordinary
+    // proxy timeout; the worker caps its own run and frees the permit.
+    let result = worker
+        .request(
+            reqwest::Method::POST,
+            &format!("/debug/probe/{kind}"),
+            std::time::Duration::from_mins(3),
+        )
         .query(&query.0)
         .header("content-type", content_type)
         .body(body)
@@ -911,29 +908,13 @@ pub async fn proxy_worker_probe(
             let bytes = resp.bytes().await.unwrap_or_default();
             probe_json_response(&id, status, bytes)
         }
-        Err(e) => {
-            let kind_of_failure = if e.is_timeout() {
-                "timed out"
-            } else if e.is_connect() {
-                "connection refused"
-            } else {
-                "request failed"
-            };
-            tracing::warn!(worker_id = %id, probe = %kind, error = %e, "probe proxy failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(ApiResponse::<()>::internal_error(format!(
-                    "worker {id} unreachable: {kind_of_failure}"
-                ))),
-            )
-                .into_response()
-        }
+        Err(e) => worker_unreachable(&id, "probe proxy", &e),
     }
 }
 
 // ── GET /api/v1/sessions ────────────────────────────────────
 
-pub async fn list_sessions(
+pub(super) async fn list_sessions(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<SessionsQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<SessionRecord>>> {
@@ -992,7 +973,7 @@ pub async fn list_sessions(
 
 // ── GET /api/v1/sessions/{id} ───────────────────────────────
 
-pub async fn get_session(
+pub(super) async fn get_session(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -1013,7 +994,7 @@ pub async fn get_session(
 
 // ── GET /api/v1/sessions/{id}/turns ─────────────────────────
 
-pub async fn session_turns(
+pub(super) async fn session_turns(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -1034,7 +1015,7 @@ pub async fn session_turns(
 
 // ── GET /api/v1/turns ───────────────────────────────────────
 
-pub async fn list_turns(
+pub(super) async fn list_turns(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<SessionsQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<TurnRecord>>> {
@@ -1073,7 +1054,7 @@ pub async fn list_turns(
 
 // ── GET /api/v1/turns/{id} ──────────────────────────────────
 
-pub async fn get_turn(
+pub(super) async fn get_turn(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Response {
@@ -1093,30 +1074,15 @@ static ROUND_ROBIN_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::
 
 fn select_dispatch_index<T>(
     candidates: &[(String, u32, T, String, Option<String>)],
-    policy: &str,
+    policy: DispatchPolicy,
 ) -> usize {
-    match policy {
-        "round-robin" => {
-            ROUND_ROBIN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                % candidates.len()
-        }
-        "random" => {
-            let seq = ROUND_ROBIN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .subsec_nanos() as usize;
-            nanos.wrapping_add(seq.wrapping_mul(0x9E37_79B9)) % candidates.len()
-        }
-        _ => candidates
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, c)| c.1)
-            .map_or(0, |(i, _)| i),
-    }
+    let loads: Vec<u32> = candidates.iter().map(|c| c.1).collect();
+    policy.pick(&loads, || {
+        ROUND_ROBIN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    })
 }
 
-pub async fn dispatch(
+pub(super) async fn dispatch(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<DispatchQuery>,
 ) -> Response {
@@ -1141,7 +1107,7 @@ pub async fn dispatch(
         })
         .unwrap_or_default();
 
-    let policy = q.policy.as_deref().unwrap_or(&state.config.dispatch.policy);
+    let policy = q.policy.unwrap_or(state.config.dispatch.policy);
 
     let adm = &state.config.dispatch.admission;
     let allow_queued_selection = adm.enabled && adm.max_queue_size > 0;
@@ -1197,7 +1163,15 @@ pub async fn dispatch(
     }
 
     candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    let selected = &candidates[select_dispatch_index(&candidates, policy)];
+    let Some(selected) = candidates.get(select_dispatch_index(&candidates, policy)) else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ApiResponse::<()>::internal_error(
+                "no available workers matching criteria",
+            )),
+        )
+            .into_response();
+    };
 
     // When admission control is enabled, `/api/v1/dispatch/acquire` owns slot
     // leasing and the optimistic increment so a two-step dispatch -> acquire
@@ -1220,7 +1194,7 @@ pub async fn dispatch(
 
 // ── GET /api/v1/pipelines ───────────────────────────────────
 
-pub async fn list_pipelines(
+pub(super) async fn list_pipelines(
     State(state): State<Arc<OrchestratorState>>,
 ) -> Json<ApiResponse<PipelineGroupsResponse>> {
     let mut groups: std::collections::HashMap<String, PipelineGroup> =
@@ -1255,7 +1229,7 @@ pub async fn list_pipelines(
 
 // ── GET /api/v1/pipelines/diff ──────────────────────────────
 
-pub async fn pipeline_diff(
+pub(super) async fn pipeline_diff(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<DiffQuery>,
 ) -> Response {
@@ -1300,7 +1274,7 @@ pub async fn pipeline_diff(
 
 // ── GET /api/v1/audit/files ─────────────────────────────────
 
-pub async fn audit_files(
+pub(super) async fn audit_files(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<AuditFilesQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<AuditFileItem>>> {
@@ -1323,7 +1297,7 @@ pub async fn audit_files(
 
 // ── GET /api/v1/audit/files/{filename} ──────────────────────
 
-pub async fn audit_file_download(
+pub(super) async fn audit_file_download(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(filename): axum::extract::Path<String>,
 ) -> Response {
@@ -1332,7 +1306,7 @@ pub async fn audit_file_download(
 
 // ── GET /api/v1/audit/taps ──────────────────────────────────
 
-pub async fn audit_taps(
+pub(super) async fn audit_taps(
     State(state): State<Arc<OrchestratorState>>,
     Query(q): Query<AuditTapsQuery>,
 ) -> Json<ApiResponse<PaginatedResponse<AuditTapItem>>> {
@@ -1357,7 +1331,7 @@ pub async fn audit_taps(
 
 // ── GET /api/v1/audit/taps/{filename} ───────────────────────
 
-pub async fn audit_tap_download(
+pub(super) async fn audit_tap_download(
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(filename): axum::extract::Path<String>,
 ) -> Response {

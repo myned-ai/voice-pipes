@@ -43,6 +43,10 @@ pub struct ClientJwtClaims {
     /// Issuer identifier, validated against `[auth] jwt_issuer` when configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iss: Option<String>,
+    /// Audience: the deployment the token is for, validated against
+    /// `[auth] jwt_audience` when configured. A single string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aud: Option<String>,
     /// Subject (end-user or client identifier). Must be non-empty.
     pub sub: String,
     /// Issued-at Unix timestamp (seconds).
@@ -103,6 +107,8 @@ pub enum JwtError {
     NotYetValid,
     #[error("JWT issuer mismatch")]
     InvalidIssuer,
+    #[error("JWT audience mismatch")]
+    InvalidAudience,
     #[error("JWT subject (`sub`) must not be empty")]
     EmptySubject,
 }
@@ -112,6 +118,7 @@ pub enum JwtError {
 pub struct JwtVerifier {
     secret: Arc<[u8]>,
     expected_issuer: Option<String>,
+    expected_audience: Option<String>,
     leeway_s: u64,
 }
 
@@ -133,20 +140,28 @@ impl JwtVerifier {
             expected_issuer: expected_issuer
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            expected_audience: None,
             leeway_s,
         }
     }
 
-    /// Resolve a verifier from the named environment variable, if set and non-empty.
+    /// Require this `aud` claim; `None` or blank accepts any audience.
+    #[must_use]
+    pub fn with_audience(mut self, audience: Option<String>) -> Self {
+        self.expected_audience = audience
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Resolve a verifier from the named environment variable, if it holds a
+    /// secret of at least [`MIN_JWT_SECRET_BYTES`].
     pub fn from_env(
         env_name: &str,
         expected_issuer: Option<String>,
         leeway_s: u64,
     ) -> Option<Self> {
-        let secret = std::env::var(env_name)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())?;
+        let secret = usable_secret_from_env(env_name)?;
         Some(Self::new(secret.as_bytes(), expected_issuer, leeway_s))
     }
 
@@ -187,7 +202,7 @@ impl JwtVerifier {
             .decode(sig_b64.as_bytes())
             .map_err(|_err| JwtError::InvalidSignature)?;
         let expected_sig = hmac_sha256(&self.secret, signing_input.as_bytes());
-        if !ct_eq(&presented_sig, &expected_sig) {
+        if !super::auth::ct_eq(&presented_sig, &expected_sig) {
             return Err(JwtError::InvalidSignature);
         }
 
@@ -206,6 +221,12 @@ impl JwtVerifier {
             && claims.iss.as_deref() != Some(expected_iss)
         {
             return Err(JwtError::InvalidIssuer);
+        }
+
+        if let Some(expected_aud) = self.expected_audience.as_deref()
+            && claims.aud.as_deref() != Some(expected_aud)
+        {
+            return Err(JwtError::InvalidAudience);
         }
 
         if now_secs > claims.exp.saturating_add(self.leeway_s) {
@@ -249,12 +270,10 @@ impl JwtSigner {
         }
     }
 
-    /// Resolve a signer from the named environment variable, if set and non-empty.
+    /// Resolve a signer from the named environment variable, if it holds a
+    /// secret of at least [`MIN_JWT_SECRET_BYTES`].
     pub fn from_env(env_name: &str, issuer: Option<String>) -> Option<Self> {
-        let secret = std::env::var(env_name)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())?;
+        let secret = usable_secret_from_env(env_name)?;
         Some(Self::new(secret.as_bytes(), issuer))
     }
 
@@ -320,160 +339,54 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     outer.finalize().into()
 }
 
-/// Constant-time byte slice equality.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+/// Shortest HS256 signing secret accepted, in bytes: the size of the hash's
+/// output (RFC 7518 §3.2). A shorter secret can be found by brute force
+/// from one captured token.
+pub const MIN_JWT_SECRET_BYTES: usize = 32;
+
+/// The trimmed value of `env_name`, when it is set and not blank.
+fn secret_from_env(env_name: &str) -> Option<String> {
+    std::env::var(env_name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// The signing secret in `env_name`, when it is long enough to use.
+fn usable_secret_from_env(env_name: &str) -> Option<String> {
+    let secret = secret_from_env(env_name)?;
+    match check_secret_length(env_name, secret.len()) {
+        Ok(()) => Some(secret),
+        Err(error) => {
+            tracing::error!(%error, "client JWTs are disabled");
+            None
+        }
     }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Refuse a signing secret shorter than [`MIN_JWT_SECRET_BYTES`]. The message
+/// names the variable and the lengths, never the value.
+///
+/// # Errors
+/// When `len` is below the minimum.
+pub fn check_secret_length(env_name: &str, len: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        len >= MIN_JWT_SECRET_BYTES,
+        "{env_name} holds a JWT signing secret of {len} bytes; HS256 needs at least \
+         {MIN_JWT_SECRET_BYTES} (generate one with `openssl rand -base64 48`)"
+    );
+    Ok(())
+}
+
+/// Fail startup on a signing secret that is set but too short, instead of
+/// serving with JWTs silently off.
+///
+/// # Errors
+/// When the variable holds a secret below the minimum length.
+pub fn check_secret_env(env_name: &str) -> anyhow::Result<()> {
+    secret_from_env(env_name).map_or(Ok(()), |secret| check_secret_length(env_name, secret.len()))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample_claims(now: u64) -> ClientJwtClaims {
-        ClientJwtClaims {
-            iss: Some("voice-pipes".to_string()),
-            sub: "user-42".to_string(),
-            iat: now,
-            exp: now + 300,
-            nbf: Some(now),
-            jti: Some("tok-1".to_string()),
-            tenant_id: Some("acme-corp".to_string()),
-            pipeline: Some("support-agent".to_string()),
-            max_session_duration_s: Some(600),
-            scopes: vec!["ws:connect".to_string()],
-        }
-    }
-
-    #[test]
-    fn sign_and_verify_round_trip() {
-        let secret = b"super-secret-signing-key-32-bytes!";
-        let signer = JwtSigner::new(secret, Some("voice-pipes".to_string()));
-        let verifier = JwtVerifier::new(secret, Some("voice-pipes".to_string()), 30);
-
-        let now = 1_800_000_000;
-        let claims = sample_claims(now);
-        let token = signer.sign(&claims).unwrap();
-        let verified = verifier.verify_at(&token, now + 60).unwrap();
-        assert_eq!(verified, claims);
-    }
-
-    #[test]
-    fn rejects_wrong_secret_and_tampered_payload() {
-        let signer = JwtSigner::new(b"secret-a", None);
-        let verifier = JwtVerifier::new(b"secret-b", None, 30);
-        let now = 1_800_000_000;
-        let token = signer.sign(&sample_claims(now)).unwrap();
-        assert_eq!(
-            verifier.verify_at(&token, now),
-            Err(JwtError::InvalidSignature)
-        );
-
-        // Tamper with the payload segment while keeping the original signature.
-        let same_verifier = JwtVerifier::new(b"secret-a", None, 30);
-        let parts: Vec<&str> = token.split('.').collect();
-        let mut bad_claims = sample_claims(now);
-        bad_claims.tenant_id = Some("victim-corp".to_string());
-        let bad_payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&bad_claims).unwrap());
-        let tampered = format!("{}.{}.{}", parts[0], bad_payload, parts[2]);
-        assert_eq!(
-            same_verifier.verify_at(&tampered, now),
-            Err(JwtError::InvalidSignature)
-        );
-    }
-
-    #[test]
-    fn rejects_alg_none_attack() {
-        let verifier = JwtVerifier::new(b"secret", None, 30);
-        let now = 1_800_000_000;
-        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&sample_claims(now)).unwrap());
-        let forged = format!("{header}.{payload}.");
-        assert_eq!(
-            verifier.verify_at(&forged, now),
-            Err(JwtError::UnsupportedAlgorithm)
-        );
-    }
-
-    #[test]
-    fn enforces_exp_nbf_and_leeway() {
-        let secret = b"secret-key";
-        let signer = JwtSigner::new(secret, None);
-        let verifier = JwtVerifier::new(secret, None, 30);
-        let now = 1_800_000_000;
-        let mut claims = sample_claims(now);
-        claims.nbf = Some(now + 100);
-        claims.exp = now + 200;
-        let token = signer.sign(&claims).unwrap();
-
-        // Too early (outside 30s leeway)
-        assert_eq!(
-            verifier.verify_at(&token, now + 69),
-            Err(JwtError::NotYetValid)
-        );
-        // Within nbf leeway
-        assert!(verifier.verify_at(&token, now + 70).is_ok());
-        // Within exp leeway
-        assert!(verifier.verify_at(&token, now + 230).is_ok());
-        // Past exp + leeway
-        assert_eq!(
-            verifier.verify_at(&token, now + 231),
-            Err(JwtError::Expired)
-        );
-    }
-
-    #[test]
-    fn enforces_issuer_and_non_empty_subject() {
-        let secret = b"secret-key";
-        let signer = JwtSigner::new(secret, None);
-        let verifier = JwtVerifier::new(secret, Some("expected-iss".to_string()), 30);
-        let now = 1_800_000_000;
-
-        let wrong_iss = signer.sign(&sample_claims(now)).unwrap();
-        assert_eq!(
-            verifier.verify_at(&wrong_iss, now),
-            Err(JwtError::InvalidIssuer)
-        );
-
-        let mut empty_sub = sample_claims(now);
-        empty_sub.iss = Some("expected-iss".to_string());
-        empty_sub.sub = "   ".to_string();
-        let token = signer.sign(&empty_sub).unwrap();
-        assert_eq!(verifier.verify_at(&token, now), Err(JwtError::EmptySubject));
-    }
-
-    #[test]
-    fn rejects_oversized_and_malformed_tokens() {
-        let verifier = JwtVerifier::new(b"secret", None, 30);
-        let huge = "a".repeat(MAX_JWT_BYTES + 1);
-        assert_eq!(verifier.verify_at(&huge, 0), Err(JwtError::TooLarge));
-        assert_eq!(verifier.verify_at("not-a-jwt", 0), Err(JwtError::Malformed));
-        assert_eq!(verifier.verify_at("a.b.c.d", 0), Err(JwtError::Malformed));
-    }
-
-    #[test]
-    fn scope_matching_rules() {
-        let now = 1_800_000_000;
-        let mut claims = sample_claims(now);
-        claims.scopes.clear();
-        assert!(claims.allows_scope("ws:connect"));
-
-        claims.scopes = vec!["metrics:read".to_string()];
-        assert!(!claims.allows_scope("ws:connect"));
-
-        claims.scopes = vec!["*".to_string()];
-        assert!(claims.allows_scope("ws:connect"));
-    }
-
-    #[test]
-    fn hmac_handles_keys_longer_than_block_size() {
-        let long_secret = vec![0x42u8; 128];
-        let signer = JwtSigner::new(&long_secret, None);
-        let verifier = JwtVerifier::new(&long_secret, None, 30);
-        let now = 1_800_000_000;
-        let token = signer.sign(&sample_claims(now)).unwrap();
-        assert!(verifier.verify_at(&token, now).is_ok());
-    }
-}
+#[path = "tests/jwt.rs"]
+mod tests;

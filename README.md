@@ -8,6 +8,8 @@
 [![unsafe](https://img.shields.io/badge/unsafe-forbidden-success)](voice-pipes-cli/tests/workspace_rules.rs)
 [![license](https://img.shields.io/badge/license-BUSL--1.1-blue)](LICENSE)
 
+### 🤗 [Try it on Hugging Face Spaces](https://huggingface.co/myned-ai/spaces)
+
 **[Install & Quickstart](#install)** · **[How to Use It](#4-ways-to-use-voice-pipes)** · **[Architecture](#how-it-works)** · **[Providers](#supported-providers)** · **[Admin Console & Observability](#observability--live-playground)** · **[Voice Pipes Gym](#voice-pipes-gym-rl--regression-harness)** · **[Documentation](docs/README.md)**
 
 </div>

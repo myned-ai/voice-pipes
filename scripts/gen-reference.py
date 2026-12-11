@@ -488,7 +488,8 @@ def parse_providers() -> dict[str, list[dict[str, any]]]:
     `wizard_choices()`, sorted by deployment tier (local -> cloud -> host)
     and menu rank."""
     text = read(PROVIDERS_RS)
-    body = text[text.index("pub fn builtin_choices("):]
+    # By name alone: the function's visibility is not this script's concern.
+    body = text[text.index("fn builtin_choices("):]
     tables: dict[str, list[dict[str, any]]] = {}
     arms = list(re.finditer(r"Stage::(\w+)(?: \| Stage::\w+)* => ", body))
     for i, arm in enumerate(arms):

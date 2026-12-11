@@ -827,6 +827,44 @@ fn every_provider_forbids_unsafe_code() {
     }
 }
 
+/// The crate roots of `member`: its library, its main binary and every
+/// `src/bin/*.rs`. Each is the top of its own crate, so each needs the
+/// forbid for itself.
+fn crate_roots(member: &str) -> Vec<PathBuf> {
+    let src = member_dir(member).join("src");
+    let mut roots: Vec<PathBuf> = ["lib.rs", "main.rs"]
+        .iter()
+        .map(|f| src.join(f))
+        .filter(|f| f.is_file())
+        .collect();
+    if let Ok(bins) = std::fs::read_dir(src.join("bin")) {
+        roots.extend(
+            bins.flatten()
+                .map(|e| e.path())
+                .filter(|f| f.extension().is_some_and(|x| x == "rs")),
+        );
+    }
+    roots
+}
+
+/// The rule is the workspace's, not only the providers': the engine, the SDK
+/// and the binaries forbid `unsafe` at every crate root too.
+#[test]
+fn every_workspace_crate_root_forbids_unsafe_code() {
+    for m in members() {
+        let roots = crate_roots(&m);
+        assert!(!roots.is_empty(), "{m}: no crate root found");
+        for root in roots {
+            let file = parse(&read(&root), &root);
+            assert!(
+                has_lint(&file.attrs, "forbid", "unsafe_code"),
+                "{}: the crate root does not declare #![forbid(unsafe_code)]",
+                root.display()
+            );
+        }
+    }
+}
+
 #[test]
 fn the_unsafe_rule_reads_attributes_and_code_not_text() {
     assert!(unsafe_problems(&syntax("#![forbid(unsafe_code)]\nfn f() {}"), true).is_empty());
@@ -2433,7 +2471,6 @@ const LONG_FUNCTIONS: &[(&str, &str)] = &[
         "voice-pipes/src/api/orchestrator/pipeline_graph.rs",
         "build_pipeline_graph",
     ),
-    ("voice-pipes/src/api/probe.rs", "probe_vad"),
     ("voice-pipes/src/audio/io.rs", "run_mic_stream_loop"),
     ("voice-pipes/src/audit/streaming.rs", "write_event"),
     ("voice-pipes/src/commands/check.rs", "check_stt"),
@@ -2739,6 +2776,138 @@ fn the_metrics_conformance_rule_catches_a_provider_without_the_check() {
 
     let problems = provider_conformance_problems("voice-pipes-stt-dummy", &[]);
     assert_reports(&problems, "does not run a metrics conformance helper");
+}
+
+/// The names of the conformance helpers `file` calls.
+fn conformance_helpers_called(file: &syn::File) -> BTreeSet<String> {
+    struct Visitor {
+        found: BTreeSet<String>,
+    }
+    impl Visit<'_> for Visitor {
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*i.func
+                && let Some(seg) = p.path.segments.last()
+                && CONFORMANCE_HELPERS.iter().any(|h| seg.ident == *h)
+            {
+                self.found.insert(seg.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+    }
+    let mut v = Visitor {
+        found: BTreeSet::new(),
+    };
+    v.visit_file(file);
+    v.found
+}
+
+/// The helpers the engine must run: one per in-tree gRPC client, which are
+/// providers in all but the crate they live in.
+const ENGINE_CONFORMANCE_HELPERS: &[&str] = &[
+    "assert_stt_metrics_conformance",
+    "assert_tts_metrics_conformance",
+    "assert_llm_metrics_conformance",
+];
+
+/// Which of the engine's required conformance helpers `called` leaves out.
+fn engine_conformance_problems(called: &BTreeSet<String>) -> Vec<String> {
+    ENGINE_CONFORMANCE_HELPERS
+        .iter()
+        .filter(|h| !called.contains(**h))
+        .map(|h| format!("voice-pipes does not run {h} for its in-tree gRPC client"))
+        .collect()
+}
+
+/// The engine's gRPC STT, TTS and text clients sit at the same seam as a
+/// provider crate, so they answer to the same conformance helpers.
+#[test]
+fn the_engines_grpc_clients_run_the_metrics_conformance_helpers() {
+    let called: BTreeSet<String> = crate_sources("voice-pipes")
+        .iter()
+        .filter_map(|file| syn::parse_file(&read(file)).ok())
+        .flat_map(|file| conformance_helpers_called(&file))
+        .collect();
+    assert_holds(&engine_conformance_problems(&called));
+}
+
+#[test]
+fn the_engine_conformance_rule_catches_a_missing_helper() {
+    let only_tts = conformance_helpers_called(&syntax(
+        "fn t() { assert_tts_metrics_conformance(|tx, c| async {}, Duration::ZERO); }",
+    ));
+    let problems = engine_conformance_problems(&only_tts);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert_reports(&problems, "does not run assert_stt_metrics_conformance");
+    assert_reports(&problems, "does not run assert_llm_metrics_conformance");
+}
+
+// ── Test layout ──────────────────────────────────────────────
+
+/// The names of the test-only modules `file` writes out in place
+/// (`#[cfg(test)] mod tests { ... }`) instead of pointing at a file.
+fn inline_test_modules(file: &syn::File) -> Vec<String> {
+    file.items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Mod(m) if is_test_only(&m.attrs) && has_a_body(m) => {
+                Some(m.ident.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether an inline module holds more than `use` lines and declarations of
+/// modules that live in files.
+fn has_a_body(m: &syn::ItemMod) -> bool {
+    m.content.as_ref().is_some_and(|(_, items)| {
+        items.iter().any(|item| match item {
+            syn::Item::Use(_) => false,
+            syn::Item::Mod(inner) => inner.content.is_some(),
+            _ => true,
+        })
+    })
+}
+
+/// The crates the rule holds for so far. The bench, gym, gateway, CLI and
+/// plugin crates still carry inline test modules.
+const TESTS_IN_FILES: &[&str] = &["voice-pipes", "voice-pipes-sdk"];
+
+/// Tests live in their own files (`#[path = "tests/<name>.rs"] mod tests;`),
+/// so a source file reads as the code it ships and a test file as the
+/// behaviour it pins. A module written out below the code it tests grows
+/// until the file is mostly test.
+#[test]
+fn tests_live_in_their_own_files() {
+    let mut problems = Vec::new();
+    for member in TESTS_IN_FILES {
+        let mut files = Vec::new();
+        rust_files(&member_dir(member).join("src"), &mut files);
+        for path in files.iter().filter(|f| !is_test_file(f)) {
+            for name in inline_test_modules(&parse(&read(path), path)) {
+                problems.push(format!(
+                    "{} writes its `{name}` test module inline; move it to a tests/ file",
+                    path.display()
+                ));
+            }
+        }
+    }
+    assert_holds(&problems);
+}
+
+#[test]
+fn the_test_layout_rule_catches_an_inline_test_module() {
+    let inline = syntax("fn f() {} #[cfg(test)] mod tests { #[test] fn t() {} }");
+    assert_eq!(inline_test_modules(&inline), vec!["tests".to_string()]);
+
+    let in_a_file = syntax("fn f() {} #[cfg(test)] #[path = \"tests/f.rs\"] mod tests;");
+    assert!(inline_test_modules(&in_a_file).is_empty());
+
+    let shipped = syntax("mod helpers { pub fn h() {} }");
+    assert!(inline_test_modules(&shipped).is_empty());
+
+    let only_declares = syntax("#[cfg(test)] mod tests { pub mod mock; mod round_trip; }");
+    assert!(inline_test_modules(&only_declares).is_empty());
 }
 
 // ── Release packaging ────────────────────────────────────────

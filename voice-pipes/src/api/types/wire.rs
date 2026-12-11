@@ -1,18 +1,11 @@
-//! Shared types for the HTTP API layer.
-
-use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Instant;
+//! What the HTTP API sends and receives: request bodies, query strings and
+//! responses, and the records they carry.
 
 use chrono::{DateTime, Utc};
-use dashmap::DashMap;
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use voice_pipes_sdk::TenantId;
 
-use crate::audit::store::{AuditStore, SessionStore};
-use crate::config::PipelineConfig;
+use super::DispatchPolicy;
 
 // ── Response envelope ───────────────────────────────────────
 
@@ -437,9 +430,11 @@ pub struct WorkerFleetSummary {
 
 #[derive(Debug, Serialize)]
 pub struct SessionSummary {
-    pub total_processed: u64,
+    /// `null` when the session store could not be read.
+    pub total_processed: Option<u64>,
     pub active: u64,
-    pub errors_total: u64,
+    /// `null` when the session store could not be read.
+    pub errors_total: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -537,10 +532,12 @@ pub struct ComponentMetrics {
     pub latency_ms: HistogramSummary,
 }
 
+/// Audit record counts. The orchestrator does not collect them yet, so both
+/// are `null`: they used to read `0`, which claimed nothing was ever dropped.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AuditMetrics {
-    pub records_total: u64,
-    pub records_dropped: u64,
+    pub records_total: Option<u64>,
+    pub records_dropped: Option<u64>,
 }
 
 /// Rolling latency percentiles, the same type components report their
@@ -740,367 +737,6 @@ pub struct PipelineQuery {
     pub worker_id: Option<String>,
 }
 
-// ── Orchestrator state ──────────────────────────────────────
-
-#[derive(Debug, Clone)]
-pub struct OrchestratorState {
-    pub config: OrchestratorConfig,
-    pub workers: Arc<DashMap<String, WorkerRecord>>,
-    pub sessions: Arc<dyn SessionStore>,
-    pub audit_store: Arc<dyn AuditStore>,
-    pub tap_store: Option<Arc<dyn AuditStore>>,
-    pub start_time: Instant,
-    pub admission: Arc<crate::api::orchestrator::admission::AdmissionController>,
-}
-
-// ── Orchestrator config ─────────────────────────────────────
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OrchestratorConfig {
-    pub port: u16,
-    pub bind: String,
-    pub cors_origins: Vec<String>,
-    pub workers: OrchestratorWorkersConfig,
-    pub sessions: OrchestratorSessionsConfig,
-    pub dispatch: DispatchConfig,
-    pub audit: OrchestratorAuditConfig,
-    pub benchmarks_dir: PathBuf,
-    /// Canonical path to the captures directory written by workers.
-    /// The admin BFF discovers this via `GET /api/v1/config` so it
-    /// doesn't need its own copy of the path.
-    pub captures_dir: PathBuf,
-    /// Runtime auth: admin + internal tokens resolve from the
-    /// env vars named here; unset env vars leave the surface open.
-    pub auth: crate::api::auth::AuthSettings,
-}
-
-impl Default for OrchestratorConfig {
-    fn default() -> Self {
-        Self {
-            port: 9090,
-            bind: "127.0.0.1".to_string(),
-            cors_origins: vec!["http://localhost:3000".to_string()],
-            workers: OrchestratorWorkersConfig::default(),
-            sessions: OrchestratorSessionsConfig::default(),
-            dispatch: DispatchConfig::default(),
-            audit: OrchestratorAuditConfig::default(),
-            benchmarks_dir: PathBuf::from("benchmarks/"),
-            captures_dir: PathBuf::from("captures/"),
-            auth: crate::api::auth::AuthSettings::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OrchestratorWorkersConfig {
-    pub heartbeat_timeout_s: u64,
-    pub reap_interval_s: u64,
-    /// How long a worker marked dead stays in the registry before the
-    /// reaper removes it. Long enough for a restarting worker to be seen
-    /// coming back under the same id; short enough that a fleet of
-    /// workers without fixed ids does not fill the registry with ghosts.
-    pub dead_grace_s: u64,
-    /// Registry cap: registrations beyond this many *live* worker ids
-    /// are rejected, bounding memory against spoofed registrations.
-    /// Re-registration of a known id always succeeds.
-    pub max_registered: usize,
-    /// Optional allowlist of hosts workers may advertise.
-    /// Empty = any syntactically valid `host:port`. Entries match the
-    /// host part of both `address` and `transport_address`.
-    pub allowed_hosts: Vec<String>,
-    /// Bound on one proxied request to a worker's debug API.
-    pub proxy_timeout_s: u64,
-}
-
-impl Default for OrchestratorWorkersConfig {
-    fn default() -> Self {
-        Self {
-            heartbeat_timeout_s: 30,
-            reap_interval_s: 10,
-            dead_grace_s: 600,
-            max_registered: 1_000,
-            allowed_hosts: Vec::new(),
-            proxy_timeout_s: 10,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OrchestratorSessionsConfig {
-    pub max_entries: usize,
-    #[serde(default)]
-    pub store: SessionPersistenceConfig,
-}
-
-impl Default for OrchestratorSessionsConfig {
-    fn default() -> Self {
-        Self {
-            max_entries: 50_000,
-            store: SessionPersistenceConfig::default(),
-        }
-    }
-}
-
-/// Configuration for the session/turn store backend.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SessionPersistenceConfig {
-    /// Backend for the session/turn index:
-    /// - `"memory"` (default) — bounded in-RAM ring buffer, lost on restart.
-    /// - `"fs"` — one JSON file per session/turn under `path`.
-    /// - `"sqlite"` — indexed `SQLite` database at `path`. Recommended for
-    ///   production: durable, fast filtered queries, unbounded history.
-    pub provider: String,
-    /// For `"fs"`: directory holding `sessions/` and `turns/` subdirs.
-    /// For `"sqlite"`: path to the database file (e.g. `sessions/sessions.db`).
-    pub path: Option<String>,
-}
-
-impl Default for SessionPersistenceConfig {
-    fn default() -> Self {
-        Self {
-            provider: "memory".into(),
-            path: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DispatchConfig {
-    /// Routing policy: "least-connections" (default), "round-robin", "random".
-    pub policy: String,
-    /// When true, reject dispatch requests that don't specify a pipeline filter.
-    pub require_pipeline_match: bool,
-    /// Admission control, per-tenant concurrency quota, and FIFO waiting queue.
-    pub admission: AdmissionConfig,
-}
-
-impl Default for DispatchConfig {
-    fn default() -> Self {
-        Self {
-            policy: "least-connections".to_string(),
-            require_pipeline_match: false,
-            admission: AdmissionConfig::default(),
-        }
-    }
-}
-
-/// Admission control, per-tenant quota, and FIFO queue settings (`[dispatch.admission]`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AdmissionConfig {
-    /// Enable admission quotas and queueing. Default `false` (unbounded local dev).
-    pub enabled: bool,
-    /// Global active session ceiling across the fleet (`0` = sum of healthy worker `max_concurrent`).
-    pub max_active_sessions: u32,
-    /// Maximum concurrent (`active + leased + queued`) sessions per `tenant_id` (`0` = unlimited).
-    pub max_per_tenant: u32,
-    /// Maximum waiting callers in the FIFO queue (`0` = fast-reject with 429 when full).
-    pub max_queue_size: usize,
-    /// Maximum seconds a caller may wait in the queue before expiring.
-    pub queue_timeout_s: u64,
-    /// Seconds a granted lease holds a reserved slot before expiring if unclaimed.
-    pub lease_ttl_s: u64,
-    /// Initial session duration estimate (seconds) used for queue ETA calculation.
-    pub avg_session_duration_hint_s: u64,
-}
-
-impl Default for AdmissionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            max_active_sessions: 0,
-            max_per_tenant: 0,
-            max_queue_size: 0,
-            queue_timeout_s: 120,
-            lease_ttl_s: 15,
-            avg_session_duration_hint_s: 90,
-        }
-    }
-}
-
-impl AdmissionConfig {
-    /// Apply `VP_ADMISSION_*` environment variable overrides so container and
-    /// Hugging Face Space deployments can tune quotas without editing TOML files.
-    pub fn apply_env_overrides(&mut self) {
-        if let Ok(v) = std::env::var("VP_ADMISSION_ENABLED") {
-            let s = v.trim();
-            if !s.is_empty() {
-                self.enabled =
-                    matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
-            }
-        }
-        if let Ok(v) = std::env::var("VP_ADMISSION_MAX_ACTIVE")
-            && let Ok(n) = v.trim().parse::<u32>()
-        {
-            self.max_active_sessions = n;
-        }
-        if let Ok(v) = std::env::var("VP_ADMISSION_MAX_PER_TENANT")
-            && let Ok(n) = v.trim().parse::<u32>()
-        {
-            self.max_per_tenant = n;
-        }
-        if let Ok(v) = std::env::var("VP_ADMISSION_MAX_QUEUE")
-            && let Ok(n) = v.trim().parse::<usize>()
-        {
-            self.max_queue_size = n;
-        }
-        if let Ok(v) = std::env::var("VP_ADMISSION_QUEUE_TIMEOUT_S")
-            && let Ok(n) = v.trim().parse::<u64>()
-        {
-            self.queue_timeout_s = n.max(5);
-        }
-        if let Ok(v) = std::env::var("VP_ADMISSION_LEASE_TTL_S")
-            && let Ok(n) = v.trim().parse::<u64>()
-        {
-            self.lease_ttl_s = n.max(3);
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OrchestratorAuditConfig {
-    pub shared_dir: PathBuf,
-}
-
-impl Default for OrchestratorAuditConfig {
-    fn default() -> Self {
-        Self {
-            shared_dir: PathBuf::from("audit/"),
-        }
-    }
-}
-
-// ── Worker config ───────────────────────────────────────────
-
-/// Unknown keys are an error: a table this struct does not read (a
-/// pipeline setting placed in the wrong file) must fail at load rather
-/// than be silently ignored.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WorkerConfig {
-    pub id: Option<String>,
-    pub max_concurrent: u32,
-    pub debug_port: u16,
-    pub debug_bind: String,
-    /// Address the worker *advertises* to the orchestrator for its debug
-    /// API, when the bind address is not reachable from the orchestrator —
-    /// e.g. separate Docker containers, where a registered `0.0.0.0` falls
-    /// back to the orchestrator's own loopback and every proxied live edit
-    /// fails with 502. Use the compose service name (`"worker-custom:8085"`);
-    /// a bare host defaults to the actual debug port. Unset: registers
-    /// `{debug_bind}:{debug_port}` as before.
-    pub advertise_address: Option<String>,
-    /// *Browser-reachable* address of the client transport — what the
-    /// orchestrator's `GET /api/v1/dispatch` hands out as `ws_url`. Unset:
-    /// dispatch derives it from the bind address, which the orchestrator
-    /// rewrites from `0.0.0.0` to `127.0.0.1` — right for one worker on the
-    /// host, wrong as soon as two containerised workers publish different
-    /// host ports (every dispatch then points at `127.0.0.1:8800`). Set it
-    /// to what the browser can reach, e.g. `"localhost:8801"`; a bare host
-    /// defaults to the actual transport port. The orchestrator itself (the
-    /// benchmark runner) keeps using the internal `{bind}:{port}` address,
-    /// so this never has to be reachable from inside the fleet.
-    pub transport_advertise_address: Option<String>,
-    pub orchestrator: WorkerOrchestratorConfig,
-    /// Arbitrary tags for dispatch filtering (e.g. "gpu:a100", "region:eu-west").
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-impl Default for WorkerConfig {
-    fn default() -> Self {
-        Self {
-            id: None,
-            max_concurrent: 10,
-            debug_port: 8081,
-            debug_bind: "127.0.0.1".to_string(),
-            advertise_address: None,
-            transport_advertise_address: None,
-            orchestrator: WorkerOrchestratorConfig::default(),
-            tags: Vec::new(),
-        }
-    }
-}
-
-/// A misspelt key here (`endpont`) would otherwise parse and leave the
-/// worker silently unregistered.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WorkerOrchestratorConfig {
-    pub endpoint: Option<String>,
-    pub heartbeat_interval_s: u64,
-    pub register_timeout_s: u64,
-}
-
-impl Default for WorkerOrchestratorConfig {
-    fn default() -> Self {
-        Self {
-            endpoint: None,
-            heartbeat_interval_s: 5,
-            register_timeout_s: 10,
-        }
-    }
-}
-
-// ── Worker application state ────────────────────────────────
-
-/// What the served STT and TTS providers report about themselves.
-#[derive(Debug, Clone, Default)]
-pub struct ProviderFacts {
-    /// STT provider capabilities.
-    pub stt_capabilities: Vec<String>,
-    /// STT provider's expected sample rate.
-    pub stt_sample_rate: Option<u32>,
-    /// TTS provider's native sample rate.
-    pub tts_sample_rate: Option<u32>,
-}
-
-#[derive(Debug, Clone)]
-pub struct WorkerState {
-    pub worker_id: String,
-    pub config: PipelineConfig,
-    pub worker_config: WorkerConfig,
-    pub audit_store: Option<Arc<dyn AuditStore>>,
-    pub tap_store: Arc<dyn AuditStore>,
-    pub start_time: Instant,
-    /// Completed-turn history, served by `GET /debug/sessions`. History only --
-    /// never a capacity gauge; see `live_sessions`.
-    pub local_sessions: Arc<RwLock<VecDeque<TurnRecord>>>,
-    /// Live session count, shared with
-    /// [`TransportState`](crate::transport::serve::TransportState) so the
-    /// heartbeat and `/health` cannot disagree. Zero when transport is
-    /// disabled (nothing can open a session).
-    pub live_sessions: Arc<std::sync::atomic::AtomicUsize>,
-    /// Resolved VAD backend name (e.g. "silero", "energy").
-    pub vad_backend: String,
-    /// Resolved VAD config values.
-    pub vad_info: VadInfo,
-    /// What the served providers reported about themselves, filled once
-    /// when they are built.
-    ///
-    /// They are taken from the served providers rather than from providers
-    /// built just to be asked, which would be a second full load of every
-    /// model (a gigabyte for a Parakeet pool of four) for two numbers and a
-    /// list. The served providers are built after this state exists, so the
-    /// values arrive late; until they do, `/debug/providers` falls back to
-    /// the config.
-    pub provider_facts: std::sync::OnceLock<ProviderFacts>,
-    /// Generic registry of mutable runtime parameters keyed by `PipelineNode.id`.
-    /// Layer 2 components register here at construction; the
-    /// `PATCH /debug/params` handler dispatches through this single map.
-    pub param_registry: Arc<crate::api::param_store::ParamRegistry>,
-    /// Process-wide registry of every live [`crate::component::Component`].
-    /// Populated at worker startup; powers `/debug/components` and the
-    /// aggregate health on `/debug/health`.
-    pub component_registry: Arc<crate::component::ComponentRegistry>,
-}
-
 // ── Provider info DTOs ──────────────────────────────────────
 
 /// Resolved VAD runtime information.
@@ -1150,7 +786,7 @@ pub struct DispatchQuery {
     /// Comma-separated tags -- all must match.
     pub tags: Option<String>,
     /// Override the default dispatch policy.
-    pub policy: Option<String>,
+    pub policy: Option<DispatchPolicy>,
 }
 
 /// Dispatch response with the selected worker's connection info.
@@ -1169,7 +805,7 @@ pub struct AcquireDispatchRequest {
     pub pipeline_name: Option<String>,
     pub pipeline_hash: Option<String>,
     pub tags: Option<String>,
-    pub policy: Option<String>,
+    pub policy: Option<DispatchPolicy>,
     pub tenant_id: Option<String>,
 }
 

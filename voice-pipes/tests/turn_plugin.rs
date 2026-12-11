@@ -236,18 +236,10 @@ async fn committed(heard: &'static str, word: &str, wait: Duration) -> Option<St
         None,
     ));
     mic_tx
-        .send(voice_pipes::pipeline::AudioChunk {
-            samples: vec![0i16; 16_000],
-            sample_rate: 16_000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(
+            voice_pipes::pipeline::AudioChunk::audio(vec![0i16; 16_000], 16_000)
+                .with_end_of_utterance(true),
+        )
         .await
         .expect("the stage takes audio");
     let got = tokio::time::timeout(wait, text_rx.recv())

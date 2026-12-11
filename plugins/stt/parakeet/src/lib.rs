@@ -411,6 +411,8 @@ impl SttProvider for ParakeetStt {
             u32::try_from(samples_in_ms(1000, self.streaming_window_ms)).unwrap_or(u32::MAX)
         });
 
+        let step_delay_ms = samples_in_ms(1000, self.min_inference_step_ms) as u64;
+
         // The latest in-progress decode that found words, kept in case the
         // final decode of the whole utterance comes back empty.
         let mut earlier: Option<EarlierWords> = None;
@@ -575,12 +577,10 @@ impl SttProvider for ParakeetStt {
                         inference_count,
                     )
                     .with_streaming_window_ms(streaming_window_ms_meta);
-                    // A bounded window is re-decoded once per step, so it is
-                    // the delay floor; an unbounded one has none to report.
-                    match streaming_window_ms_meta {
-                        Some(window) => m.with_delay_floor_ms(u64::from(window)),
-                        None => m,
-                    }
+                    // Audio waits up to one step before a decode takes it
+                    // in: the step is the delay floor. The window bounds
+                    // how much each decode re-encodes, and delays nothing.
+                    m.with_delay_floor_ms(step_delay_ms)
                 });
                 let _ = tx
                     .send(

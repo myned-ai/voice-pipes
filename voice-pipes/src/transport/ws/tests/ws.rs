@@ -322,18 +322,7 @@ fn decode_unknown_json_type() {
 /// A chunk as the codec produces it: `sample_rate` stamped with the
 /// 48 kHz default regardless of the session's negotiated rate.
 fn audio_chunk(samples: usize, eou: bool) -> crate::pipeline::AudioChunk {
-    crate::pipeline::AudioChunk {
-        samples: vec![0i16; samples],
-        sample_rate: 48_000,
-        channels: 1,
-        is_end_of_utterance: eou,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    }
+    crate::pipeline::AudioChunk::audio(vec![0i16; samples], 48_000).with_end_of_utterance(eou)
 }
 
 /// A rejected chunk carrying the end-of-utterance flag must be

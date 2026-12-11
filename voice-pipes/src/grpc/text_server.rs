@@ -219,3 +219,7 @@ impl proto::text_processor_service_server::TextProcessorService for TextProcesso
 }
 
 use tokio_stream::StreamExt;
+
+#[cfg(test)]
+#[path = "tests/text_server.rs"]
+mod tests;

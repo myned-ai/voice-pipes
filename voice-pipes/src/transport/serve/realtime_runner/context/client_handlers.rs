@@ -15,7 +15,7 @@ use super::*;
 const MAX_PENDING_INPUT_SECONDS: usize = 120;
 
 impl RealtimeSessionContext<'_> {
-    pub async fn handle_client_audio(
+    pub(crate) async fn handle_client_audio(
         &mut self,
         mut chunk: AudioChunk,
     ) -> Result<(), anyhow::Error> {
@@ -73,7 +73,7 @@ impl RealtimeSessionContext<'_> {
     /// a `ClearAudio` actually went out; with no turn to flush there is
     /// nothing in flight to suppress and nothing the client would ever
     /// acknowledge.
-    pub async fn handle_client_cancel(&mut self) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_client_cancel(&mut self) -> Result<(), anyhow::Error> {
         debug!(session_id = %self.session_id, "client cancel forwarded to realtime provider");
         // Cancel during the post-completion playback tail: no active turn
         // to flush, but the client stops playback and sends a
@@ -136,7 +136,10 @@ impl RealtimeSessionContext<'_> {
         self.cancel_turn().await
     }
 
-    pub async fn handle_client_ping(&mut self, timestamp_ms: u64) -> Result<(), anyhow::Error> {
+    pub(crate) async fn handle_client_ping(
+        &mut self,
+        timestamp_ms: u64,
+    ) -> Result<(), anyhow::Error> {
         crate::transport::serve::gateway::shared_handlers::handle_ping(self.out_tx, timestamp_ms)
             .await;
         Ok(())
@@ -146,7 +149,7 @@ impl RealtimeSessionContext<'_> {
         clippy::needless_pass_by_value,
         reason = "runner dispatch hands the event over by value; the enum is trivially small"
     )]
-    pub fn handle_client_timing_report(
+    pub(crate) fn handle_client_timing_report(
         &mut self,
         utterance_id: u32,
         event: crate::transport::TimingEventKind,
@@ -179,7 +182,7 @@ impl RealtimeSessionContext<'_> {
         );
     }
 
-    pub async fn handle_client_playback_report(
+    pub(crate) async fn handle_client_playback_report(
         &mut self,
         utterance_id: u32,
         last_played_offset_ms: u32,
@@ -210,7 +213,9 @@ impl RealtimeSessionContext<'_> {
                     .unwrap_or_default(),
             };
 
-            let mut p = self.pending_interruption.take().unwrap();
+            let Some(mut p) = self.pending_interruption.take() else {
+                return Ok(());
+            };
             let turn_played_ms = (last_played_offset_ms as u64).min(p.audio_emitted_ms);
 
             let _ = self
@@ -271,7 +276,7 @@ impl RealtimeSessionContext<'_> {
     /// Store client-reported playback health (underruns / inserted silence)
     /// for the turn record and write the `NNN_playback.json` capture
     /// artifact.
-    pub fn handle_client_playback_quality(
+    pub(crate) fn handle_client_playback_quality(
         &self,
         utterance_id: u32,
         health: crate::api::types::PlaybackHealth,
@@ -299,7 +304,7 @@ impl RealtimeSessionContext<'_> {
         clippy::unnecessary_wraps,
         reason = "fallible signature kept for uniformity with the sibling client handlers"
     )]
-    pub fn handle_client_playback_complete(
+    pub(crate) fn handle_client_playback_complete(
         &mut self,
         utterance_id: u32,
     ) -> Result<(), anyhow::Error> {
@@ -323,7 +328,7 @@ impl RealtimeSessionContext<'_> {
         Ok(())
     }
 
-    pub async fn handle_client_message(
+    pub(crate) async fn handle_client_message(
         &mut self,
         pm: PipelineMessage,
     ) -> Result<(), anyhow::Error> {
@@ -370,7 +375,7 @@ impl RealtimeSessionContext<'_> {
         Ok(())
     }
 
-    pub async fn flush_pending_user_transcript(&mut self) -> Result<(), anyhow::Error> {
+    pub(crate) async fn flush_pending_user_transcript(&mut self) -> Result<(), anyhow::Error> {
         if *self.pending_user_transcript_flushed {
             return Ok(());
         }
@@ -396,7 +401,9 @@ impl RealtimeSessionContext<'_> {
                     audit.record(AuditEvent::SttResult {
                         utterance_id,
                         text: text.clone(),
-                        latency: std::time::Duration::ZERO,
+                        // Recognition happens inside the provider's model: the
+                        // engine has no span of its own to report.
+                        latency: None,
                     });
                 }
                 let _ = self.pe_tx.send(PipelineEvent::UtteranceReceived {
@@ -447,28 +454,5 @@ fn client_speech_end_may_anchor(held: Option<AnchorSource>) -> bool {
 }
 
 #[cfg(test)]
-mod anchor_tests {
-    use super::*;
-
-    #[test]
-    fn a_later_client_report_replaces_an_earlier_one_but_nothing_better() {
-        // First report of the turn.
-        assert!(client_speech_end_may_anchor(None));
-        // The speaker paused, was reported, and carried on: the second report
-        // is the real end and must win.
-        assert!(client_speech_end_may_anchor(Some(
-            AnchorSource::ClientSpeechEnd
-        )));
-        // Anything from the provider or the vp observer outranks the client.
-        for better in [
-            AnchorSource::ProviderSpeechStopped,
-            AnchorSource::VpVad,
-            AnchorSource::InputTranscriptProxy,
-        ] {
-            assert!(
-                !client_speech_end_may_anchor(Some(better)),
-                "{better:?} must not be displaced by a client report"
-            );
-        }
-    }
-}
+#[path = "tests/client_handlers_anchor.rs"]
+mod anchor_tests;

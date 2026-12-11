@@ -66,6 +66,7 @@ async fn start_orchestrator(tag: &str) -> Fleet {
         tap_store: None,
         start_time: std::time::Instant::now(),
         admission: Arc::default(),
+        worker_client: voice_pipes::api::orchestrator::WorkerClient::default(),
     });
 
     let admin_auth = SurfaceAuth::resolve(&admin_env, "orchestrator admin API");

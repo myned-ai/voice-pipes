@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tracing::{debug, trace};
+use tracing::{debug, info, trace, warn};
 
 use super::ServerMessage;
 
@@ -130,8 +130,18 @@ struct PacedChunk {
 /// flushed on interruption.
 pub fn spawn_pacer(
     config: PacerConfig,
+    source_rx: mpsc::Receiver<ServerMessage>,
+    suppress_audio: Arc<AtomicBool>,
+) -> mpsc::Receiver<ServerMessage> {
+    spawn_pacer_counting(config, source_rx, suppress_audio, Arc::default())
+}
+
+/// [`spawn_pacer`], with the audio it has to throw away counted in `drops`.
+pub fn spawn_pacer_counting(
+    config: PacerConfig,
     mut source_rx: mpsc::Receiver<ServerMessage>,
     suppress_audio: Arc<AtomicBool>,
+    drops: Arc<PacerDrops>,
 ) -> mpsc::Receiver<ServerMessage> {
     // If pacing is disabled, return the source directly (zero overhead).
     if !config.enabled {
@@ -141,10 +151,41 @@ pub fn spawn_pacer(
     let (paced_tx, paced_rx) = mpsc::channel::<ServerMessage>(128);
 
     tokio::spawn(async move {
-        pacer_loop(config, &mut source_rx, &paced_tx, suppress_audio).await;
+        pacer_loop(config, &mut source_rx, &paced_tx, suppress_audio, &drops).await;
     });
 
     paced_rx
+}
+
+/// Audio the pacer threw away because its buffer was full: speech the
+/// pipeline produced and the caller never heard. A barge-in flush is not
+/// counted, that audio was meant to be dropped.
+///
+/// The pacer logs one WARN per utterance that lost audio and the session
+/// total when it stops; this handle carries the same total for whoever
+/// spawned it.
+#[derive(Debug, Default)]
+pub struct PacerDrops {
+    chunks: std::sync::atomic::AtomicU64,
+    audio_ms: std::sync::atomic::AtomicU64,
+}
+
+impl PacerDrops {
+    /// Chunks dropped so far in the session.
+    pub fn chunks(&self) -> u64 {
+        self.chunks.load(Ordering::Relaxed)
+    }
+
+    /// Audio dropped so far in the session, in milliseconds.
+    pub fn audio_ms(&self) -> u64 {
+        self.audio_ms.load(Ordering::Relaxed)
+    }
+
+    fn add(&self, audio: Duration) {
+        self.chunks.fetch_add(1, Ordering::Relaxed);
+        self.audio_ms
+            .fetch_add(audio.as_millis() as u64, Ordering::Relaxed);
+    }
 }
 
 /// Mutable pacing state for one session.
@@ -169,6 +210,9 @@ struct PacerState {
     /// `StateChanged(Draining)` held until `audio_queue` empties so the client
     /// never sees `draining` before the turn's last audio frame arrives.
     pending_draining: Option<ServerMessage>,
+    /// Chunks and audio dropped at the buffer limit in the current utterance.
+    utterance_dropped_chunks: u32,
+    utterance_dropped_audio: Duration,
 }
 
 impl PacerState {
@@ -179,7 +223,31 @@ impl PacerState {
             burst_remaining: burst,
             next_release: None,
             pending_draining: None,
+            utterance_dropped_chunks: 0,
+            utterance_dropped_audio: Duration::ZERO,
         }
+    }
+
+    /// One chunk of `audio` did not fit the buffer.
+    fn count_drop(&mut self, audio: Duration, drops: &PacerDrops) {
+        self.utterance_dropped_chunks += 1;
+        self.utterance_dropped_audio += audio;
+        drops.add(audio);
+    }
+
+    /// Say once, at the end of an utterance, what it lost. Per chunk this
+    /// would be a line every 20 ms; never at all, as it used to be at
+    /// DEBUG, hides speech the caller did not hear.
+    fn report_drops(&mut self) {
+        if self.utterance_dropped_chunks > 0 {
+            warn!(
+                dropped_chunks = self.utterance_dropped_chunks,
+                dropped_audio_ms = self.utterance_dropped_audio.as_millis() as u64,
+                "pacer: buffer limit reached, part of this utterance was not sent"
+            );
+        }
+        self.utterance_dropped_chunks = 0;
+        self.utterance_dropped_audio = Duration::ZERO;
     }
 
     fn clear_audio(&mut self) {
@@ -190,6 +258,7 @@ impl PacerState {
     /// The utterance ended (or was cut): the next one starts with a fresh
     /// burst and no inherited schedule.
     fn start_utterance(&mut self, burst: Duration) {
+        self.report_drops();
         self.burst_remaining = burst;
         self.next_release = None;
     }
@@ -200,6 +269,7 @@ async fn pacer_loop(
     source_rx: &mut mpsc::Receiver<ServerMessage>,
     paced_tx: &mpsc::Sender<ServerMessage>,
     suppress_audio: Arc<AtomicBool>,
+    drops: &PacerDrops,
 ) {
     let pace_factor = config.pace_factor.max(1.0);
     let burst_budget = Duration::from_millis(config.burst_ms);
@@ -223,7 +293,7 @@ async fn pacer_loop(
             msg = source_rx.recv() => {
                 match msg {
                     Some(m) => handle_incoming(
-                        m, &config, paced_tx, &mut state, &suppress_audio, max_buffer,
+                        m, &config, paced_tx, &mut state, &suppress_audio, max_buffer, drops,
                     ).await,
                     None => break, // source closed
                 }
@@ -287,6 +357,15 @@ async fn pacer_loop(
         }
     }
 
+    state.report_drops();
+    if drops.chunks() > 0 {
+        info!(
+            dropped_chunks = drops.chunks(),
+            dropped_audio_ms = drops.audio_ms(),
+            "pacer: audio dropped at the buffer limit over the session"
+        );
+    }
+
     // Drain remaining buffered audio on shutdown.
     while let Some(chunk) = state.audio_queue.pop_front() {
         if paced_tx.send(chunk.message).await.is_err() {
@@ -306,6 +385,7 @@ async fn handle_incoming(
     state: &mut PacerState,
     suppress_audio: &AtomicBool,
     max_buffer: Duration,
+    drops: &PacerDrops,
 ) {
     // Identify the message type without borrowing the whole value.
     let is_audio = matches!(msg, ServerMessage::Audio(_));
@@ -353,6 +433,7 @@ async fn handle_incoming(
                 chunk_ms = duration.as_millis() as u64,
                 "pacer: dropping audio chunk, buffer limit reached"
             );
+            state.count_drop(duration, drops);
 
             // If this chunk also signals the end of the utterance, preserve the
             // sentinel so the client knows the audio has completed.

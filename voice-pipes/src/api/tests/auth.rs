@@ -16,6 +16,15 @@ fn authed(token: Option<&str>) -> SurfaceAuth {
     }
 }
 
+/// The client transport surface: the only one that reads a token from the
+/// query string.
+fn transport_authed(token: Option<&str>) -> SurfaceAuth {
+    SurfaceAuth {
+        surface: WS_TRANSPORT_SURFACE,
+        ..authed(token)
+    }
+}
+
 fn app(auth: &SurfaceAuth) -> Router {
     let router = Router::new()
         .route("/secret", get(|| async { "ok" }))
@@ -59,8 +68,8 @@ async fn enforced_surface_rejects_missing_and_wrong_tokens() {
 }
 
 #[tokio::test]
-async fn enforced_surface_accepts_bearer_api_key_and_query() {
-    let base = serve(app(&authed(Some("s3cret")))).await;
+async fn transport_surface_accepts_bearer_api_key_and_query() {
+    let base = serve(app(&transport_authed(Some("s3cret")))).await;
     let client = reqwest::Client::new();
 
     for req in [
@@ -73,6 +82,28 @@ async fn enforced_surface_accepts_bearer_api_key_and_query() {
         let resp = req.send().await.unwrap();
         assert_eq!(resp.status(), 200);
     }
+}
+
+/// A URL is the wrong place for an admin or internal credential: only the
+/// client transport, where a browser `WebSocket` has no other way, reads it.
+#[tokio::test]
+async fn a_query_token_is_ignored_off_the_client_transport() {
+    let base = serve(app(&authed(Some("s3cret")))).await;
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .get(format!("{base}/secret?token=s3cret"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+    let resp = client
+        .get(format!("{base}/secret"))
+        .bearer_auth("s3cret")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
 }
 
 /// A flag-style query pair before the token does not hide the token.
@@ -95,7 +126,7 @@ fn query_token_is_found_after_a_pair_without_a_value() {
 /// admin API takes.
 #[tokio::test]
 async fn cors_preflight_is_answered_on_an_enforced_surface() {
-    let cors = crate::api::orchestrator::build_cors(&["http://ui.example".to_string()]);
+    let cors = crate::api::orchestrator::build_cors(&["http://ui.example".to_string()]).unwrap();
     let router = app(&authed(Some("s3cret"))).layer(cors);
     let base = serve(router).await;
     let client = reqwest::Client::new();
@@ -157,6 +188,7 @@ async fn admin_token_cannot_call_internal_endpoints() {
         tap_store: None,
         start_time: std::time::Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     });
     let admin = protect_router(
         crate::api::orchestrator::router(Arc::clone(&state), Vec::new()),
@@ -223,10 +255,12 @@ fn required_without_token_aborts_startup() {
 
 #[test]
 fn resolve_treats_empty_env_as_unset() {
-    // SAFETY: test-local env var name; tests touching distinct vars.
-    unsafe { std::env::set_var("VP_TEST_EMPTY_TOKEN", "   ") };
-    let auth = SurfaceAuth::resolve("VP_TEST_EMPTY_TOKEN", "test");
+    let auth = SurfaceAuth::from_value("VP_TEST_EMPTY_TOKEN", "test", Some("   ".into()));
     assert!(!auth.enabled());
+    let auth = SurfaceAuth::from_value("VP_TEST_EMPTY_TOKEN", "test", None);
+    assert!(!auth.enabled());
+    let auth = SurfaceAuth::from_value("VP_TEST_EMPTY_TOKEN", "test", Some(" t ".into()));
+    assert!(auth.enabled());
 }
 
 #[test]
@@ -274,7 +308,7 @@ async fn jwt_only_surface_verifies_tokens_and_attaches_claims() {
     let signer = JwtSigner::new(secret, Some("vp-test".to_string()));
     let verifier = JwtVerifier::new(secret, Some("vp-test".to_string()), 30);
 
-    let auth = authed(None).with_jwt_verifier(verifier, "VP_CLIENT_JWT_SECRET");
+    let auth = transport_authed(None).with_jwt_verifier(verifier, "VP_CLIENT_JWT_SECRET");
     assert!(auth.enabled());
     assert!(auth.jwt_enabled());
     assert!(auth.enforce_required(true).is_ok());
@@ -297,6 +331,7 @@ async fn jwt_only_surface_verifies_tokens_and_attaches_claims() {
     let valid_token = signer
         .sign(&ClientJwtClaims {
             iss: Some("vp-test".to_string()),
+            aud: None,
             sub: "alice".to_string(),
             iat: now,
             exp: now + 300,
@@ -332,6 +367,7 @@ async fn jwt_only_surface_verifies_tokens_and_attaches_claims() {
     let expired_token = signer
         .sign(&ClientJwtClaims {
             iss: Some("vp-test".to_string()),
+            aud: None,
             sub: "alice".to_string(),
             iat: now.saturating_sub(600),
             exp: now.saturating_sub(120),
@@ -379,6 +415,7 @@ async fn dual_mode_surface_accepts_both_static_token_and_jwt() {
     let jwt = signer
         .sign(&ClientJwtClaims {
             iss: None,
+            aud: None,
             sub: "bob".to_string(),
             iat: now,
             exp: now + 60,
@@ -397,4 +434,56 @@ async fn dual_mode_surface_accepts_both_static_token_and_jwt() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
+}
+
+/// What a preflight from `origin` is told about its origin by a CORS layer
+/// built from `origins`.
+async fn preflight_allow_origin(origins: &[&str], origin: &str) -> Option<String> {
+    let origins: Vec<String> = origins.iter().map(ToString::to_string).collect();
+    let cors = crate::api::orchestrator::build_cors(&origins).unwrap();
+    let base = serve(app(&authed(None)).layer(cors)).await;
+    let resp = reqwest::Client::new()
+        .request(reqwest::Method::OPTIONS, format!("{base}/secret"))
+        .header("Origin", origin)
+        .header("Access-Control-Request-Method", "GET")
+        .send()
+        .await
+        .unwrap();
+    resp.headers()
+        .get("access-control-allow-origin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+/// CORS fails closed: no list means no cross-origin caller, and only an
+/// explicit `"*"` opens the surface to every origin.
+#[tokio::test]
+async fn cors_allows_only_what_the_list_names() {
+    assert_eq!(
+        preflight_allow_origin(&[], "http://evil.example").await,
+        None
+    );
+    assert_eq!(
+        preflight_allow_origin(&["http://ui.example"], "http://evil.example").await,
+        None
+    );
+    assert_eq!(
+        preflight_allow_origin(&["http://ui.example"], "http://ui.example").await,
+        Some("http://ui.example".into())
+    );
+    assert_eq!(
+        preflight_allow_origin(&["*"], "http://evil.example").await,
+        Some("*".into())
+    );
+}
+
+/// An entry that is not an origin stops startup; it is not dropped to leave
+/// a shorter list than the operator wrote.
+#[test]
+fn cors_refuses_an_entry_that_is_not_an_origin() {
+    for bad in ["localhost:3000", "ui.example", "", "http://ui.example\nx"] {
+        let err = crate::api::orchestrator::build_cors(&[bad.to_string()]);
+        assert!(err.is_err(), "{bad:?} accepted");
+    }
+    assert!(crate::api::orchestrator::build_cors(&[" https://ui.example ".to_string()]).is_ok());
 }

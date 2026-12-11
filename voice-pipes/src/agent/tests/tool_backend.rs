@@ -144,7 +144,7 @@ async fn remote_tool_ack_timeout() {
 /// A `CompleteTool` is applied only for a call the agent acked as
 /// Pending: an unknown id, a second completion, and a completion after
 /// the ack timed out are all dropped.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn complete_tool_needs_a_pending_ack_and_applies_once() {
     let (backend, mut to_agent, from_agent, mut agent_rx) = test_backend();
     let registry = backend.registry().await.expect("registry");

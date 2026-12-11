@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![expect(
     clippy::doc_markdown,
     reason = "doc comments on the clap types are the --help text, where backticks would print literally"
@@ -318,10 +319,11 @@ enum LogFormat {
 }
 
 impl LogFormat {
-    fn as_str(self) -> &'static str {
+    /// The same choice as the config file spells it.
+    fn in_config(self) -> config::LogFormat {
         match self {
-            Self::Compact => "compact",
-            Self::Json => "json",
+            Self::Compact => config::LogFormat::Compact,
+            Self::Json => config::LogFormat::Json,
         }
     }
 }
@@ -565,7 +567,7 @@ async fn run(cli: Cli) -> Result<(), anyhow::Error> {
     // Build CLI overrides -- only populate fields the user actually passed on
     // the command line. For pipe/run we'll add stt/tts/output-rate below.
     let mut cli_overrides = config::CliOverrides {
-        log_format: cli.log_format.map(|f| f.as_str().to_string()),
+        log_format: cli.log_format.map(LogFormat::in_config),
         captures_dir: cli.captures_dir.clone(),
         audit_tap: cli.audit_tap.clone(),
         audit_tap_dir: None, // only override if user explicitly passed it

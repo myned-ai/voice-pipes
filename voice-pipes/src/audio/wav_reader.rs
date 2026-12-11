@@ -7,8 +7,19 @@ use hound::WavReader;
 use super::AudioFrame;
 
 /// Read a WAV file into an `AudioFrame`.
+///
+/// Blocking: it reads the whole file. From async code, call it inside
+/// `tokio::task::spawn_blocking`.
 pub fn read_wav(path: &Path) -> Result<AudioFrame, anyhow::Error> {
-    let mut reader = WavReader::open(path)?;
+    decode(WavReader::open(path)?)
+}
+
+/// Decode a WAV held in memory into an `AudioFrame`.
+pub fn read_wav_bytes(bytes: &[u8]) -> Result<AudioFrame, anyhow::Error> {
+    decode(WavReader::new(std::io::Cursor::new(bytes))?)
+}
+
+fn decode<R: std::io::Read>(mut reader: WavReader<R>) -> Result<AudioFrame, anyhow::Error> {
     let spec = reader.spec();
 
     let samples: Vec<i16> = match spec.bits_per_sample {

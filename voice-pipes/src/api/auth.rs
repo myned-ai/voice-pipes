@@ -82,6 +82,10 @@ pub struct AuthSettings {
     pub internal_token_env: String,
     /// Optional expected `iss` claim when verifying/minting client JWTs.
     pub jwt_issuer: Option<String>,
+    /// Optional `aud` claim: stamped on minted client JWTs and required on
+    /// presented ones, so a token minted for one deployment is not accepted
+    /// by another that shares the secret.
+    pub jwt_audience: Option<String>,
     /// Clock-skew leeway in seconds when validating JWT `exp`/`nbf` (default: 30).
     pub jwt_leeway_s: u64,
     /// Default TTL in seconds when the orchestrator mints a client JWT (default: 300).
@@ -101,6 +105,7 @@ impl Default for AuthSettings {
             admin_token_env: default_admin_env(),
             internal_token_env: default_internal_env(),
             jwt_issuer: None,
+            jwt_audience: None,
             jwt_leeway_s: default_jwt_leeway_s(),
             jwt_default_ttl_s: default_jwt_default_ttl_s(),
             jwt_max_ttl_s: default_jwt_max_ttl_s(),
@@ -141,8 +146,13 @@ impl SurfaceAuth {
     /// [`log_status`](Self::log_status) once at startup for the
     /// "authentication enabled" line.
     pub fn resolve(env_name: &str, surface: &'static str) -> Self {
-        let token = std::env::var(env_name)
-            .ok()
+        Self::from_value(env_name, surface, std::env::var(env_name).ok())
+    }
+
+    /// [`resolve`](Self::resolve) with the variable's value already read:
+    /// `value` is what `env_name` held, `None` when it was unset.
+    pub(crate) fn from_value(env_name: &str, surface: &'static str, value: Option<String>) -> Self {
+        let token = value
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(Arc::from);
@@ -165,7 +175,7 @@ impl SurfaceAuth {
             cfg.jwt_issuer.clone(),
             cfg.jwt_leeway_s,
         ) {
-            auth.jwt = Some(Arc::new(verifier));
+            auth.jwt = Some(Arc::new(verifier.with_audience(cfg.jwt_audience.clone())));
         }
         auth
     }
@@ -277,8 +287,9 @@ fn is_loopback(bind: &str) -> bool {
     matches!(host, "127.0.0.1" | "::1" | "localhost" | "[::1]")
 }
 
-/// Constant-time byte comparison (length leak is acceptable).
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+/// Constant-time byte comparison (length leak is acceptable). The one
+/// comparison every credential check in the crate uses.
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -296,8 +307,10 @@ pub const WS_TRANSPORT_SURFACE: &str = "WS transport";
 const OPEN_PATHS: &[&str] = &["/health", "/healthz", "/readyz"];
 
 /// Extract a presented token: `Authorization: Bearer …`, `X-Api-Key`,
-/// or a `token`/`api_key` query parameter (browser `WebSocket` cannot
-/// set headers, so `/ws?token=…` is the only option there).
+/// or a `token`/`api_key` query parameter. Pass `query` only for the client
+/// transport: a browser `WebSocket` cannot set headers, so `/ws?token=…` is
+/// its only option. Everywhere else a URL is the wrong place for a
+/// credential (it lands in access logs, proxies and browser history).
 fn presented_token(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
     if let Some(v) = headers
         .get(header::AUTHORIZATION)
@@ -342,7 +355,10 @@ async fn auth_middleware(
     if auth.surface == WS_TRANSPORT_SURFACE && path.starts_with("/telephony/") {
         return next.run(req).await;
     }
-    let presented = presented_token(req.headers(), req.uri().query());
+    let query = (auth.surface == WS_TRANSPORT_SURFACE)
+        .then(|| req.uri().query())
+        .flatten();
+    let presented = presented_token(req.headers(), query);
     if auth.check(presented.as_deref()) {
         return next.run(req).await;
     }

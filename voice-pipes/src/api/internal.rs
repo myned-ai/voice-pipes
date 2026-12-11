@@ -46,7 +46,28 @@ fn valid_worker_address(addr: &str, allowed_hosts: &[String]) -> bool {
     if host.is_empty() || port.parse::<u16>().is_err() {
         return false;
     }
-    allowed_hosts.is_empty() || allowed_hosts.iter().any(|h| h == host)
+    if allowed_hosts.iter().any(|h| h == host) {
+        return true;
+    }
+    // Link-local is where cloud metadata services live; no worker listens
+    // there, so it takes an explicit allowlist entry to advertise it.
+    allowed_hosts.is_empty() && !is_link_local(host)
+}
+
+/// True when `host` is a link-local IP literal (`169.254.0.0/16`,
+/// `fe80::/10`), with or without the brackets of an IPv6 authority.
+fn is_link_local(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local())
+        }
+        Err(_) => false,
+    }
 }
 
 /// The host part of a validated `host:port` address.
@@ -266,12 +287,17 @@ async fn deregister_worker(
     State(state): State<Arc<OrchestratorState>>,
     Json(req): Json<WorkerDeregistration>,
 ) -> Response {
-    match state.workers.get_mut(&req.worker_id) {
-        Some(mut entry) => {
-            let w = entry.value_mut();
-            w.status = WorkerStatus::Dead;
-            w.capacity.active_sessions = 0;
-            tracing::info!(worker_id = %w.id, "worker deregistered (shutting down)");
+    let known = state.workers.get_mut(&req.worker_id).map(|mut entry| {
+        let w = entry.value_mut();
+        w.status = WorkerStatus::Dead;
+        w.capacity.active_sessions = 0;
+        tracing::info!(worker_id = %w.id, "worker deregistered (shutting down)");
+    });
+    match known {
+        Some(()) => {
+            // After the registry entry is released: this takes the
+            // admission lock and reads the registry under it.
+            super::orchestrator::admission::release_sessions_of_gone_workers(&state);
             Json(ApiResponse::ok(serde_json::json!({
                 "worker_id": req.worker_id,
                 "status": WorkerStatus::Dead,
@@ -289,6 +315,59 @@ async fn deregister_worker(
     }
 }
 
+/// 400 for a session or turn event whose id the stores would not accept.
+/// The file-backed store names files after record ids, so an id is checked
+/// here, before it reaches any store.
+fn invalid_record_id(kind: &str) -> Response {
+    tracing::warn!(kind, "rejected an event with an invalid record id");
+    (
+        StatusCode::BAD_REQUEST,
+        Json(ApiResponse::<()>::bad_request(format!("invalid {kind} id"))),
+    )
+        .into_response()
+}
+
+/// Fold a session-end event into the stored record: the end event sets the
+/// outcome and fills what the start event did not carry; the start time and
+/// the turn count already counted stay.
+fn merge_session_end(existing: &mut SessionRecord, record: SessionRecord) {
+    existing.status = record.status;
+    existing.ended_at = record.ended_at;
+    if existing.tenant_id.is_none() {
+        existing.tenant_id = record.tenant_id;
+    }
+    // Keep existing.started_at (the real session start time).
+    // Keep existing.turn_count (accumulated by turn events).
+    // Update any other fields that the end event might carry.
+    if existing.pipeline_name.is_none() {
+        existing.pipeline_name = record.pipeline_name;
+    }
+    if existing.pipeline_config_hash.is_none() {
+        existing.pipeline_config_hash = record.pipeline_config_hash;
+    }
+    if existing.input_sample_rate.is_none() {
+        existing.input_sample_rate = record.input_sample_rate;
+    }
+    if existing.output_sample_rate.is_none() {
+        existing.output_sample_rate = record.output_sample_rate;
+    }
+    if existing.stt_provider.is_none() {
+        existing.stt_provider = record.stt_provider;
+    }
+    if existing.tts_provider.is_none() {
+        existing.tts_provider = record.tts_provider;
+    }
+    if existing.worker_id.is_empty() {
+        existing.worker_id = record.worker_id;
+    }
+    // Merge tags: the end-event carries the full configure tags.
+    for tag in record.tags {
+        if !existing.tags.contains(&tag) {
+            existing.tags.push(tag);
+        }
+    }
+}
+
 // ── POST /internal/events/session ────────────────────────────
 
 /// Receives session lifecycle events (start / end) from workers.
@@ -296,51 +375,25 @@ async fn session_lifecycle_event(
     State(state): State<Arc<OrchestratorState>>,
     Json(record): Json<SessionRecord>,
 ) -> Response {
+    if !crate::audit::store::valid_record_id(&record.id) {
+        return invalid_record_id("session");
+    }
     let session_id = record.id.clone();
 
     // If this is a session-end event (ended_at is set), merge with the
     // existing session so we preserve started_at and accumulated turn_count.
     if record.ended_at.is_some() {
         let ended_worker_id = record.worker_id.clone();
-        if let Some(mut existing) = state.sessions.find_session(&session_id).await {
-            existing.status = record.status;
-            existing.ended_at = record.ended_at;
-            if existing.tenant_id.is_none() {
-                existing.tenant_id = record.tenant_id;
-            }
-            // Keep existing.started_at (the real session start time).
-            // Keep existing.turn_count (accumulated by turn events).
-            // Update any other fields that the end event might carry.
-            if existing.pipeline_name.is_none() {
-                existing.pipeline_name = record.pipeline_name;
-            }
-            if existing.pipeline_config_hash.is_none() {
-                existing.pipeline_config_hash = record.pipeline_config_hash;
-            }
-            if existing.input_sample_rate.is_none() {
-                existing.input_sample_rate = record.input_sample_rate;
-            }
-            if existing.output_sample_rate.is_none() {
-                existing.output_sample_rate = record.output_sample_rate;
-            }
-            if existing.stt_provider.is_none() {
-                existing.stt_provider = record.stt_provider;
-            }
-            if existing.tts_provider.is_none() {
-                existing.tts_provider = record.tts_provider;
-            }
-            if existing.worker_id.is_empty() {
-                existing.worker_id = record.worker_id;
-            }
-            // Merge tags: the end-event carries the full configure tags.
-            for tag in record.tags {
-                if !existing.tags.contains(&tag) {
-                    existing.tags.push(tag);
-                }
-            }
-            state.sessions.push_session(existing).await;
-        } else {
-            // No existing session found -- just store whatever we got.
+        let ended = record.clone();
+        let merged = state
+            .sessions
+            .update_session(
+                &session_id,
+                Box::new(move |existing| merge_session_end(existing, ended)),
+            )
+            .await;
+        if !merged {
+            // No stored session: keep what the end event carries.
             state.sessions.push_session(record).await;
         }
         super::orchestrator::admission::on_session_end(&state, &session_id, &ended_worker_id);
@@ -372,6 +425,9 @@ async fn turn_event(
     State(state): State<Arc<OrchestratorState>>,
     Json(event): Json<SessionCompleteEvent>,
 ) -> Response {
+    if !crate::audit::store::valid_record_id(&event.session.id) {
+        return invalid_record_id("turn");
+    }
     let turn_id = event.session.id.clone();
     let worker_id = event.worker_id.clone();
 
@@ -389,11 +445,11 @@ async fn turn_event(
         }
 
         // Update session turn_count if session exists.
-        if !event.session.session_id.is_empty()
-            && let Some(mut session) = state.sessions.find_session(&event.session.session_id).await
-        {
-            session.turn_count += 1;
-            state.sessions.push_session(session).await;
+        if !event.session.session_id.is_empty() {
+            state
+                .sessions
+                .increment_turn_count(&event.session.session_id)
+                .await;
         }
     }
 

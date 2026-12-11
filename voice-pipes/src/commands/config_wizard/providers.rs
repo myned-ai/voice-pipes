@@ -21,7 +21,7 @@ use crate::plugins::Stage;
 /// the workspace has (5 and up), so plugins list after them; a provider that
 /// moves into a plugin keeps the rank its entry had here (Parakeet's and
 /// Piper's 1, Moonshine's 2). Only turn detection has built-ins left.
-pub fn builtin_choices(stage: Stage) -> Vec<(String, WizardChoice)> {
+pub(super) fn builtin_choices(stage: Stage) -> Vec<(String, WizardChoice)> {
     let turn = |label: &str, timeout_ms: &str, rank: u16| {
         WizardChoice::new(label, WizardDeploy::None)
             .with_fields(vec![WizardField::fixed_literal(
@@ -52,7 +52,7 @@ pub fn builtin_choices(stage: Stage) -> Vec<(String, WizardChoice)> {
 }
 
 /// Mutable state threaded through the emit functions of one wizard run.
-pub struct EmitCtx<'a> {
+pub(super) struct EmitCtx<'a> {
     pub prompt: &'a dyn Prompt,
     pub registry: &'a Registry,
     /// The pipeline TOML being assembled.
@@ -68,7 +68,7 @@ impl std::fmt::Debug for EmitCtx<'_> {
 }
 
 impl<'a> EmitCtx<'a> {
-    pub fn new(prompt: &'a dyn Prompt, registry: &'a Registry) -> Self {
+    pub(super) fn new(prompt: &'a dyn Prompt, registry: &'a Registry) -> Self {
         Self {
             prompt,
             registry,

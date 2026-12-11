@@ -187,7 +187,7 @@ export const OrchestratorTurnCard = ({ turn, index, sessionSttProvider, sessionT
             </span>
           )}
           {ttsSynth != null && (
-            <span title="Total TTS synthesis: first text fragment → last audio chunk (pre-pacer)">
+            <span title="TTS synthesis time: time the provider spent synthesising this turn (overlapping fragments counted once, waiting on playback excluded)">
               TTS {Math.round(ttsSynth)}ms
             </span>
           )}

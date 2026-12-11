@@ -20,12 +20,7 @@ fn test_playback_channel_mixing() {
     assert_eq!(output, expected);
 
     // Case 2: Mono input to Stereo output (mono expansion)
-    let chunk_mono = AudioChunk {
-        samples: vec![1000, 2000],
-        channels: 1,
-        sample_rate: 16000,
-        ..Default::default()
-    };
+    let chunk_mono = AudioChunk::audio(vec![1000, 2000], 16000);
     let output_mono = process_chunk_for_device(&chunk_mono, 2, 16000);
     let expected_mono: Vec<f32> = vec![
         1000.0 / i16::MAX as f32,

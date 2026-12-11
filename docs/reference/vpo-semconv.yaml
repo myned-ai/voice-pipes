@@ -163,25 +163,34 @@ groups:
     attributes:
       - id: vpo.stt.processing_ms
         type: int
-        brief: "STT inference wall-time for the utterance. unit=ms"
+        brief: "Engine-measured wait from the end of speech being handed to the recogniser to its final transcript; absent when the final came first. unit=ms"
+      - id: vpo.stt.processing_anchor
+        type: string
+        brief: "Start anchor of processing_ms (end_of_speech); absent on captures that measured from the turn's first audio. unit=raw"
+      - id: vpo.stt.processing_missing_reason
+        type: string
+        brief: "Why processing_ms is absent on a spoken turn (final_preceded_commit). unit=raw"
       - id: vpo.stt.endpointing_ms
         type: int
         brief: "Delay from end-of-speech to STT cutoff decision. unit=ms"
+      - id: vpo.stt.turn_end_trigger
+        type: string
+        brief: "What ended the turn: timeout (silence timeout ran out) or detector (provider signal or model judgement). unit=raw"
       - id: vpo.stt.audio_duration_ms
         type: int
-        brief: "Wall-clock duration of audio consumed. unit=ms"
+        brief: "Engine-counted audio handed to the recogniser for the turn, over all of its speech segments. unit=ms"
       - id: vpo.stt.rtfx
         type: double
         brief: "Realtime factor, audio / wall (>1 = faster than realtime). unit=ratio"
       - id: vpo.stt.algorithmic_delay_ms
         type: int
-        brief: "Codec/buffering latency inherent to the model/stream. unit=ms"
+        brief: "Lookahead/chunking delay inherent to the model/stream: how long audio waits before a streaming step decodes it. unit=ms"
       - id: vpo.stt.effective_latency_ms
         type: int
-        brief: "User-facing STT latency (typically endpointing + processing). unit=ms"
+        brief: "Per-step streaming latency the provider's configuration implies: algorithmic_delay_ms x (1 + 1/rtfx). Not a measured wait. unit=ms"
       - id: vpo.stt.inference_count
         type: int
-        brief: "Encoder/inference passes for the utterance. unit=count"
+        brief: "Encoder/inference passes over all of the turn's speech segments. unit=count"
       - id: vpo.stt.streaming_window_ms
         type: int
         brief: "Buffered audio per streaming frame. unit=ms"

@@ -7,9 +7,9 @@
 //! round-trip; this runner is essentially a bidirectional bridge
 //! between the transport session and the [`RealtimeClient`].
 
-pub mod context;
-pub mod endpoint_observer;
-pub mod turn;
+pub(super) mod context;
+pub(super) mod endpoint_observer;
+pub(super) mod turn;
 
 #[cfg(test)]
 #[path = "tests/suite/mod.rs"]
@@ -43,7 +43,7 @@ use turn::{PendingInterruption, PlaybackTail, RealtimeTurn};
     clippy::similar_names,
     reason = "single select-loop owning the whole session lifecycle; the opt_f32/opt_u32/opt_str helper trio is intentionally parallel"
 )]
-pub async fn run_realtime_session_inner(
+pub(super) async fn run_realtime_session_inner(
     session: Box<dyn TransportSession + Send>,
     state: &TransportState,
     proto: Box<dyn RealtimeProtocol>,
@@ -64,6 +64,11 @@ pub async fn run_realtime_session_inner(
     else {
         return (None, Ok(Vec::new()));
     };
+    // Cancelled on every way out of this function. The duration watchdog and
+    // the pump wait on this token, and the watchdog holds an `out_tx` clone
+    // that keeps the pacer alive: without this, a session that ended by
+    // itself left them running until the session duration limit.
+    let _pump_cancel_on_exit = pump_cancel.clone().drop_guard();
     // The pump polls the raw flag; the runner drives it through the gate so
     // suppression is always tied to a `ClearAudio` the client will answer.
     let suppress_audio = turn::SuppressGate::new(suppress_audio);
@@ -471,6 +476,30 @@ pub async fn run_realtime_session_inner(
         return (Some(session_id), Err(e));
     }
 
+    // Reclaim the inbound receiver before saying `Listening`. Until this
+    // point a drain task has been discarding the client's audio (and
+    // holding its other frames, which come back first here); a client told
+    // it is being listened to while that task still ran lost whatever it
+    // said in between, which for a short utterance is all of it.
+    let mut in_rx = match drain.finish().await {
+        Ok(rx) => rx,
+        Err(join_err) => {
+            warn!(
+                session_id = %session_id,
+                error = %join_err,
+                "setup drain task panicked; closing session"
+            );
+            let _ = client.close().await;
+            drop(out_tx);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
+            pump_cancel.cancel();
+            return (
+                Some(session_id),
+                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
+            );
+        }
+    };
+
     // Mirror the classic runner: announce `Listening` once the provider
     // session is wired up so the client transitions out of its initial
     // "connecting" state. Without this, the admin-UI playground keeps
@@ -709,26 +738,6 @@ pub async fn run_realtime_session_inner(
     // when it fires, the response is treated as completed so the client
     // leaves "speaking", the turn persists, and queued agent events
     // drain — instead of all of that waiting for the *next* turn.
-    // Setup complete: reclaim the inbound receiver (held frames first).
-    let mut in_rx = match drain.finish().await {
-        Ok(rx) => rx,
-        Err(join_err) => {
-            warn!(
-                session_id = %session_id,
-                error = %join_err,
-                "setup drain task panicked; closing session"
-            );
-            let _ = client.close().await;
-            drop(out_tx);
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
-            pump_cancel.cancel();
-            return (
-                Some(session_id),
-                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
-            );
-        }
-    };
-
     let inferred_idle: Option<std::time::Duration> = client
         .inferred_completion_idle_ms()
         .map(std::time::Duration::from_millis);
@@ -1329,9 +1338,10 @@ pub async fn run_realtime_session_inner(
         recorder.finish().await;
     }
 
+    // The tags go into the final session record, as in the classic runner.
     let result = match loop_err {
         Some(e) => Err(e),
-        None => Ok(Vec::new()),
+        None => Ok(client_config.map(|c| c.tags).unwrap_or_default()),
     };
     (Some(session_id), result)
 }

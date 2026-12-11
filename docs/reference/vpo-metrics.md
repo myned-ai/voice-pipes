@@ -142,7 +142,7 @@ judge any component **without hardcoding provider names**:
 | `role` | `latency` \| `throughput` \| `quality` \| `diagnostic` — what the metric *is*. |
 | `direction` | `lower_is_better` \| `higher_is_better`. |
 | `budget` | Target for the metric in its unit (the §9 budget, made per-field). |
-| `on_critical_path` | Whether the metric contributes to user-perceived latency. `null` = *conditional* — the consumer derives it from the timeline/overlap (e.g. STT `processing_ms`, which overlaps speech for incremental models). |
+| `on_critical_path` | Whether the metric contributes to user-perceived latency. `null` = *conditional* — the consumer derives it from the timeline/overlap. |
 | `severity_bands` | `{ warn, moderate, severe }` multipliers of `budget` for graded severity. |
 
 `health` is **advisory**: a consumer MUST still render the metric by `key`/`unit` when `health`
@@ -230,13 +230,15 @@ Keys below are the canonical `extras` keys per `kind`. Names, units, and meaning
 ### 5.1 STT (`kind: "stt"`)
 | Key | Unit | Definition |
 |---|---|---|
-| `processing_ms` | ms | STT inference wall-time for the utterance. |
+| `processing_ms` | ms | Engine-measured wait from the turn's last audio (end of speech) being handed to the recogniser to its final transcript. The same for every provider; never contains the caller's speaking time; lies inside `endpointing_ms`. Absent, with `processing_missing_reason: "final_preceded_commit"`, when the recogniser finalised before the end of speech was signalled. |
+| `processing_anchor` | raw | `end_of_speech`: where `processing_ms` starts. Absent on captures written when it started at the turn's first audio. |
 | `endpointing_ms` | ms | Delay from true end-of-speech (last VAD-speech frame before trailing hangover silence) to the STT cutoff decision. |
-| `stt_audio_duration_ms` | ms | Wall-clock duration of audio consumed. |
-| `stt_rtfx` | ratio | Realtime factor, audio ÷ wall (>1 = faster than realtime). |
-| `stt_algorithmic_delay_ms` | ms | Codec/buffering latency inherent to the model/stream. |
-| `stt_effective_latency_ms` | ms | User-facing STT latency (typically endpointing + processing). |
-| `stt_inference_count` | count | Encoder/inference passes for the utterance. |
+| `turn_end_trigger` | raw | What ended the turn: `timeout` (the silence timeout ran out; `endpointing_ms` is then the configured wait) or `detector` (a provider's end-of-turn signal or a model's judgement came first). Engine-recorded, in every turn-detection mode. |
+| `stt_audio_duration_ms` | ms | Engine-counted audio handed to the recogniser for the turn, over all of its speech segments. Silence the VAD withheld and padding added to flush the recogniser are not in it. |
+| `stt_rtfx` | ratio | Provider-reported realtime factor, audio ÷ inference wall time over all of the turn's speech segments (>1 = faster than realtime). |
+| `stt_algorithmic_delay_ms` | ms | Lookahead/chunking delay inherent to the model/stream: how long audio waits before a streaming step can decode it. A configuration constant. |
+| `stt_effective_latency_ms` | ms | Per-step streaming latency the configuration implies at this speed: `stt_algorithmic_delay_ms` × (1 + 1/`stt_rtfx`). Provider-derived; not a wait measured on the turn (that is `endpointing_ms`, with `processing_ms` inside it). |
+| `stt_inference_count` | count | Encoder/inference passes over all of the turn's speech segments. |
 | `stt_streaming_window_ms` | ms | Buffered audio per streaming frame. |
 
 The STT span's `latency_ms` (and `extras["processing_ms"]`) carries the authoritative STT time; `stt_latency_ms` reads `extras["processing_ms"]` with fallback to `latency_ms`.
@@ -273,10 +275,10 @@ The STT span's `latency_ms` (and `extras["processing_ms"]`) carries the authorit
 | `tts_wait_ms` | ms | Engine-measured contiguous TTS stage wait (first LLM text fragment to first raw TTS audio chunk). |
 | `output_wait_ms` | ms | Engine-measured contiguous output stage wait (first raw TTS audio chunk to first emitted audio frame after post-processing/pacing). |
 | `commit_to_first_audio_ms` | ms | Engine-measured total post-commit wait (`utterance.committed_at` to first emitted audio frame; `llm_wait_ms + tts_wait_ms + output_wait_ms`). |
-| `synthesis_ms` | ms | Total synthesis wall-time. |
+| `synthesis_ms` | ms | Provider synthesis time for the turn: per fragment from the synthesis request to the last audio frame received. Overlapping (prefetched) fragments count once; idle time between fragments and time blocked on the consumer are excluded. `null` on an interrupted turn. |
 | `audio_duration_ms` | ms | Duration of synthesized audio produced. |
-| `rtf` | ratio | Realtime factor, wall ÷ audio (<1.0 = faster than realtime; production target). |
-| `rtfx` | ratio | Inverse convention, audio ÷ wall. Both MAY be present; consumers MUST read by key, not assume. |
+| `rtf` | ratio | Realtime factor, `synthesis_ms` ÷ audio (<1.0 = faster than realtime; production target). |
+| `rtfx` | ratio | Inverse convention, audio ÷ `synthesis_ms`. Both MAY be present; consumers MUST read by key, not assume. |
 | `chars` | count | Input character count synthesized. |
 | `sample_rate` | count | Output sample rate (Hz). |
 | `stage_skipped_reason` | raw | Why on-commit TTS synthesis did not run (`"speculative_accept"`). |
@@ -383,7 +385,7 @@ MUST NOT be reported if a required input of the stated provenance is missing.
 | **TTFA** (Time-to-First-Audio) | `audio_receive − speech_end` | both client |
 | **Perceived first-sound** | `first_byte_played − speech_end` | both client |
 | **Server turn time** | `total_ms` | server |
-| **STT latency** | STT span `latency_ms` (or `stt_effective_latency_ms`) | server |
+| **STT latency** | STT span `latency_ms` (`processing_ms`) | server |
 | **LLM first-token** | `ttft_ms` / `llm_perceived_ttft_ms` | server |
 | **TTS first-byte** | `ttfb_ms` | server |
 | **Barge-in RTT** | (new utterance) `speech_start` − server interrupt-detection time | client + server (via Layer 3 RTT) |
@@ -523,7 +525,8 @@ in [`vpo-semconv.yaml`](vpo-semconv.yaml) for direct integration and external ad
 ## Appendix A — Canonical key quick-reference
 
 ```
-STT:        processing_ms, endpointing_ms, stt_audio_duration_ms, stt_rtfx,
+STT:        processing_ms, endpointing_ms, turn_end_trigger,
+            stt_audio_duration_ms, stt_rtfx,
             stt_algorithmic_delay_ms, stt_effective_latency_ms,
             stt_inference_count, stt_streaming_window_ms
 LLM:        ttft_ms, llm_wait_ms, text_aggregation_ms, generation_ms, token_count,

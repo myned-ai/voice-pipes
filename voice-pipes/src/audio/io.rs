@@ -173,11 +173,10 @@ pub fn play_speaker(frame: &AudioFrame) -> Result<(), anyhow::Error> {
             let pos = cursor_c.load(std::sync::atomic::Ordering::Relaxed);
             let mut frame_idx = pos;
             for chunk in data.chunks_exact_mut(ch) {
-                let val = if frame_idx < total_frames {
-                    mono_samples[frame_idx] as f32 / i16::MAX as f32
-                } else {
-                    0.0
-                };
+                let val = mono_samples
+                    .get(frame_idx)
+                    .filter(|_| frame_idx < total_frames)
+                    .map_or(0.0, |s| *s as f32 / i16::MAX as f32);
                 for out in chunk.iter_mut() {
                     *out = val;
                 }
@@ -386,18 +385,7 @@ pub fn mic_capture_raw(
 
         while accumulator.len() >= chunk_samples {
             let samples: Vec<i16> = accumulator.drain(..chunk_samples).collect();
-            let chunk = AudioChunk {
-                samples,
-                sample_rate,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            };
+            let chunk = AudioChunk::audio(samples, sample_rate);
             if tx.blocking_send(chunk).is_err() {
                 info!("raw mic capture: downstream channel closed");
                 drop(stream);
@@ -567,35 +555,13 @@ fn run_mic_stream_loop(
                         );
 
                         for pre in pre_roll.drain(..) {
-                            let chunk = AudioChunk {
-                                samples: pre,
-                                sample_rate,
-                                channels: 1,
-                                is_end_of_utterance: false,
-                                caption: None,
-                                utterance_id: 0,
-                                full_text: None,
-                                extras: None,
-                                last_speech_at: None,
-                                synth_duration: None,
-                            };
+                            let chunk = AudioChunk::audio(pre, sample_rate);
                             if tx.blocking_send(chunk).is_err() {
                                 return;
                             }
                         }
                         for buf in onset_buf.drain(..) {
-                            let chunk = AudioChunk {
-                                samples: buf,
-                                sample_rate,
-                                channels: 1,
-                                is_end_of_utterance: false,
-                                caption: None,
-                                utterance_id: 0,
-                                full_text: None,
-                                extras: None,
-                                last_speech_at: None,
-                                synth_duration: None,
-                            };
+                            let chunk = AudioChunk::audio(buf, sample_rate);
                             if tx.blocking_send(chunk).is_err() {
                                 return;
                             }
@@ -638,18 +604,7 @@ fn run_mic_stream_loop(
                 if !is_speech {
                     forwarded_non_speech_chunks += 1;
                 }
-                let chunk = AudioChunk {
-                    samples: chunk_data,
-                    sample_rate,
-                    channels: 1,
-                    is_end_of_utterance: false,
-                    caption: None,
-                    utterance_id: 0,
-                    full_text: None,
-                    extras: None,
-                    last_speech_at: None,
-                    synth_duration: None,
-                };
+                let chunk = AudioChunk::audio(chunk_data, sample_rate);
                 if tx.blocking_send(chunk).is_err() {
                     return;
                 }
@@ -663,18 +618,7 @@ fn run_mic_stream_loop(
                     forwarded_non_speech_chunks,
                     "mic stream: end-of-utterance after forwarding active speech window"
                 );
-                let sentinel = AudioChunk {
-                    samples: Vec::new(),
-                    sample_rate,
-                    channels: 1,
-                    is_end_of_utterance: true,
-                    caption: None,
-                    utterance_id: 0,
-                    full_text: None,
-                    extras: None,
-                    last_speech_at: None,
-                    synth_duration: None,
-                };
+                let sentinel = AudioChunk::sentinel(sample_rate);
                 if tx.blocking_send(sentinel).is_err() {
                     return;
                 }

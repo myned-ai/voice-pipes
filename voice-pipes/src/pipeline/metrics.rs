@@ -410,51 +410,66 @@ impl ComponentMetricDescriptor {
     /// typed `extras_typed` helper -- adding a new STT extras field
     /// requires updating both `SttExtras` and this descriptor.
     pub fn stt_default() -> Self {
-        use MetricUnit::{Count, Ms, Ratio};
+        use MetricUnit::{Count, Ms, Ratio, Raw};
         Self {
             component_id: "stt".into(),
             kind: "stt".into(),
             label: "Speech-to-Text".into(),
             fields: vec![
-                // `on_critical_path: None` — conditional: for incremental /
-                // streaming models processing overlaps the user's speech, so the
-                // engine decides the contribution from the timeline / RTFx.
+                // The caller waits for this, inside the endpointing wait: the
+                // turn commits only once the final transcript is in.
                 MetricFieldDescriptor::new("processing_ms", "Processing", Ms)
-                    .latency(800.0, None)
-                    .anchors("speech_commit / last_chunk_in", "final_transcript")
-                    .owner("provider")
-                    .includes("Model inference wall time (batch: full utterance; streaming: last chunk inference)"),
+                    .latency(800.0, Some(true))
+                    .anchors("end_of_speech_sent", "final_transcript")
+                    .owner("engine")
+                    .contained_in("endpointing_ms")
+                    .includes("Engine-measured wait from the turn's last audio being handed to the recogniser to its final transcript: hand-over wait, flush and decoding of what was not yet recognised. Never the caller's speaking time. null with processing_missing_reason when the final came first"),
+                MetricFieldDescriptor::new("processing_anchor", "Processing anchor", Raw)
+                    .diagnostic()
+                    .anchors("end_of_speech_sent", "end_of_speech_sent")
+                    .owner("engine")
+                    .includes("Start anchor of processing_ms: end_of_speech. Absent on captures written when it started at the turn's first audio"),
+                MetricFieldDescriptor::new("processing_missing_reason", "Processing missing reason", Raw)
+                    .diagnostic()
+                    .anchors("final_transcript", "final_transcript")
+                    .owner("engine")
+                    .includes("Why processing_ms is null on a spoken turn (final_preceded_commit: the recogniser finalised before the engine signalled the end of speech)"),
                 // VAD silence wait before commit — always on the critical path.
                 MetricFieldDescriptor::new("endpointing_ms", "Endpointing", Ms)
                     .latency(500.0, Some(true))
                     .anchors("last_speech_frame", "turn_commit")
                     .owner("engine")
                     .includes("VAD hangover silence and configured silence_timeout_ms"),
+                MetricFieldDescriptor::new("turn_end_trigger", "Turn end trigger", Raw)
+                    .diagnostic()
+                    .anchors("turn_commit", "turn_commit")
+                    .owner("engine")
+                    .includes("What ended the turn: timeout (the silence timeout ran out, so endpointing_ms is the configured wait) or detector (a provider's end-of-turn signal or a model's judgement came first)"),
                 MetricFieldDescriptor::new("stt_audio_duration_ms", "Audio duration", Ms)
                     .diagnostic()
                     .anchors("turn_start", "turn_commit")
                     .owner("engine")
-                    .includes("Total audio duration consumed by the STT stage"),
+                    .includes("Engine-counted audio handed to the recogniser for the turn, over all of its speech segments. Silence the VAD withheld and padding added to flush the recogniser are not in it"),
                 MetricFieldDescriptor::new("stt_rtfx", "RTFx (audio/wall)", Ratio)
                     .diagnostic()
                     .anchors("turn_start", "final_transcript")
                     .owner("provider")
-                    .includes("Audio duration divided by inference wall time (higher is faster)"),
+                    .includes("Provider-reported audio duration divided by inference wall time, over all of the turn's speech segments (higher is faster). null when a segment did not report"),
                 MetricFieldDescriptor::new("stt_algorithmic_delay_ms", "Algorithmic delay", Ms)
                     .diagnostic()
                     .anchors("audio_chunk_timestamp", "encoder_window_end")
                     .owner("provider")
-                    .includes("Lookahead / chunking delay inherent to model architecture"),
-                MetricFieldDescriptor::new("stt_effective_latency_ms", "Effective latency", Ms)
+                    .includes("Lookahead / chunking delay inherent to model architecture: how long audio waits before a streaming step can decode it. A configuration constant, not a wait measured on the turn"),
+                MetricFieldDescriptor::new("stt_effective_latency_ms", "Effective step latency", Ms)
                     .diagnostic()
-                    .anchors("last_speech_frame", "final_transcript")
-                    .owner("engine")
-                    .includes("What the user waits for: endpointing silence plus processing time"),
+                    .anchors("audio_chunk_timestamp", "step_result")
+                    .owner("provider")
+                    .includes("Per-step streaming latency the provider's configuration implies at this speed: stt_algorithmic_delay_ms x (1 + 1/stt_rtfx). Not what the caller waited on this turn: that is endpointing_ms, with processing_ms inside it"),
                 MetricFieldDescriptor::new("stt_inference_count", "Inference count", Count)
                     .diagnostic()
                     .anchors("turn_start", "turn_commit")
                     .owner("provider")
-                    .includes("Number of encoder passes or streaming inference steps"),
+                    .includes("Number of encoder passes or streaming inference steps, over all of the turn's speech segments. null when a segment did not report"),
                 MetricFieldDescriptor::new("stt_streaming_window_ms", "Streaming window", Ms)
                     .diagnostic()
                     .anchors("window_start", "window_end")
@@ -630,7 +645,7 @@ impl ComponentMetricDescriptor {
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")
                     .owner("provider")
-                    .includes("Active provider synthesis compute time excluding consumer backpressure"),
+                    .includes("Provider synthesis time for the turn: per fragment from the request to the last audio frame received; overlapping fragments count once; idle time between fragments and time blocked on the consumer are excluded"),
                 MetricFieldDescriptor::new("audio_duration_ms", "Audio duration", Ms)
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")
@@ -642,13 +657,13 @@ impl ComponentMetricDescriptor {
                     .quality(0.6)
                     .anchors("synthesis_start", "synthesis_end")
                     .owner("provider")
-                    .includes("Active synthesis compute time divided by generated audio duration (lower is faster)"),
+                    .includes("synthesis_ms divided by generated audio duration (lower is faster)"),
                 MetricFieldDescriptor::new("rtfx", "RTFx (audio/wall)", Ratio)
                     .fmt("0.00")
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")
                     .owner("provider")
-                    .includes("Generated audio duration divided by synthesis compute time (higher is faster)"),
+                    .includes("Generated audio duration divided by synthesis_ms (higher is faster)"),
                 MetricFieldDescriptor::new("chars", "Characters", Count)
                     .diagnostic()
                     .anchors("synthesis_start", "synthesis_end")
@@ -967,6 +982,10 @@ impl TurnRecorder {
         inner.turn_start.elapsed().as_millis() as u64
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "a span's index is handed out by this recorder and components are never removed"
+    )]
     fn with_component<R>(&self, index: usize, f: impl FnOnce(&mut TurnComponentMetrics) -> R) -> R {
         let mut inner = self.inner.lock();
         let component = inner
@@ -1024,10 +1043,8 @@ impl ComponentSpan<'_> {
     /// Each key in the serialised value overwrites any existing entry
     /// with the same name.
     pub fn extras_typed<T: Serialize>(&mut self, value: &T) {
-        let serialised =
-            serde_json::to_value(value).expect("typed extras must serialise into a JSON object");
-        let map = match serialised {
-            serde_json::Value::Object(map) => map,
+        let map = match serde_json::to_value(value) {
+            Ok(serde_json::Value::Object(map)) => map,
             other => {
                 debug_assert!(false, "extras_typed expects a JSON object, got {other:?}");
                 return;

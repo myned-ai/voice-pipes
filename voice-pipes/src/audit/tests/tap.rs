@@ -4,7 +4,8 @@ use crate::audit::test_support::{WRITE_TIMEOUT, file_count, wait_until};
 
 #[tokio::test]
 async fn tap_before_writes_pre_only() {
-    let dir = std::env::temp_dir().join("voice_pipes_tap_before");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_tap_before");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
@@ -39,7 +40,8 @@ async fn tap_before_writes_pre_only() {
 
 #[tokio::test]
 async fn tap_after_writes_post_only() {
-    let dir = std::env::temp_dir().join("voice_pipes_tap_after");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_tap_after");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
@@ -73,7 +75,8 @@ async fn tap_after_writes_post_only() {
 
 #[tokio::test]
 async fn tap_both_writes_pre_and_post() {
-    let dir = std::env::temp_dir().join("voice_pipes_tap_both");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_tap_both");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
@@ -108,7 +111,8 @@ async fn tap_both_writes_pre_and_post() {
 
 #[tokio::test]
 async fn tap_sequential_numbering() {
-    let dir = std::env::temp_dir().join("voice_pipes_tap_seq");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_tap_seq");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
@@ -141,7 +145,8 @@ async fn tap_sequential_numbering() {
 
 #[tokio::test]
 async fn tap_identity_no_resample_still_records() {
-    let dir = std::env::temp_dir().join("voice_pipes_tap_identity");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_tap_identity");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));

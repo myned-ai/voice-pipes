@@ -5,6 +5,8 @@
 //! streaming provider, one whole utterance). The pooling, the fairness and the
 //! return-on-drop behaviour are identical across them, so they live here.
 
+#![forbid(unsafe_code)]
+
 use std::sync::Arc;
 use std::time::Duration;
 

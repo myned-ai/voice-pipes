@@ -62,12 +62,7 @@ async fn run_chain_records_per_processor_stats() {
         Box::new(TagProcessor { tag: "second" }),
     ];
     let (tx, _rx) = mpsc::channel::<ServerMessage>(8);
-    let mut chunk = AudioChunk {
-        samples: vec![0; 960],
-        sample_rate: 24_000,
-        channels: 1,
-        ..AudioChunk::default()
-    };
+    let mut chunk = AudioChunk::audio(vec![0; 960], 24_000);
     let mut stats = ChainStats::default();
     run_chain(&processors, &mut chunk, &tx, &mut stats).await;
     run_chain(&processors, &mut chunk, &tx, &mut stats).await;
@@ -179,4 +174,64 @@ fn annotate_mode_on_inline_only_type_fails_fast() {
         .err()
         .map(|e| e.to_string());
     assert!(err.is_none() || err.unwrap().contains("annotate"));
+}
+
+/// A processor that fails every call the way it is told to.
+struct FailingProcessor {
+    name: &'static str,
+    kind: AudioPostProcessorErrorKind,
+    message: &'static str,
+}
+
+#[async_trait]
+impl AudioPostProcessor for FailingProcessor {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    async fn process(
+        &self,
+        _chunk: &mut AudioChunk,
+        _event_tx: &mpsc::Sender<ServerMessage>,
+    ) -> Result<(), AudioPostProcessorError> {
+        Err(AudioPostProcessorError {
+            processor: self.name.to_string(),
+            kind: self.kind,
+            message: self.message.to_string(),
+            source: None,
+        })
+    }
+}
+
+/// A timeout and a failure are counted apart by the error's kind, whatever
+/// its message says: the wording used to decide it, so a failure that
+/// happened to mention a timeout was counted as one.
+#[tokio::test]
+async fn run_chain_counts_timeouts_by_kind_not_by_wording() {
+    let processors: Vec<Box<dyn AudioPostProcessor>> = vec![
+        Box::new(FailingProcessor {
+            name: "slow",
+            kind: AudioPostProcessorErrorKind::Timeout,
+            message: "no answer",
+        }),
+        Box::new(FailingProcessor {
+            name: "broken",
+            kind: AudioPostProcessorErrorKind::Failure,
+            message: "upstream said: timed out talking to its database",
+        }),
+    ];
+    let (tx, _rx) = mpsc::channel::<ServerMessage>(8);
+    let mut chunk = AudioChunk::audio(vec![0; 960], 24_000);
+    let mut stats = ChainStats::default();
+    run_chain(&processors, &mut chunk, &tx, &mut stats).await;
+
+    let comps = stats.components();
+    assert_eq!(comps[0].component_id, "audio_post:slow");
+    assert_eq!(comps[0].extras["timeouts"], 1);
+    assert_eq!(comps[0].extras["failures"], 0);
+    assert_eq!(comps[1].component_id, "audio_post:broken");
+    assert_eq!(comps[1].extras["timeouts"], 0);
+    assert_eq!(comps[1].extras["failures"], 1);
+    // The audio goes on untouched either way.
+    assert_eq!(chunk.samples.len(), 960);
 }
