@@ -573,6 +573,29 @@ async fn run_session_inner(
         }
     };
 
+    // Reclaim the inbound receiver before saying `Listening`. Until this
+    // point a drain task has been discarding the client's audio (and
+    // holding its other frames, which come back first here); a client told
+    // it is being listened to while that task still ran lost whatever it
+    // said in between, which for a short utterance is all of it.
+    let mut in_rx = match drain.finish().await {
+        Ok(rx) => rx,
+        Err(join_err) => {
+            warn!(
+                session_id = %session_id,
+                error = %join_err,
+                "setup drain task panicked; closing session"
+            );
+            drop(out_tx);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
+            pump_cancel.cancel();
+            return (
+                Some(session_id),
+                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
+            );
+        }
+    };
+
     // Announce the initial `Listening` state right after `SessionReady` and
     // before spawning background warm-up tasks, so startup ordering is
     // deterministic and mirrors the realtime runner.
@@ -678,26 +701,6 @@ async fn run_session_inner(
     if let Some(ref manager) = spec_manager {
         manager.start_turn().await;
     }
-
-    // Setup complete: reclaim the inbound receiver from the drain task,
-    // with any messages the client sent during setup put back in front.
-    let mut in_rx = match drain.finish().await {
-        Ok(rx) => rx,
-        Err(join_err) => {
-            warn!(
-                session_id = %session_id,
-                error = %join_err,
-                "setup drain task panicked; closing session"
-            );
-            drop(out_tx);
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
-            pump_cancel.cancel();
-            return (
-                Some(session_id),
-                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
-            );
-        }
-    };
 
     // Optional opening greeting configured under `[agent] greeting = "..."`:
     // fired once on the first loop iteration via the canonical `agent_say` path.

@@ -31,6 +31,7 @@ migration note.
 
 ### Fixed
 
+- **Audio sent the moment the session says `listening` is no longer lost:** both session runners announced `Listening` while a setup task was still discarding inbound audio, so a client that spoke at once could lose the start of its first utterance, or all of a short one. The engine now takes over the inbound stream first and announces `Listening` after.
 - **Audio post-processor timeouts are counted by what happened, not by the wording of the error:** a failure whose message mentioned a timeout was counted under `timeouts`, and a gRPC `DeadlineExceeded` from the processor under `failures`. Both are now counted correctly in the `audio_post:<name>` turn component.
 - **An empty file name on the audit download routes is a `400`,** as every other malformed name already was; it used to be a `500`.
 - **Barge-in kept playing while a stateful TTS session cancelled:** on a server barge-in the runner cancelled the synthesis session, waiting on its lock and on the provider, before it suppressed output and sent `ClearAudio`. Output is now suppressed and the client told to flush first, on server barge-in, client cancel and a superseded turn alike.

@@ -476,6 +476,30 @@ pub(super) async fn run_realtime_session_inner(
         return (Some(session_id), Err(e));
     }
 
+    // Reclaim the inbound receiver before saying `Listening`. Until this
+    // point a drain task has been discarding the client's audio (and
+    // holding its other frames, which come back first here); a client told
+    // it is being listened to while that task still ran lost whatever it
+    // said in between, which for a short utterance is all of it.
+    let mut in_rx = match drain.finish().await {
+        Ok(rx) => rx,
+        Err(join_err) => {
+            warn!(
+                session_id = %session_id,
+                error = %join_err,
+                "setup drain task panicked; closing session"
+            );
+            let _ = client.close().await;
+            drop(out_tx);
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
+            pump_cancel.cancel();
+            return (
+                Some(session_id),
+                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
+            );
+        }
+    };
+
     // Mirror the classic runner: announce `Listening` once the provider
     // session is wired up so the client transitions out of its initial
     // "connecting" state. Without this, the admin-UI playground keeps
@@ -714,26 +738,6 @@ pub(super) async fn run_realtime_session_inner(
     // when it fires, the response is treated as completed so the client
     // leaves "speaking", the turn persists, and queued agent events
     // drain — instead of all of that waiting for the *next* turn.
-    // Setup complete: reclaim the inbound receiver (held frames first).
-    let mut in_rx = match drain.finish().await {
-        Ok(rx) => rx,
-        Err(join_err) => {
-            warn!(
-                session_id = %session_id,
-                error = %join_err,
-                "setup drain task panicked; closing session"
-            );
-            let _ = client.close().await;
-            drop(out_tx);
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), pump_handle).await;
-            pump_cancel.cancel();
-            return (
-                Some(session_id),
-                Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
-            );
-        }
-    };
-
     let inferred_idle: Option<std::time::Duration> = client
         .inferred_completion_idle_ms()
         .map(std::time::Duration::from_millis);
