@@ -7,9 +7,9 @@ confirm/explain; `_anomaly_severity` grades each by magnitude so the graded
 
 from ..captures.reader import _num
 from .turns import (
+    END_OF_SPEECH_ANCHOR,
     _estimated_llm_wait_ms,
     _llm_has_work,
-    END_OF_SPEECH_ANCHOR,
     _stt_critical_ms,
     _usable_ttft_ms,
     tool_ack_ms,
