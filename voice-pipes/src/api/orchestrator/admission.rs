@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use tokio::sync::watch;
 
 use crate::api::types::{
-    AcquireDispatchRequest, AcquireDispatchResponse, ApiResponse, CapacitySnapshot,
+    AcquireDispatchRequest, AcquireDispatchResponse, ApiResponse, CapacitySnapshot, DispatchPolicy,
     OrchestratorState, TicketPollQuery, WorkerCapacity, WorkerStatus,
 };
 
@@ -134,14 +134,15 @@ impl Default for AdmissionController {
     }
 }
 
+/// A worker a request could go to: what choosing among them needs and no
+/// more. Every request builds one of these for every worker, so what only
+/// the chosen one needs (its address, its pipeline) is read from its record
+/// when the lease is granted.
 #[derive(Debug, Clone)]
 struct CandidateWorker {
     id: String,
     effective_active: u32,
     max_concurrent: u32,
-    pipeline_name: Option<String>,
-    pipeline_config_hash: String,
-    ws_url: String,
 }
 
 impl AdmissionController {
@@ -290,18 +291,10 @@ fn matching_candidates(
         if !required_tags.is_empty() && !required_tags.iter().all(|t| w.tags.contains(t)) {
             continue;
         }
-        let raw_addr = w
-            .public_transport_address
-            .as_deref()
-            .or(w.transport_address.as_deref())
-            .unwrap_or(&w.address);
         out.push(CandidateWorker {
             id: w.id.clone(),
             effective_active: w.capacity.active_sessions,
             max_concurrent: w.capacity.max_concurrent,
-            pipeline_name: w.pipeline_name.clone(),
-            pipeline_config_hash: w.pipeline_config_hash.clone(),
-            ws_url: format!("ws://{}/ws", connectable_addr(raw_addr)),
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -310,7 +303,7 @@ fn matching_candidates(
 
 fn pick_available_worker<'a>(
     candidates: &'a [CandidateWorker],
-    policy: &str,
+    policy: DispatchPolicy,
     rr: &AtomicU64,
 ) -> Option<&'a CandidateWorker> {
     let available: Vec<&CandidateWorker> = candidates
@@ -320,16 +313,10 @@ fn pick_available_worker<'a>(
     if available.is_empty() {
         return None;
     }
-    let idx = match policy {
-        "round-robin" => {
-            usize::try_from(rr.fetch_add(1, Ordering::Relaxed)).unwrap_or(0) % available.len()
-        }
-        _ => available
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, c)| c.effective_active)
-            .map_or(0, |(i, _)| i),
-    };
+    let loads: Vec<u32> = available.iter().map(|c| c.effective_active).collect();
+    let idx = policy.pick(&loads, || {
+        usize::try_from(rr.fetch_add(1, Ordering::Relaxed)).unwrap_or(0)
+    });
     available.get(idx).copied()
 }
 
@@ -360,10 +347,26 @@ fn grant_lease(
 ) -> AcquireDispatchResponse {
     let ttl_s = state.config.dispatch.admission.lease_ttl_s.max(3);
     let lease_id = AdmissionController::next_id("vp_lease");
-    if let Some(mut entry) = state.workers.get_mut(&chosen.id) {
-        let cap = &mut entry.value_mut().capacity;
-        cap.active_sessions = cap.active_sessions.saturating_add(1);
-    }
+    // A worker that deregistered since it was chosen leaves these blank: the
+    // caller could not have reached it at any address.
+    let (ws_url, pipeline_name, pipeline_config_hash) = state
+        .workers
+        .get_mut(&chosen.id)
+        .map(|mut entry| {
+            let w = entry.value_mut();
+            w.capacity.active_sessions = w.capacity.active_sessions.saturating_add(1);
+            let raw_addr = w
+                .public_transport_address
+                .as_deref()
+                .or(w.transport_address.as_deref())
+                .unwrap_or(&w.address);
+            (
+                format!("ws://{}/ws", connectable_addr(raw_addr)),
+                w.pipeline_name.clone(),
+                w.pipeline_config_hash.clone(),
+            )
+        })
+        .unwrap_or_default();
     inner.leases.insert(
         lease_id.clone(),
         LeaseEntry {
@@ -376,9 +379,9 @@ fn grant_lease(
     inner.peaks.record(now, active.saturating_add(leased));
     AcquireDispatchResponse::Granted {
         worker_id: chosen.id.clone(),
-        ws_url: chosen.ws_url.clone(),
-        pipeline_name: chosen.pipeline_name.clone(),
-        pipeline_config_hash: chosen.pipeline_config_hash.clone(),
+        ws_url,
+        pipeline_name,
+        pipeline_config_hash,
         lease_id,
         expires_in_s: ttl_s,
     }
@@ -393,7 +396,7 @@ pub(crate) fn promote_queued_tickets(state: &OrchestratorState) {
     let now = Instant::now();
     clean_expired(&mut inner, state, &ctrl.counters, now);
 
-    let policy_default = state.config.dispatch.policy.clone();
+    let policy_default = state.config.dispatch.policy;
     let mut promoted_any = false;
     let mut idx = 0;
     while idx < inner.queue.len() {
@@ -405,11 +408,7 @@ pub(crate) fn promote_queued_tickets(state: &OrchestratorState) {
             break;
         };
         let candidates = matching_candidates(state, &ticket_ref.request);
-        let policy = ticket_ref
-            .request
-            .policy
-            .as_deref()
-            .unwrap_or(&policy_default);
+        let policy = ticket_ref.request.policy.unwrap_or(policy_default);
         let Some(chosen) = pick_available_worker(&candidates, policy, &ctrl.rr_counter).cloned()
         else {
             idx += 1;
@@ -539,6 +538,37 @@ pub(crate) fn on_session_end(state: &OrchestratorState, session_id: &str, worker
     promote_queued_tickets(state);
 }
 
+/// Forget the sessions of workers that are dead or no longer registered,
+/// and return how many were forgotten.
+///
+/// A session leaves the tracker when its worker reports the end. A worker
+/// that crashed never reports it, and its sessions would count against the
+/// fleet limit and their tenants' caps until the orchestrator restarted. The
+/// worker reaper calls this after each pass, and a deregistration calls it at
+/// once. A worker that was only cut off and comes back still reports its
+/// live count with every heartbeat, so the fleet total recovers by itself.
+pub(crate) fn release_sessions_of_gone_workers(state: &OrchestratorState) -> usize {
+    let ctrl = for_state(state);
+    let released = {
+        let Ok(mut inner) = ctrl.inner.lock() else {
+            return 0;
+        };
+        let before = inner.active_sessions.len();
+        inner.active_sessions.retain(|_, (worker_id, _)| {
+            state
+                .workers
+                .get(worker_id.as_str())
+                .is_some_and(|w| w.status != WorkerStatus::Dead)
+        });
+        before - inner.active_sessions.len()
+    };
+    if released > 0 {
+        tracing::info!(released, "released admission slots held by gone workers");
+        promote_queued_tickets(state);
+    }
+    released
+}
+
 fn extract_tenant_from_req(headers: &HeaderMap, body_tenant: Option<&str>) -> Option<String> {
     if let Some(t) = body_tenant.map(str::trim).filter(|s| !s.is_empty()) {
         return Some(t.to_string());
@@ -602,10 +632,7 @@ pub async fn acquire_dispatch(
     }
 
     let (active, leased, limit) = fleet_totals(&inner, &state);
-    let policy = req
-        .policy
-        .as_deref()
-        .unwrap_or(&state.config.dispatch.policy);
+    let policy = req.policy.unwrap_or(state.config.dispatch.policy);
     let global_has_room = !adm.enabled || (limit > 0 && active.saturating_add(leased) < limit);
 
     if inner.queue.is_empty()

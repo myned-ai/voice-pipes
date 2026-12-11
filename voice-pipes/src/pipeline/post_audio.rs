@@ -88,9 +88,21 @@ pub trait AudioPostProcessor: Send + Sync {
 
 // ── Error ───────────────────────────────────────────────────
 
+/// What kind of failure an [`AudioPostProcessorError`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioPostProcessorErrorKind {
+    /// The processor did not answer in the time it was given.
+    Timeout,
+    /// It answered with an error, or could not be reached.
+    Failure,
+}
+
 #[derive(Debug)]
 pub struct AudioPostProcessorError {
     pub processor: String,
+    /// Counted separately in the turn's throughput: a timeout says the
+    /// processor is too slow, a failure that it is broken.
+    pub kind: AudioPostProcessorErrorKind,
     pub message: String,
     pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
@@ -146,8 +158,10 @@ pub async fn run_chain(
         let latency_ms = started.elapsed().as_millis() as u64;
         let outcome = match &result {
             Ok(()) => CallOutcome::Ok,
-            Err(e) if e.message.contains("timed out") => CallOutcome::Timeout,
-            Err(_) => CallOutcome::Failure,
+            Err(e) => match e.kind {
+                AudioPostProcessorErrorKind::Timeout => CallOutcome::Timeout,
+                AudioPostProcessorErrorKind::Failure => CallOutcome::Failure,
+            },
         };
         if let Err(e) = result {
             tracing::warn!(

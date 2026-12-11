@@ -16,7 +16,8 @@ fn make_test_wav(dir: &Path) -> std::path::PathBuf {
 
 #[tokio::test]
 async fn inject_sends_all_chunks() {
-    let dir = std::env::temp_dir().join("vp_inject_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_inject_test");
     std::fs::create_dir_all(&dir).unwrap();
     let wav_path = make_test_wav(&dir);
 

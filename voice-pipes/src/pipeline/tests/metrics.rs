@@ -40,8 +40,8 @@ fn diagnostic_field_serializes_without_budget() {
 #[test]
 fn canonical_descriptors_declare_critical_path_latencies() {
     // The perceived-latency metrics must be latency + on_critical_path so the
-    // generic engine judges them; the overlap-conditional STT processing must
-    // declare on_critical_path: None (engine decides).
+    // generic engine judges them. STT processing runs from the end of
+    // speech, so it is on the path too, inside the endpointing wait.
     let expect = |d: &ComponentMetricDescriptor, key: &str| {
         d.fields
             .iter()
@@ -57,7 +57,15 @@ fn canonical_descriptors_declare_critical_path_latencies() {
         expect(&stt, "processing_ms").role,
         Some(MetricRole::Latency)
     );
-    assert_eq!(expect(&stt, "processing_ms").on_critical_path, None); // conditional
+    // The caller waits for the final transcript, inside the endpointing wait.
+    assert_eq!(expect(&stt, "processing_ms").on_critical_path, Some(true));
+    let processing = stt
+        .fields
+        .iter()
+        .find(|f| f.key == "processing_ms")
+        .unwrap();
+    assert_eq!(processing.contained_in.as_deref(), Some("endpointing_ms"));
+    assert_eq!(processing.owner.as_deref(), Some("engine"));
     assert_eq!(expect(&stt, "stt_rtfx").role, Some(MetricRole::Diagnostic));
 
     let llm = ComponentMetricDescriptor::llm_default();
@@ -309,5 +317,70 @@ fn all_registered_descriptor_fields_have_non_empty_anchors_and_owner() {
         missing.is_empty(),
         "The following descriptor fields lack non-empty anchors, owner, or includes:\n{}",
         missing.join("\n")
+    );
+}
+
+/// The admin's reports and the clients match on these names, so a rename
+/// here is a protocol change: this test is where it has to be admitted.
+#[test]
+fn drop_and_skip_reasons_keep_their_published_names() {
+    use crate::pipeline::events::{DropReason, PipelineEvent};
+    use crate::pipeline::extras::{LlmExtras, SkipReason, TtsExtras};
+
+    for (reason, name) in [
+        (DropReason::SttTimeout, "stt_timeout"),
+        (DropReason::EmptyTranscript, "empty_transcript"),
+        (DropReason::TooShort, "too_short"),
+    ] {
+        assert_eq!(reason.as_str(), name);
+        let event = serde_json::to_value(PipelineEvent::UtteranceDropped {
+            utterance_id: 7,
+            reason,
+            text: String::new(),
+            had_interim_text: false,
+            audio_ms: 120,
+        })
+        .unwrap();
+        assert_eq!(event["kind"], "utterance_dropped");
+        assert_eq!(event["reason"], name);
+    }
+
+    use crate::pipeline::extras::SttExtras;
+    use crate::pipeline::types::SttLatencyMissing;
+    let missing = SttLatencyMissing::FinalPrecededCommit;
+    assert_eq!(missing.as_str(), "final_preceded_commit");
+    let stt = serde_json::to_value(SttExtras {
+        processing_anchor: Some(crate::pipeline::extras::PROCESSING_ANCHOR),
+        processing_missing_reason: Some(missing),
+        ..SttExtras::default()
+    })
+    .unwrap();
+    assert_eq!(stt["processing_anchor"], "end_of_speech");
+    assert_eq!(stt["processing_missing_reason"], "final_preceded_commit");
+    // Missing is absent (null to a reader), never zero.
+    assert!(stt.get("processing_ms").is_none());
+
+    for (reason, name) in [
+        (SkipReason::AgentSay, "agent_say"),
+        (SkipReason::SpeculativeAccept, "speculative_accept"),
+    ] {
+        let llm = serde_json::to_value(LlmExtras {
+            stage_skipped_reason: Some(reason),
+            ..LlmExtras::default()
+        })
+        .unwrap();
+        assert_eq!(llm["stage_skipped_reason"], name);
+        let tts = serde_json::to_value(TtsExtras {
+            stage_skipped_reason: Some(reason),
+            ..TtsExtras::default()
+        })
+        .unwrap();
+        assert_eq!(tts["stage_skipped_reason"], name);
+    }
+    // A stage that ran has no reason, not an empty one.
+    let ran = serde_json::to_value(LlmExtras::default()).unwrap();
+    assert!(
+        ran.get("stage_skipped_reason")
+            .is_none_or(serde_json::Value::is_null)
     );
 }

@@ -29,6 +29,26 @@ fn worker_address_validation() {
     assert!(!valid_worker_address("evil:8085", &allow));
 }
 
+/// The proxies send the internal credential to the registered address, and
+/// link-local is where cloud metadata services answer.
+#[test]
+fn link_local_worker_addresses_need_an_allowlist_entry() {
+    let any: Vec<String> = Vec::new();
+    for bad in [
+        "169.254.169.254:80",
+        "169.254.0.1:8085",
+        "[fe80::1]:8085",
+        "[::ffff:169.254.169.254]:80",
+    ] {
+        assert!(!valid_worker_address(bad, &any), "{bad} should fail");
+    }
+    for ok in ["[::1]:8085", "[2001:db8::1]:8085", "192.168.1.4:8085"] {
+        assert!(valid_worker_address(ok, &any), "{ok} should pass");
+    }
+    let allow = vec!["169.254.10.2".to_string()];
+    assert!(valid_worker_address("169.254.10.2:8085", &allow));
+}
+
 // ── Registry lifecycle ──────────────────────────────────────
 
 fn record(id: &str, address: &str, last_heartbeat: chrono::DateTime<chrono::Utc>) -> WorkerRecord {
@@ -72,6 +92,7 @@ fn state_with(workers: Vec<WorkerRecord>, config: OrchestratorConfig) -> Arc<Orc
         tap_store: None,
         start_time: std::time::Instant::now(),
         admission: Arc::default(),
+        worker_client: crate::api::orchestrator::WorkerClient::default(),
     })
 }
 
@@ -425,4 +446,34 @@ async fn a_deregistered_worker_is_dead_at_once() {
     )
     .await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// A record id that is not one plain path component is refused before it
+/// reaches a store: the file-backed store names files after ids.
+#[tokio::test]
+async fn events_with_a_traversal_id_are_refused() {
+    let state = state_with(Vec::new(), OrchestratorConfig::default());
+
+    let resp = session_lifecycle_event(
+        State(Arc::clone(&state)),
+        Json(session_record("../../escaped")),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(state.sessions.sessions(None, 10, 0).await.is_empty());
+
+    let event: SessionCompleteEvent = serde_json::from_value(serde_json::json!({
+        "worker_id": "w1",
+        "session": {
+            "id": "..\\escaped",
+            "worker_id": "w1",
+            "started_at": chrono::Utc::now(),
+            "completed_at": null,
+            "status": "completed",
+        },
+    }))
+    .unwrap();
+    let resp = turn_event(State(Arc::clone(&state)), Json(event)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(state.sessions.entries().await.is_empty());
 }

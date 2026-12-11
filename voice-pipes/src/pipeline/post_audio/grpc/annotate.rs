@@ -43,11 +43,11 @@ use super::{parse_extras_json, samples_to_le_bytes};
 
 /// `kind` used when neither the service (streaming `kind` field) nor the
 /// config (`options.kind`) names one.
-pub const DEFAULT_KIND: &str = "extras";
+pub(crate) const DEFAULT_KIND: &str = "extras";
 
 /// Silence sent with the warm-up request: one nominal batch, enough to push
 /// a real inference through the service's model.
-pub const WARMUP_SILENCE_MS: u64 = 160;
+pub(crate) const WARMUP_SILENCE_MS: u64 = 160;
 
 /// Deadline for the `GetInfo` probe, the `Annotate` stream open (response
 /// headers) and the unary warm-up call.
@@ -70,7 +70,7 @@ enum Transport {
     Unary,
 }
 
-pub struct GrpcAnnotator {
+pub(crate) struct GrpcAnnotator {
     name: String,
     endpoint: String,
     channel: AuthedChannel,
@@ -100,7 +100,7 @@ impl std::fmt::Debug for GrpcAnnotator {
 }
 
 impl GrpcAnnotator {
-    pub fn new(
+    pub(crate) fn new(
         name: String,
         endpoint: String,
         channel: AuthedChannel,

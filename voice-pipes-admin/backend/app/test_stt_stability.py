@@ -47,6 +47,18 @@ class BatchSttStabilityTests(unittest.TestCase):
         row = _stt_row(turns)
         self.assertTrue(row["unstable"], f"a 9 s commit wait went unflagged: {row}")
 
+    def test_end_of_speech_anchored_processing_is_aggregated_for_batch_too(self):
+        # Current captures: processing_ms no longer contains the speech, so
+        # it is the STT series for a batch recogniser as well.
+        turns = []
+        for _ in range(4):
+            t = _turn(300.0, 700.0)
+            t["stt"]["processing_anchor"] = "end_of_speech"
+            turns.append(t)
+        row = _stt_row(turns)
+        self.assertEqual(row["primary_metric"], "processing_ms")
+        self.assertEqual(row["max"], 300.0)
+
     def test_a_non_batch_recogniser_is_aggregated_as_before(self):
         turns = [_turn(300.0, 500.0, mode="other") for _ in range(4)]
         self.assertEqual(_stt_row(turns)["primary_metric"], "processing_ms")

@@ -340,3 +340,80 @@ async fn small_pool_serves_many_concurrent_streams_by_releasing_slots_between_st
         h.await.expect("session task completed");
     }
 }
+
+/// The final of an utterance streamed through a recogniser that takes
+/// `decode` per pass, stepping every `step_ms` over a `window_ms` window.
+async fn final_metrics_with(
+    step_ms: f32,
+    window_ms: f32,
+    decode: std::time::Duration,
+) -> voice_pipes_sdk::InferenceMetrics {
+    let sets = vec![SessionSet::Fake {
+        delay: decode,
+        reply_words: "hello world".into(),
+    }];
+    let stt = ParakeetStt {
+        pool: Arc::new(SessionPool::new(sets, "Parakeet session sets").expect("pool")),
+        language: DEFAULT_LANGUAGE.into(),
+        min_initial_buffer_ms: 800.0,
+        min_inference_step_ms: step_ms,
+        streaming_window_ms: window_ms,
+        core: Arc::new(ComponentCore::new("stt:parakeet", ComponentKind::Stt)),
+    };
+    let (audio_tx, audio_rx) = tokio::sync::mpsc::channel(8);
+    let (res_tx, mut res_rx) = tokio::sync::mpsc::channel(8);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancel_stream = cancel.clone();
+    let stream = tokio::spawn(async move {
+        stt.transcribe_stream(
+            RecognitionRequest::default(),
+            audio_rx,
+            res_tx,
+            cancel_stream,
+        )
+        .await
+    });
+    // Two seconds of audio, ended.
+    audio_tx
+        .send(AudioChunk {
+            samples: vec![100i16; 32_000],
+            is_last: true,
+        })
+        .await
+        .expect("send");
+    let result = loop {
+        let r = res_rx.recv().await.expect("a final");
+        if r.is_final {
+            break r;
+        }
+    };
+    cancel.cancel();
+    stream.await.expect("join").expect("stream ok");
+    result.inference_metrics.expect("a final carries metrics")
+}
+
+/// The algorithmic delay is the step between decodes: the longest audio
+/// waits before a pass takes it in. The re-decode window bounds how much a
+/// pass re-encodes and delays nothing, so it is reported as the window and
+/// never as the delay; reported as the delay, every turn read an effective
+/// latency of over eight seconds. An unbounded window has the same step.
+#[tokio::test]
+async fn the_delay_floor_is_the_inference_step_not_the_window() {
+    let decode = std::time::Duration::from_millis(100);
+
+    let bounded = final_metrics_with(250.0, 8000.0, decode).await;
+    assert_eq!(bounded.algorithmic_delay_ms, Some(250));
+    assert_eq!(bounded.streaming_window_ms, Some(8000));
+    assert_eq!(bounded.audio_duration_ms, Some(2000));
+    // 250 ms x (1 + 1/RTFx): a slow decode shows, and it stays far from the
+    // window. RTFx is at most 2 s / 100 ms = 20 here.
+    let effective = bounded.effective_latency_ms.expect("a decode was timed");
+    assert!(
+        (262..2000).contains(&effective),
+        "effective latency {effective} ms"
+    );
+
+    let unbounded = final_metrics_with(250.0, 0.0, decode).await;
+    assert_eq!(unbounded.algorithmic_delay_ms, Some(250));
+    assert_eq!(unbounded.streaming_window_ms, None);
+}

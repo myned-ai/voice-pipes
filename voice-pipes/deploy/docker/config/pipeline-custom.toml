@@ -3,35 +3,32 @@
 [pipeline]
 name = "custom-classic"
 
-[agent]
-greeting = "Hi! How can I help you today?"
-
 [pipeline.audit]
 enabled = true
 
 [stt]
-provider = "moonshine"
-model_dir = "models/moonshine"
+provider = "parakeet-tdt"
+model_dir = "models/parakeet-tdt"
 
 [[text_processor]]
 type = "openai-compat"
 base_url = "http://llama-server:8081/v1"
 model = "gemma-4-E2B-it"
 api_key = ""
-system_prompt = "You are a friendly voice assistant. Keep responses to one or two short sentences."
+system_prompt = "You are a friendly voice assistant. Keep responses to one or two short sentences. If your previous message ends with [interrupted by user], the user cut you off—do not continue or restart what you were saying unless asked; respond naturally to what they just said."
 max_tokens = 1024
 temperature = 1.0
 top_p = 0.95
 extra_body = { chat_template_kwargs = { enable_thinking = false } }
 
 [tts]
-provider = "pocket-candle"
-model_dir = "models/pocket-tts"
-voice = "alba"
+provider = "piper"
+model = "models/en_US-lessac-medium.onnx"
 
 [vad]
 mode = "auto"
 model = "models/silero_vad.onnx"
+min_silence_ms = 350
 
 [turn_detection]
 mode = "smart"
@@ -64,13 +61,6 @@ port = 8800
 [auth]
 required = true
 
-[transport.media_streams.twilio]
-auth_token = "edc8b67f70a937273e7ab57d296c9d7e"
-public_webhook_url = "https://hello-license-roberts-lightweight.trycloudflare.com/telephony/twilio/voice"
-stream_ws_url = "wss://hello-license-roberts-lightweight.trycloudflare.com/telephony/twilio/ws"
-token_ttl_secs = 30
-require_auth = true
-
 # Client-side tools: executed by the connected client (Playground / SDK),
 # which reports back via `client_tool_result`.
 [[client_tool]]
@@ -81,7 +71,6 @@ speak_on_result = false
 type = "object"
 properties = { screen = { type = "string", description = "Target screen name." } }
 required = ["screen"]
-
 
 [[client_tool]]
 name = "play_media"

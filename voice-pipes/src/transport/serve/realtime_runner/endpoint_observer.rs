@@ -62,7 +62,7 @@ enum State {
 }
 
 /// Passive end-of-speech detector over the realtime uplink.
-pub struct EndpointObserver {
+pub(crate) struct EndpointObserver {
     vad: Box<dyn VadBackend>,
     hangover: Duration,
     min_speech: Duration,
@@ -89,7 +89,7 @@ impl std::fmt::Debug for EndpointObserver {
 impl EndpointObserver {
     /// Build from config. `None` when the observer is disabled. A missing
     /// section means the defaults (enabled, energy backend).
-    pub fn from_config(cfg: Option<&EndpointObserverConfig>) -> Option<Self> {
+    pub(crate) fn from_config(cfg: Option<&EndpointObserverConfig>) -> Option<Self> {
         let defaults = EndpointObserverConfig::default();
         let cfg = cfg.unwrap_or(&defaults);
         if !cfg.enabled {
@@ -134,7 +134,7 @@ impl EndpointObserver {
     }
 
     /// Build around an explicit backend (tests, custom wiring).
-    pub fn new(vad: Box<dyn VadBackend>, hangover_ms: u64, min_speech_ms: u64) -> Self {
+    pub(crate) fn new(vad: Box<dyn VadBackend>, hangover_ms: u64, min_speech_ms: u64) -> Self {
         let meter = InputAudioMeter::new(level_source(vad.name()));
         Self {
             meter,
@@ -153,7 +153,7 @@ impl EndpointObserver {
     /// followed by `hangover` of silence. Speech resuming inside the
     /// hangover cancels the pending end; segments shorter than
     /// `min_speech` (clicks, breaths) are dropped silently.
-    pub fn observe(&mut self, samples: &[i16], sample_rate: u32) -> Option<SpeechEndStamp> {
+    pub(crate) fn observe(&mut self, samples: &[i16], sample_rate: u32) -> Option<SpeechEndStamp> {
         if samples.is_empty() || sample_rate == 0 {
             return None;
         }

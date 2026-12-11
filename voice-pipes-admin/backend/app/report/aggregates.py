@@ -34,9 +34,11 @@ def _component_aggregates(
         "llm": {"vals": [], "count": 0, "cold_starts": 0, "primary_metric": "ttft_ms"},
         "tts": {"vals": [], "count": 0, "cold_starts": 0, "primary_metric": "ttfb_ms"},
     }
-    # Batch recognisers are aggregated on `endpointing_ms`, not `processing_ms`.
+    # On captures from before `processing_ms` was anchored at the end of
+    # speech (no `processing_anchor` on the turn), batch recognisers are
+    # aggregated on `endpointing_ms`, not `processing_ms`.
     #
-    # For a batch recogniser `processing_ms` runs from the start of the user's
+    # There, for a batch recogniser `processing_ms` runs from the start of the user's
     # audio to the final transcript, so it *contains the user's speech*: a
     # long sentence produces a large value and a short one a small value, and
     # nobody waited for either. Its spread is the spread of how long people
@@ -49,7 +51,11 @@ def _component_aggregates(
     # rules already make when they mark `stt.processing_high` as off the
     # critical path. The row names the metric it used, so a reader is never
     # shown one number under another's label.
-    if any((t.get("stt") or {}).get("mode") == "batch" for t in turns):
+    if any(
+        (t.get("stt") or {}).get("mode") == "batch"
+        and (t.get("stt") or {}).get("processing_anchor") != "end_of_speech"
+        for t in turns
+    ):
         buckets["stt"]["primary_metric"] = "endpointing_ms"
 
     has_warm_tts = any(

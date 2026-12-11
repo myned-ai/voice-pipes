@@ -21,7 +21,7 @@ existing audit path (no double-measurement):
 
 | Field | Meaning |
 |---|---|
-| `tts_synthesis_ms` | Wall time spent inside the TTS provider for the turn |
+| `tts_synthesis_ms` | Provider synthesis time for the turn (overlapping fragments count once; time blocked on the consumer excluded) |
 | `tts_audio_duration_ms` | Duration of the produced audio |
 | `tts_sample_rate` | Sample rate of the produced audio |
 | `tts_chars` | Character count of the synthesised text |

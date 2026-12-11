@@ -466,7 +466,7 @@ pub fn trigger_action_message(
         serde_json::Value::String(call_id.to_string()),
     );
     payload.insert("name".into(), serde_json::Value::String(name.to_string()));
-    payload.insert("arguments".into(), arguments);
+    payload.insert("arguments".into(), arguments.clone());
     payload.insert(
         "speak_on_result".into(),
         serde_json::Value::Bool(speak_on_result),
@@ -496,16 +496,15 @@ pub fn call_audit_payload(
     speak_on_result: bool,
     utterance_id: Option<u32>,
 ) -> serde_json::Value {
-    let mut payload = serde_json::json!({
-        "call_id": call_id,
-        "name": name,
-        "arguments": arguments,
-        "speak_on_result": speak_on_result,
-    });
+    let mut payload = serde_json::Map::new();
+    payload.insert("call_id".into(), call_id.into());
+    payload.insert("name".into(), name.into());
+    payload.insert("arguments".into(), arguments.clone());
+    payload.insert("speak_on_result".into(), speak_on_result.into());
     if let Some(id) = utterance_id {
-        payload["utterance_id"] = serde_json::Value::from(id);
+        payload.insert("utterance_id".into(), id.into());
     }
-    payload
+    serde_json::Value::Object(payload)
 }
 
 /// Audit payload for a resolved client tool result — recorded as a

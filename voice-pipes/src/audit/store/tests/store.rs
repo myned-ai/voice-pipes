@@ -2,7 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn local_fs_put_get_list() {
-    let dir = std::env::temp_dir().join("vp_store_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_store_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = LocalFsAuditStore::new(dir.clone());
@@ -42,7 +43,10 @@ async fn local_fs_put_get_list() {
 /// blob can be streamed back.
 #[tokio::test]
 async fn local_fs_put_is_atomic_and_streams_back() {
-    let dir = std::env::temp_dir().join(format!("vp_store_atomic_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_store_atomic_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = LocalFsAuditStore::new(dir.clone());
 
@@ -93,7 +97,10 @@ async fn local_fs_put_is_atomic_and_streams_back() {
 /// on push and when an oversized directory is loaded.
 #[tokio::test]
 async fn fs_session_store_evicts_files_with_records() {
-    let dir = std::env::temp_dir().join(format!("vp_fs_evict_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_fs_evict_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let json_files = |sub: &str| -> usize {
         std::fs::read_dir(dir.join(sub)).map_or(0, |rd| {
@@ -132,7 +139,8 @@ async fn fs_session_store_evicts_files_with_records() {
 /// HTTP handlers.
 #[tokio::test]
 async fn local_fs_store_rejects_traversal_keys() {
-    let dir = std::env::temp_dir().join("vp_store_traversal_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_store_traversal_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = LocalFsAuditStore::new(dir.clone());
 
@@ -197,8 +205,8 @@ async fn in_memory_session_store() {
             .await;
     }
 
-    assert_eq!(store.total_processed().await, 5);
-    assert_eq!(store.errors_total().await, 1);
+    assert_eq!(store.total_processed().await, Some(5));
+    assert_eq!(store.errors_total().await, Some(1));
 
     // Only 3 entries kept (newest first)
     let entries = store.entries().await;
@@ -359,7 +367,8 @@ async fn in_memory_turn_queries() {
 
 #[tokio::test]
 async fn fs_turn_queries() {
-    let dir = std::env::temp_dir().join("vp_fs_turn_queries");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_fs_turn_queries");
     let _ = std::fs::remove_dir_all(&dir);
     let store = FsSessionStore::new(dir.clone(), 100);
     turn_queries_agree(&store).await;
@@ -369,7 +378,8 @@ async fn fs_turn_queries() {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_turn_queries() {
-    let path = std::env::temp_dir().join("vp_sqlite_turn_queries.db");
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch.path().join("vp_sqlite_turn_queries.db");
     rm_db(&path);
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
     turn_queries_agree(&store).await;
@@ -399,7 +409,7 @@ fn mk_session(id: &str, status: SessionStatus) -> SessionRecord {
 }
 
 #[cfg(feature = "session-sqlite")]
-fn rm_db(path: &Path) {
+fn rm_db(path: &std::path::Path) {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(path.with_extension("db-wal"));
     let _ = std::fs::remove_file(path.with_extension("db-shm"));
@@ -408,7 +418,8 @@ fn rm_db(path: &Path) {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_session_store_roundtrip() {
-    let path = std::env::temp_dir().join("vp_sqlite_store_test.db");
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch.path().join("vp_sqlite_store_test.db");
     rm_db(&path);
 
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
@@ -460,8 +471,8 @@ async fn sqlite_session_store_roundtrip() {
             .push(mk_turn(&format!("t-{i}"), "sess-0", status))
             .await;
     }
-    assert_eq!(store.total_processed().await, 4);
-    assert_eq!(store.errors_total().await, 1);
+    assert_eq!(store.total_processed().await, Some(4));
+    assert_eq!(store.errors_total().await, Some(1));
     assert_eq!(store.turns_for_session("sess-0").await.len(), 4);
     assert!(store.find("t-1").await.is_some());
 
@@ -469,14 +480,14 @@ async fn sqlite_session_store_roundtrip() {
     store
         .push(mk_turn("t-0", "sess-0", SessionStatus::Completed))
         .await;
-    assert_eq!(store.total_processed().await, 4);
-    assert_eq!(store.errors_total().await, 0);
+    assert_eq!(store.total_processed().await, Some(4));
+    assert_eq!(store.errors_total().await, Some(0));
 
     // Reopen the file: data must survive the restart.
     drop(store);
     let reopened = SqliteSessionStore::new(path.clone(), 100).unwrap();
     assert_eq!(reopened.sessions(None, 10, 0).await.len(), 3);
-    assert_eq!(reopened.total_processed().await, 4);
+    assert_eq!(reopened.total_processed().await, Some(4));
 
     drop(reopened);
     rm_db(&path);
@@ -518,7 +529,8 @@ fn ids(v: &[SessionRecord]) -> Vec<String> {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_sessions_page_pushes_filters_into_sql() {
-    let path = std::env::temp_dir().join("vp_sqlite_page_test.db");
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch.path().join("vp_sqlite_page_test.db");
     rm_db(&path);
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
     for r in paging_fixture() {
@@ -614,7 +626,8 @@ async fn default_sessions_page_agrees_with_sql_pushdown() {
 
 #[tokio::test]
 async fn reconcile_backfills_orphaned_captures() {
-    let dir = std::env::temp_dir().join("vp_reconcile_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_reconcile_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let sess_dir = dir.join("sess-orphan");
@@ -660,7 +673,8 @@ async fn appended_records_are_whole_and_in_order() {
     // Each append opens its own handle. If one returned before its bytes were
     // written, the next would race it, and on a filesystem without atomic
     // appends a record would land across part of another.
-    let dir = std::env::temp_dir().join("vp_store_append_order_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_store_append_order_test");
     let _ = std::fs::remove_dir_all(&dir);
     let store = LocalFsAuditStore::new(dir.clone());
 
@@ -723,8 +737,10 @@ async fn session_filter_isolates_by_tenant() {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_session_filter_isolates_by_tenant() {
-    let path =
-        std::env::temp_dir().join(format!("vp_tenant_sqlite_test_{}.db", std::process::id()));
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch
+        .path()
+        .join(format!("vp_tenant_sqlite_test_{}.db", std::process::id()));
     rm_db(&path);
     let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
 
@@ -760,8 +776,10 @@ async fn sqlite_session_filter_isolates_by_tenant() {
 #[cfg(feature = "session-sqlite")]
 #[tokio::test]
 async fn sqlite_session_store_migrates_legacy_database_without_tenant_id() {
-    let path =
-        std::env::temp_dir().join(format!("vp_legacy_sqlite_test_{}.db", std::process::id()));
+    let path_scratch = tempfile::tempdir().expect("tempdir");
+    let path = path_scratch
+        .path()
+        .join(format!("vp_legacy_sqlite_test_{}.db", std::process::id()));
     rm_db(&path);
 
     // Create a legacy schema database WITHOUT tenant_id column
@@ -805,4 +823,181 @@ async fn sqlite_session_store_migrates_legacy_database_without_tenant_id() {
     );
 
     rm_db(&path);
+}
+
+/// Record ids become file names in the file-backed store, so only one plain
+/// path component is an id.
+#[test]
+fn record_ids_are_one_plain_path_component() {
+    for good in [
+        "6f1c2d3e-0000-4000-8000-000000000001",
+        "6f1c2d3e-0000-4000-8000-000000000001-12",
+        "turn_1",
+        "a.b",
+    ] {
+        assert!(valid_record_id(good), "{good:?} refused");
+    }
+    let long = "a".repeat(MAX_RECORD_ID_LEN + 1);
+    for bad in [
+        "",
+        "..",
+        ".hidden",
+        "../x",
+        "a/b",
+        "a\\b",
+        "C:x",
+        "/etc/passwd",
+        "a b",
+        "a\0b",
+        long.as_str(),
+    ] {
+        assert!(!valid_record_id(bad), "{bad:?} accepted");
+    }
+}
+
+/// A record whose id would leave the store's directory is never written to
+/// disk, whoever pushed it.
+#[tokio::test]
+async fn fs_session_store_writes_nothing_for_a_traversal_id() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("store");
+    let store = FsSessionStore::new(dir.clone(), 10);
+
+    store
+        .push_session(mk_session("../../escaped", SessionStatus::Completed))
+        .await;
+    store
+        .push(mk_turn("../../escaped", "s0", SessionStatus::Completed))
+        .await;
+
+    assert!(!root.path().join("escaped.json").exists());
+    assert!(!root.path().join("escaped.json.tmp").exists());
+    let written = |sub: &str| std::fs::read_dir(dir.join(sub)).map_or(0, Iterator::count);
+    assert_eq!(written("sessions"), 0);
+    assert_eq!(written("turns"), 0);
+}
+
+/// Turn events of one session land together; each must be counted. The file
+/// store awaits a disk write between its read and its write, which is where
+/// an unordered read-modify-write loses updates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_turn_counts_are_all_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store: std::sync::Arc<dyn SessionStore> =
+        std::sync::Arc::new(FsSessionStore::new(dir.path().to_path_buf(), 100));
+    store
+        .push_session(mk_session("s1", SessionStatus::InProgress))
+        .await;
+
+    let tasks: Vec<_> = (0..40)
+        .map(|_| {
+            let store = std::sync::Arc::clone(&store);
+            tokio::spawn(async move { store.increment_turn_count("s1").await })
+        })
+        .collect();
+    for task in tasks {
+        assert!(task.await.expect("task"));
+    }
+
+    let stored = store.find_session("s1").await.expect("session");
+    assert_eq!(stored.turn_count, 40);
+    assert!(!store.increment_turn_count("missing").await);
+}
+
+/// A count the store cannot read is unknown. It used to come back as 0,
+/// which a dashboard shows as "no turns, no errors".
+#[cfg(feature = "session-sqlite")]
+#[tokio::test]
+async fn a_failed_sqlite_count_is_unknown_not_zero() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("sessions.db");
+    let store = SqliteSessionStore::new(path.clone(), 100).unwrap();
+    store
+        .push(mk_turn("t1", "s1", SessionStatus::Completed))
+        .await;
+    assert_eq!(store.total_processed().await, Some(1));
+    assert_eq!(store.errors_total().await, Some(0));
+
+    // Break the table from a second connection.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE turns;")
+        .unwrap();
+    assert_eq!(store.total_processed().await, None);
+    assert_eq!(store.errors_total().await, None);
+}
+
+/// Captures kept per tenant (`captures/<tenant>/<session>/`) are found one
+/// level down, alongside those directly under the root; a missing root has
+/// nothing to recover.
+#[tokio::test]
+async fn reconcile_finds_captures_under_a_tenant_directory() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let root = scratch.path();
+    let meta = serde_json::json!({ "start_time": "2026-01-01T00:00:00Z" }).to_string();
+    for dir in [
+        root.join("sess-flat"),
+        root.join("tenant-a").join("sess-nested"),
+        root.join("tenant-a").join("sess-indexed"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("metadata.json"), &meta).unwrap();
+    }
+    // Not captures: no metadata, unreadable metadata, and a stray file.
+    std::fs::create_dir_all(root.join("tenant-a").join("empty")).unwrap();
+    let broken = root.join("sess-broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("metadata.json"), "{ not json").unwrap();
+    std::fs::write(root.join("notes.txt"), "x").unwrap();
+
+    let store = InMemorySessionStore::new(100);
+    let indexed = root.join("tenant-a").join("sess-indexed");
+    store
+        .push_session(session_record_from_capture_meta(
+            "sess-indexed",
+            &serde_json::json!({}),
+            &indexed,
+        ))
+        .await;
+
+    assert_eq!(reconcile_sessions_from_captures(&store, root).await, 2);
+    assert!(store.find_session("sess-flat").await.is_some());
+    assert!(store.find_session("sess-nested").await.is_some());
+    assert!(store.find_session("sess-broken").await.is_none());
+    assert!(store.find_session("tenant-a").await.is_none());
+
+    assert_eq!(
+        reconcile_sessions_from_captures(&store, &root.join("absent")).await,
+        0
+    );
+}
+
+/// A key the store will not take is an `InvalidKey`, so a caller can answer
+/// "bad request" without reading the message; a key that is merely absent
+/// is not an error at all.
+#[tokio::test]
+async fn a_refused_key_is_a_typed_error() {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let store = LocalFsAuditStore::new(scratch.path().to_path_buf());
+    for key in ["", "../escape", "a//b", "/absolute", "c:\\windows", "a/./b"] {
+        let refused = |result: StoreResult<()>| {
+            assert!(
+                matches!(result, Err(AuditStoreError::InvalidKey { .. })),
+                "{key:?}: {result:?}"
+            );
+        };
+        refused(store.put(key, b"x").await);
+        refused(store.append(key, b"x").await);
+        refused(store.get(key).await.map(drop));
+        refused(store.exists(key).await.map(drop));
+        refused(store.delete(key).await.map(drop));
+        refused(store.open(key).await.map(drop));
+        refused(validate_blob_key(key));
+    }
+    assert!(store.get("sess/absent.wav").await.unwrap().is_none());
+    assert!(!store.exists("sess/absent.wav").await.unwrap());
+
+    let message = validate_blob_key("../escape").unwrap_err().to_string();
+    assert!(message.contains("invalid blob key"), "{message}");
+    assert!(message.contains("../escape"), "{message}");
 }

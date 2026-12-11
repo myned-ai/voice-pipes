@@ -18,7 +18,6 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::Context as _;
 use sha2::{Digest, Sha256};
 use tracing::info;
 
@@ -35,9 +34,10 @@ pub use types::{
     AdaptiveQualityConfig, AgentSettings, AnnotatorConfig, AudioPostProcessorConfig, AuditConfig,
     AuditTapConfig, BargeInConfig, CircuitBreakerConfig, CliOverrides, ConfigError,
     ConfigErrorKind, DEFAULT_OUTPUT_EMIT_RATE, DEFAULT_VAD_NEG_THRESHOLD, DEFAULT_VAD_PRE_ROLL_MS,
-    EndpointObserverConfig, OutputChunkingConfig, OutputConfig, PipelineConfig, PipelineSettings,
-    PostProcessorMode, RealtimeProviderConfig, SpeculativeConfig, SttConfig, TextChunkingConfig,
-    TextProcessorConfig, TransportConfig, TtsConfig, TurnDetectionConfig, VadSettings,
+    EndpointObserverConfig, LogFormat, OutputChunkingConfig, OutputConfig, PipelineConfig,
+    PipelineSettings, PostProcessorMode, RealtimeProviderConfig, SpeculativeConfig, SttConfig,
+    TextChunkingConfig, TextProcessorConfig, TransportConfig, TtsConfig, TurnDetectionConfig,
+    VadSettings,
 };
 pub use validate::validate;
 
@@ -63,17 +63,43 @@ pub fn log_format_hint(explicit_path: Option<&Path>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Why [`load`] could not produce a config.
+///
+/// Typed so a caller can tell a file that is not there from one it cannot
+/// read and from one that is not a valid config, without reading the text.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigLoadError {
+    /// The file named with `--config` does not exist.
+    #[error("--config: config file not found: {}", .0.display())]
+    NotFound(PathBuf),
+    /// The file exists and could not be read.
+    #[error("reading pipeline config {}", path.display())]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// What the filesystem said.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The file is not a valid pipeline config: bad TOML, an unknown key,
+    /// or a value outside what the key accepts.
+    #[error("parsing pipeline config {}", path.display())]
+    Parse {
+        /// The file.
+        path: PathBuf,
+        /// Where and why, with the line.
+        #[source]
+        source: Box<toml::de::Error>,
+    },
+}
+
 /// Load pipeline config from an explicit path, or auto-discover
 /// `voice-pipes.toml` in the current directory. Returns `None` if no
 /// config file exists (pure CLI mode).
-pub fn load(explicit_path: Option<&Path>) -> Result<Option<PipelineConfig>, anyhow::Error> {
+pub fn load(explicit_path: Option<&Path>) -> Result<Option<PipelineConfig>, ConfigLoadError> {
     let path = if let Some(p) = explicit_path {
         if !p.exists() {
-            return Err(ConfigError::new(
-                "--config",
-                format!("config file not found: {}", p.display()),
-            )
-            .into());
+            return Err(ConfigLoadError::NotFound(p.to_path_buf()));
         }
         p.to_path_buf()
     } else {
@@ -92,10 +118,15 @@ pub fn load(explicit_path: Option<&Path>) -> Result<Option<PipelineConfig>, anyh
     };
 
     info!(path = %path.display(), "loading pipeline config");
-    let contents = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading pipeline config {}", path.display()))?;
-    let mut config: PipelineConfig = toml::from_str(&contents)
-        .with_context(|| format!("parsing pipeline config {}", path.display()))?;
+    let contents = std::fs::read_to_string(&path).map_err(|source| ConfigLoadError::Read {
+        path: path.clone(),
+        source,
+    })?;
+    let mut config: PipelineConfig =
+        toml::from_str(&contents).map_err(|source| ConfigLoadError::Parse {
+            path: path.clone(),
+            source: Box::new(source),
+        })?;
 
     // Absolute-ize audit paths relative to the process's current working directory
     // so that captures are always saved to the same folder regardless of where the config file lives.
@@ -270,8 +301,8 @@ pub fn config_hash(cfg: &PipelineConfig) -> String {
     let canonical = to_canonical(&val);
     let json_str = serde_json::to_string(&canonical).unwrap_or_default();
     let hash = Sha256::digest(json_str.as_bytes());
-    hash[..HASH_HEX_LEN / 2]
-        .iter()
+    hash.iter()
+        .take(HASH_HEX_LEN / 2)
         .fold(String::with_capacity(HASH_HEX_LEN), |mut s, b| {
             use std::fmt::Write;
             let _ = write!(s, "{b:02x}");

@@ -71,6 +71,33 @@ class SttCriticalPathTests(unittest.TestCase):
             800.0,
         )
 
+    def test_end_of_speech_anchored_processing_is_inside_endpointing(self):
+        # Current captures: the wait for the final is part of the endpointing
+        # stage (the commit waits for it), so nothing is added on top -- in
+        # either mode -- and without an endpointing stage it is all on the path.
+        for mode in ("batch", "streaming"):
+            self.assertEqual(
+                _stt_critical_ms(
+                    {"mode": mode, "processing_anchor": "end_of_speech",
+                     "endpointing_ms": 900.0, "processing_ms": 400.0}
+                ),
+                0.0,
+            )
+            self.assertEqual(
+                _stt_critical_ms(
+                    {"mode": mode, "processing_anchor": "end_of_speech",
+                     "processing_ms": 400.0, "rtfx": 4.0}
+                ),
+                400.0,
+            )
+        self.assertEqual(
+            _stt_critical_ms(
+                {"mode": "streaming", "processing_anchor": "end_of_speech",
+                 "processing_ms": None}
+            ),
+            0.0,
+        )
+
     def test_missing_processing_is_zero(self):
         self.assertEqual(_stt_critical_ms({"mode": "batch"}), 0.0)
         self.assertEqual(_stt_critical_ms({"mode": "batch", "processing_ms": 0}), 0.0)
@@ -215,6 +242,50 @@ class FallbackE2ETests(unittest.TestCase):
         # NOT 300 + 1100 + 1250 = 2650.
         self.assertEqual(row["e2e_perceived_ms"], 1550.0)
         self.assertTrue(row["e2e_estimated"])
+
+
+class SttProcessingAnchorTests(unittest.TestCase):
+    """`processing_ms` on a turn row: what it is depends on where the capture
+    says it starts."""
+
+    @staticmethod
+    def _utt(stt_extras, elapsed_ms=None):
+        return {
+            "utterance_id": 2,
+            "stt_timing": {"elapsed_ms": elapsed_ms},
+            "metric_snapshot": {
+                "utterance_id": 2,
+                "components": [
+                    {"kind": "stt", "extras": stt_extras},
+                    {"kind": "llm", "extras": {"ttft_ms": 200.0, "generation_ms": 400.0}},
+                    {"kind": "tts", "extras": {"ttfb_ms": 300.0, "synthesis_ms": 200.0}},
+                ],
+            },
+        }
+
+    def test_end_of_speech_anchor_is_reported_for_streaming_stt(self):
+        utt = self._utt({"endpointing_ms": 520.0, "processing_ms": 140.0,
+                         "processing_anchor": "end_of_speech"}, elapsed_ms=140)
+        stt = _flatten_turn(utt, None, 1, {"stt": {"mode": "streaming"}})["stt"]
+        self.assertEqual(stt["processing_ms"], 140.0)
+        self.assertEqual(stt["processing_anchor"], "end_of_speech")
+        self.assertNotIn("stream_duration_ms", stt)
+
+    def test_a_final_before_the_end_of_speech_stays_null_with_its_reason(self):
+        utt = self._utt({"endpointing_ms": 300.0,
+                         "processing_anchor": "end_of_speech",
+                         "processing_missing_reason": "final_preceded_commit"})
+        stt = _flatten_turn(utt, None, 1, {"stt": {"mode": "streaming"}})["stt"]
+        self.assertIsNone(stt["processing_ms"])
+        self.assertEqual(stt["processing_missing_reason"], "final_preceded_commit")
+
+    def test_a_capture_without_the_anchor_is_read_as_before(self):
+        utt = self._utt({"endpointing_ms": 520.0, "processing_ms": 6140.0},
+                        elapsed_ms=6140)
+        stt = _flatten_turn(utt, None, 1, {"stt": {"mode": "streaming"}})["stt"]
+        self.assertIsNone(stt["processing_ms"])
+        self.assertEqual(stt["stream_duration_ms"], 6140)
+        self.assertNotIn("processing_anchor", stt)
 
 
 if __name__ == "__main__":

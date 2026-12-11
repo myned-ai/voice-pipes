@@ -39,18 +39,7 @@ fn chunk_duration_half_second() {
 
 #[test]
 fn chunk_duration_empty() {
-    let chunk = AudioChunk {
-        samples: vec![],
-        sample_rate: 48000,
-        channels: 1,
-        is_end_of_utterance: true,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    };
+    let chunk = AudioChunk::sentinel(48000);
     assert_eq!(chunk_audio_duration(&chunk), Duration::ZERO);
 }
 
@@ -383,4 +372,65 @@ async fn clear_audio_flushes_pending_draining_before_clear_audio() {
             ..
         })
     ));
+}
+
+/// Speech that did not fit the buffer is counted, and everything that did
+/// fit still arrives. A slow consumer used to lose it without a trace above
+/// DEBUG.
+#[tokio::test(start_paused = true)]
+async fn audio_dropped_at_the_buffer_limit_is_counted() {
+    let config = PacerConfig {
+        enabled: true,
+        pace_factor: 1.0,
+        burst_ms: 0,
+        max_buffer_ms: 500,
+    };
+    let (source_tx, source_rx) = mpsc::channel(64);
+    let drops = Arc::new(PacerDrops::default());
+    let mut paced_rx = spawn_pacer_counting(
+        config,
+        source_rx,
+        Arc::new(AtomicBool::new(false)),
+        Arc::clone(&drops),
+    );
+
+    // Two seconds of audio at once into a half-second buffer.
+    for _ in 0..20 {
+        source_tx.send(audio_100ms()).await.unwrap();
+    }
+    let delivered = release_times(&mut paced_rx, 5).await.len();
+    drop(source_tx);
+    let rest = release_times(&mut paced_rx, 20).await.len();
+
+    let delivered = (delivered + rest) as u64;
+    assert!(drops.chunks() > 0, "nothing was counted as dropped");
+    assert_eq!(delivered + drops.chunks(), 20);
+    assert_eq!(drops.audio_ms(), drops.chunks() * 100);
+}
+
+/// Audio flushed by a barge-in was meant to go: it is not a loss.
+#[tokio::test(start_paused = true)]
+async fn a_barge_in_flush_is_not_counted_as_dropped_audio() {
+    let config = PacerConfig {
+        enabled: true,
+        pace_factor: 1.0,
+        burst_ms: 0,
+        max_buffer_ms: 300_000,
+    };
+    let (source_tx, source_rx) = mpsc::channel(64);
+    let drops = Arc::new(PacerDrops::default());
+    let suppress = Arc::new(AtomicBool::new(false));
+    let mut paced_rx =
+        spawn_pacer_counting(config, source_rx, Arc::clone(&suppress), Arc::clone(&drops));
+
+    for _ in 0..5 {
+        source_tx.send(audio_100ms()).await.unwrap();
+    }
+    suppress.store(true, Ordering::Release);
+    source_tx.send(audio_100ms()).await.unwrap();
+    drop(source_tx);
+    while paced_rx.recv().await.is_some() {}
+
+    assert_eq!(drops.chunks(), 0);
+    assert_eq!(drops.audio_ms(), 0);
 }

@@ -37,7 +37,7 @@ impl EngineDriver for ClassicSessionContext<'_> {
     }
 }
 
-pub struct ClassicSessionContext<'a> {
+pub(crate) struct ClassicSessionContext<'a> {
     pub session_id: &'a str,
     pub tracker: &'a mut TurnTracker,
     pub suppress_audio: &'a Arc<AtomicBool>,
@@ -89,7 +89,11 @@ pub struct ClassicSessionContext<'a> {
 }
 
 impl ClassicSessionContext<'_> {
-    pub async fn handle_audio(&mut self, mut chunk: AudioChunk, session_mode: SessionMode) -> bool {
+    pub(crate) async fn handle_audio(
+        &mut self,
+        mut chunk: AudioChunk,
+        session_mode: SessionMode,
+    ) -> bool {
         if !session_mode.accepts_audio() {
             if self.tracker.audio_chunk_count == 0 {
                 warn!(
@@ -178,7 +182,7 @@ impl ClassicSessionContext<'_> {
         }
     }
 
-    pub async fn handle_cancel(&mut self) {
+    pub(crate) async fn handle_cancel(&mut self) {
         debug!(session_id = %self.session_id, "client requested cancel (barge-in)");
         self.client_interrupt("client_cancel").await;
     }
@@ -216,29 +220,11 @@ impl ClassicSessionContext<'_> {
         }
         let already_complete = self.tracker.metrics_emitted;
 
+        // The listener first: stop audio going out and tell the client to
+        // flush what it holds. Cancelling the work behind it comes after,
+        // because a stateful synthesis session can take as long to cancel
+        // as its provider takes to answer.
         self.suppress_audio.store(true, Ordering::Release);
-        let _ = self.cancel_turn().await;
-        if let Some(ref manager) = self.spec_manager {
-            manager.cancel().await;
-        }
-
-        // Cancel stateful TTS session on client cancel
-        {
-            let mut s_lock = self.tts_session.lock().await;
-            if let Some(s) = s_lock.as_mut()
-                && let Err(e) = s.cancel().await
-            {
-                warn!(session_id = %self.session_id, error = %e, "failed to cancel stateful TTS session during client cancel");
-            }
-        }
-        self.tracker.last_interruption_trigger = Some(InterruptionTrigger::ClientCancel);
-        // Recorded once, by the session's event recorder (`session_events`).
-        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
-            utterance_id,
-            trigger: InterruptionTrigger::ClientCancel,
-            played_ms: None,
-        });
-        self.annotators.cancel(utterance_id);
         let _ = self
             .out_tx
             .send(ServerMessage::Control(ServerControl::ClearAudio {
@@ -247,6 +233,20 @@ impl ClassicSessionContext<'_> {
             }))
             .await;
         *self.barge_in_sent_at = Some(std::time::Instant::now());
+
+        let _ = self.cancel_turn().await;
+        if let Some(ref manager) = self.spec_manager {
+            manager.cancel().await;
+        }
+        self.cancel_tts_session("client cancel").await;
+        self.tracker.last_interruption_trigger = Some(InterruptionTrigger::ClientCancel);
+        // Recorded once, by the session's event recorder (`session_events`).
+        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
+            utterance_id,
+            trigger: InterruptionTrigger::ClientCancel,
+            played_ms: None,
+        });
+        self.annotators.cancel(utterance_id);
         if !already_complete {
             let mut metrics = turn::collect_metrics(self.metrics_rx, true, utterance_id).await;
             metrics
@@ -283,12 +283,12 @@ impl ClassicSessionContext<'_> {
         self.suppress_audio.store(false, Ordering::Release);
     }
 
-    pub async fn handle_ping(&mut self, timestamp_ms: u64) {
+    pub(crate) async fn handle_ping(&mut self, timestamp_ms: u64) {
         crate::transport::serve::gateway::shared_handlers::handle_ping(self.out_tx, timestamp_ms)
             .await;
     }
 
-    pub async fn handle_playback_complete(&mut self, utterance_id: u32) {
+    pub(crate) async fn handle_playback_complete(&mut self, utterance_id: u32) {
         if let Some(reason) = self.tracker.stale_playback_reason(utterance_id) {
             warn!(
                 session_id = %self.session_id,
@@ -390,7 +390,7 @@ impl ClassicSessionContext<'_> {
     /// Store client-reported playback health (underruns / inserted silence)
     /// on the tracker for the turn record and write the `NNN_playback.json`
     /// capture artifact.
-    pub fn handle_playback_quality(
+    pub(crate) fn handle_playback_quality(
         &mut self,
         utterance_id: u32,
         health: crate::api::types::PlaybackHealth,
@@ -415,7 +415,7 @@ impl ClassicSessionContext<'_> {
         self.tracker.playback_health = Some(health);
     }
 
-    pub async fn handle_playback_report(
+    pub(crate) async fn handle_playback_report(
         &mut self,
         utterance_id: u32,
         reported_offset_ms: u32,
@@ -533,7 +533,7 @@ impl ClassicSessionContext<'_> {
         });
     }
 
-    pub fn handle_timing_report(
+    pub(crate) fn handle_timing_report(
         &mut self,
         utterance_id: u32,
         event: crate::transport::TimingEventKind,
@@ -558,7 +558,7 @@ impl ClassicSessionContext<'_> {
         }
     }
 
-    pub async fn handle_pipeline_message(
+    pub(crate) async fn handle_pipeline_message(
         &mut self,
         pipeline_msg: PipelineMessage,
         text_utt_tx: &mpsc::Sender<Utterance>,
@@ -636,7 +636,7 @@ impl ClassicSessionContext<'_> {
     /// did not will send audio the server silently misinterprets, and there is
     /// no other symptom to find it by. The realtime engine already warns on
     /// the same message.
-    pub fn handle_configure(&mut self, cfg: SessionConfig) {
+    pub(crate) fn handle_configure(&mut self, cfg: SessionConfig) {
         warn!(
             session_id = %self.session_id,
             requested_sample_rate = cfg.sample_rate,
@@ -645,7 +645,7 @@ impl ClassicSessionContext<'_> {
         );
     }
 
-    pub fn handle_inject_audio(
+    pub(crate) fn handle_inject_audio(
         &mut self,
         source: String,
         scenario_id: Option<String>,
@@ -663,13 +663,18 @@ impl ClassicSessionContext<'_> {
         );
     }
 
-    pub fn handle_tts_only_synthesize(
+    #[expect(
+        clippy::expect_used,
+        reason = "the classic runner is only started with a TTS provider"
+    )]
+    pub(crate) fn handle_tts_only_synthesize(
         &mut self,
         id: String,
         text: String,
         language: Option<String>,
         voice: Option<String>,
         tts_cold_start: &Arc<AtomicBool>,
+        gate: &super::utils::TtsOnlyGate,
         state: &TransportState,
     ) {
         let tts_for_tts_only = Arc::clone(
@@ -688,10 +693,31 @@ impl ClassicSessionContext<'_> {
             Arc::clone(tts_cold_start),
             state.config.pipeline.audit.captures_dir.clone(),
             self.out_tx.clone(),
+            gate,
         );
     }
 
-    pub async fn handle_server_barge_in(&mut self) {
+    /// Cancel the stateful synthesis session's response, if there is one.
+    ///
+    /// This waits for the session: on its lock, which the synthesis task
+    /// holds while it speaks, and on the provider acknowledging. Call it
+    /// after the listener has been served (output suppressed, client told
+    /// to flush), never before.
+    async fn cancel_tts_session(&self, during: &str) {
+        let mut session = self.tts_session.lock().await;
+        if let Some(s) = session.as_mut()
+            && let Err(e) = s.cancel().await
+        {
+            warn!(
+                session_id = %self.session_id,
+                error = %e,
+                during,
+                "failed to cancel stateful TTS session"
+            );
+        }
+    }
+
+    pub(crate) async fn handle_server_barge_in(&mut self) {
         self.tracker.current_cancel = None;
         let barge_in_start = std::time::Instant::now();
         let current_state = get_turn_state(self.turn_state);
@@ -708,36 +734,18 @@ impl ClassicSessionContext<'_> {
         };
         let played_ms_opt = is_early.then_some(0);
 
-        // Cancel stateful TTS session on server barge-in
-        {
-            let mut s_lock = self.tts_session.lock().await;
-            if let Some(s) = s_lock.as_mut()
-                && let Err(e) = s.cancel().await
-            {
-                warn!(session_id = %self.session_id, error = %e, "failed to cancel stateful TTS session during server barge-in");
-            }
-        }
-
         info!(
             session_id = %self.session_id,
             utterance_id = self.tracker.current_utterance_id,
             is_early,
             "server-side barge-in: utterance interrupted"
         );
+        // The listener first: stop audio going out and tell the client to
+        // flush what it holds. Cancelling the work behind it comes after,
+        // because a stateful synthesis session can take as long to cancel
+        // as its provider takes to answer, and the user is already talking.
         self.suppress_audio.store(true, Ordering::Release);
-        self.annotators.cancel(self.tracker.current_utterance_id);
-        if let Some(ref manager) = self.spec_manager {
-            manager.cancel().await;
-        }
         debug!(session_id = %self.session_id, "barge-in: suppress_audio = true");
-        self.tracker.last_interruption_trigger = Some(trigger.clone());
-        // Recorded once, by the session's event recorder (`session_events`).
-        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
-            utterance_id: self.tracker.current_utterance_id,
-            trigger: trigger.clone(),
-            played_ms: played_ms_opt,
-        });
-
         if !is_early {
             let _ = self
                 .out_tx
@@ -753,6 +761,19 @@ impl ClassicSessionContext<'_> {
                 "barge-in: ClearAudio sent to client"
             );
         }
+
+        self.annotators.cancel(self.tracker.current_utterance_id);
+        if let Some(ref manager) = self.spec_manager {
+            manager.cancel().await;
+        }
+        self.cancel_tts_session("server barge-in").await;
+        self.tracker.last_interruption_trigger = Some(trigger.clone());
+        // Recorded once, by the session's event recorder (`session_events`).
+        let _ = self.pe_tx.send(PipelineEvent::Interrupted {
+            utterance_id: self.tracker.current_utterance_id,
+            trigger: trigger.clone(),
+            played_ms: played_ms_opt,
+        });
 
         if !already_complete {
             let mut metrics =
@@ -852,19 +873,6 @@ impl ClassicSessionContext<'_> {
         }
         self.annotators.cancel(prev_id);
 
-        {
-            let mut s_lock = self.tts_session.lock().await;
-            if let Some(s) = s_lock.as_mut()
-                && let Err(e) = s.cancel().await
-            {
-                warn!(
-                    session_id = %self.session_id,
-                    error = %e,
-                    "failed to cancel stateful TTS session while superseding turn"
-                );
-            }
-        }
-
         if sent_audio {
             let _ = self
                 .out_tx
@@ -874,6 +882,7 @@ impl ClassicSessionContext<'_> {
                 }))
                 .await;
         }
+        self.cancel_tts_session("superseded turn").await;
 
         let mut metrics = turn::collect_metrics(self.metrics_rx, true, prev_id).await;
         metrics
@@ -914,7 +923,11 @@ impl ClassicSessionContext<'_> {
         clippy::too_many_arguments,
         reason = "per-turn plumbing handed from the session loop; a param struct would just relocate the list"
     )]
-    pub async fn handle_utterance(
+    #[expect(
+        clippy::expect_used,
+        reason = "the classic runner is only started with a TTS provider"
+    )]
+    pub(crate) async fn handle_utterance(
         &mut self,
         utterance: Utterance,
         cancel_watch_tx: &tokio::sync::watch::Sender<CancellationToken>,
@@ -1033,20 +1046,22 @@ impl ClassicSessionContext<'_> {
                 &utterance,
                 tx,
                 event_tx_utt,
-                procs,
-                post_procs,
-                tts,
-                Some(tts_session_arg),
-                output_rate,
-                output_chunking,
                 cancel,
-                aggression_audit,
-                pe_tx_utt,
-                std::sync::Arc::clone(&ledger),
-                cold_start_arg,
-                spec_manager_arg,
-                sanitize_cfg_arg,
-                default_tts_hints_arg,
+                crate::pipeline::TurnContext {
+                    processors: procs,
+                    post_processors: post_procs,
+                    tts,
+                    tts_session: Some(tts_session_arg),
+                    output_rate,
+                    output_chunking,
+                    audit: aggression_audit,
+                    pe_tx: pe_tx_utt,
+                    ledger: std::sync::Arc::clone(&ledger),
+                    tts_cold_start: cold_start_arg,
+                    spec_manager: spec_manager_arg,
+                    sanitize_cfg: sanitize_cfg_arg,
+                    default_tts_hints: default_tts_hints_arg,
+                },
             )
             .await;
             let _ = m_tx.send(metrics).await;
@@ -1068,7 +1083,7 @@ impl ClassicSessionContext<'_> {
         reason = "event dispatcher mirroring handle_utterance's borrowed-args \
                   shape; the loop passes the same locals to both"
     )]
-    pub async fn handle_agent_event(
+    pub(crate) async fn handle_agent_event(
         &mut self,
         event: crate::agent::AgentEvent,
         pending_agent: &mut std::collections::VecDeque<crate::agent::AgentEvent>,
@@ -1222,6 +1237,9 @@ impl ClassicSessionContext<'_> {
             utterance_id: self.tracker.next_text_id(),
             confidence: None,
             stt_latency: None,
+            stt_latency_missing: None,
+            stt_audio: None,
+            turn_end: None,
             source,
             endpointing_latency: None,
             inference_metrics: None,
@@ -1327,7 +1345,7 @@ impl ClassicSessionContext<'_> {
     /// `WhenIdle` (a spoken confirmation turn) when the tool or the
     /// client opted into speech. `None` for interim phases and
     /// unknown/expired/duplicate ids.
-    pub fn resolve_client_tool_result(
+    pub(crate) fn resolve_client_tool_result(
         &mut self,
         call_id: &str,
         phase: crate::transport::ClientToolPhase,
@@ -1373,7 +1391,7 @@ impl ClassicSessionContext<'_> {
         client_tools::disposition_event(disposition)
     }
 
-    pub async fn handle_audio_output(
+    pub(crate) async fn handle_audio_output(
         &mut self,
         c: AudioChunk,
         client_config: &Option<SessionConfig>,

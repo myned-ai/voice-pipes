@@ -44,7 +44,7 @@
   coerced to zero. (Reference: error counts are dropped, not reported as `0`, when the event
   stream was not scanned.)
 - **Low-noise by construction.** Anomaly thresholds MUST be provider-aware; a metric that does not
-  apply to a provider mode (e.g. batch `processing_ms` for a streaming STT) MUST NOT be flagged.
+  apply to a provider mode MUST NOT be flagged.
 - **Decoupled emission.** Event consumers (audit, webhooks, aggregators, agentic memory) MUST be
   able to subscribe without coupling to pipeline internals (broadcast, not callback).
 
@@ -212,8 +212,8 @@ An anomaly is `{ utt, kind, level, severity, on_critical_path, observed, target,
   `target` (`<1.15× → negligible`, `<1.5× → minor`, `<2.5× → moderate`, `≥2.5× → severe`); RTF
   uses absolute bands `(1.0, 1.2, 1.5)` and jitter silence fraction uses `(0.02, 0.10, 0.25)`.
 - `on_critical_path: bool` — whether the anomaly added directly to user-perceived turn latency or
-  caused a user-audible defect. Off-critical-path anomalies (e.g. incremental STT `processing_ms`
-  that overlapped speech, or metadata-only `annotator.*` lag) are still surfaced for diagnostics
+  caused a user-audible defect. Off-critical-path anomalies (e.g. an STT `processing_ms`
+  from a capture where it still spanned the caller's speech, or metadata-only `annotator.*` lag) are still surfaced for diagnostics
   without falsely blaming user-felt wait on them.
 
 ### 5.2 Canonical anomaly kinds
@@ -266,8 +266,10 @@ positives. (Reference: `_PROVIDER_TARGETS` raises `openai-compat` `ttft_ms` to 8
 
 ### 5.4 Provider-mode awareness (MUST)
 A metric that does not apply to a provider's mode MUST NOT be flagged:
-- **Streaming STT** providers have no meaningful `processing_ms` (transcript arrives during
-  speech) — `stt.processing_high` MUST be skipped; report `stream_duration_ms` instead.
+- **STT `processing_ms`** is judged for every recogniser when the turn carries
+  `processing_anchor: "end_of_speech"` (end of speech → final transcript). On a capture without
+  the anchor it spans the caller's speech: for a streaming provider `stt.processing_high` MUST be
+  skipped and `stream_duration_ms` reported instead.
 - **Interrupted turns** have cut-short synthesis (`synthesis_ms` null) — `tts.ttfb_high` MUST be
   skipped (the measured TTFB includes interrupt-handling stalls, not TTS slowness).
 - **Connect-dominated TTFT** (cold TLS/TCP socket where `connect_ms / first_token_ms > 0.9`) MUST

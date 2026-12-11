@@ -1,9 +1,11 @@
 """Provider identity + device resolution for the `session.providers` block."""
 
 
-# Streaming STT providers: `processing_ms` does not apply (transcript is
-# emitted incrementally during the user's speech).  We expose a different
-# metric (`stream_duration_ms`) and skip processing-time anomalies.
+# Streaming STT providers. On captures from before `processing_ms` was
+# anchored at the end of speech, the value does not apply to them (it spanned
+# the user's speech): a different metric (`stream_duration_ms`) is exposed
+# and processing-time anomalies are skipped. Current captures need no such
+# distinction (see `turns.END_OF_SPEECH_ANCHOR`).
 #
 # The engine now records the mode in metadata.json (`stt_mode`, from the
 # provider's declared Streaming capability), which takes precedence. This

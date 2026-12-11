@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use axum::extract::ws::{Message, WebSocket};
 use axum::http::HeaderMap;
 use futures_util::stream::SplitSink;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use parking_lot::Mutex as SyncMutex;
 use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, info, warn};
@@ -44,6 +44,16 @@ pub use voice_pipes_sdk::media_stream::register_media_stream_factory;
 /// Maximum time a carrier WebSocket may wait before sending an authenticated
 /// `Start` handshake frame.
 pub const PRE_START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a started stream that has gone quiet is pinged. Any frame from
+/// the peer, the pong included, counts as a sign of life.
+pub const INBOUND_PING_INTERVAL: Duration = Duration::from_secs(15);
+
+/// How long a started stream may send nothing at all before it is treated as
+/// a half-open connection and closed. Without it a peer that vanished without
+/// a TCP close (a dropped call leg, a NAT timeout) holds its session slot
+/// until the session duration limit, or for ever when there is none.
+pub const INBOUND_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Maximum number of non-`Start` frames allowed before `Start` arrives.
 pub const MAX_PRE_START_FRAMES: usize = 3;
@@ -457,6 +467,10 @@ impl MediaStreamSession {
 
         let read_task = tokio::spawn(run_media_stream_read_loop(
             ws_stream,
+            PingLink {
+                ws_tx: Arc::clone(&ws_tx),
+                write_timeout,
+            },
             decoded_tx,
             Arc::clone(&shared),
             Arc::clone(&negotiated_input_rate),
@@ -537,8 +551,102 @@ fn build_synthetic_configure(start: &DialectStart) -> ClientMessage {
     ClientMessage::Control(ClientControl::Configure(cfg))
 }
 
-async fn run_media_stream_read_loop(
-    mut ws_stream: futures_util::stream::SplitStream<WebSocket>,
+/// Publish the start a handshake-free dialect already knows. `false` ends
+/// the read loop: the start was refused, or the session is gone.
+async fn announce_initial_start(
+    start: &DialectStart,
+    shared: &Arc<SyncMutex<SharedStreamState>>,
+    negotiated_rate: &Arc<AtomicU32>,
+    decoded_tx: &mpsc::Sender<Result<ClientMessage, TransportError>>,
+) -> bool {
+    let auth_res = shared.lock().dialect.verify_start_auth(start);
+    if let Err(err) = auth_res {
+        let _ = decoded_tx
+            .send(Err(TransportError::AuthFailed(err.to_string())))
+            .await;
+        return false;
+    }
+    negotiated_rate.store(TARGET_SAMPLE_RATE, Ordering::Relaxed);
+    decoded_tx
+        .send(Ok(build_synthetic_configure(start)))
+        .await
+        .is_ok()
+}
+
+/// The write half as the read loop uses it: to ping a quiet peer.
+struct PingLink<K> {
+    ws_tx: Arc<Mutex<K>>,
+    write_timeout: Duration,
+}
+
+impl<K: Sink<Message> + Unpin> PingLink<K> {
+    /// Best effort: a ping that cannot be written is not an error here, the
+    /// idle timeout ends the stream.
+    async fn ping(&self) {
+        let mut sink = self.ws_tx.lock().await;
+        let _ = tokio::time::timeout(
+            self.write_timeout,
+            sink.send(Message::Ping(Vec::new().into())),
+        )
+        .await;
+    }
+}
+
+/// What waiting on the peer produced.
+enum Inbound {
+    /// A frame, a read error, or the end of the stream.
+    Item(Option<Result<Message, axum::Error>>),
+    /// Nothing for one ping interval, and the peer was pinged.
+    Quiet,
+    /// The wait ended the stream; the reason is already reported.
+    Ended,
+}
+
+/// Wait for the next frame. Before the start handshake the wait is bounded
+/// by `pre_start_deadline`; after it, by the ping interval and the idle
+/// timeout counted from `last_inbound`.
+async fn next_inbound<S, K>(
+    ws_stream: &mut S,
+    link: &PingLink<K>,
+    is_started: bool,
+    pre_start_deadline: tokio::time::Instant,
+    last_inbound: tokio::time::Instant,
+    decoded_tx: &mpsc::Sender<Result<ClientMessage, TransportError>>,
+) -> Inbound
+where
+    S: Stream<Item = Result<Message, axum::Error>> + Unpin,
+    K: Sink<Message> + Unpin,
+{
+    if !is_started {
+        if let Ok(item) = tokio::time::timeout_at(pre_start_deadline, ws_stream.next()).await {
+            return Inbound::Item(item);
+        }
+        let _ = decoded_tx
+            .send(Err(TransportError::AuthFailed(
+                "media stream start handshake timed out".to_string(),
+            )))
+            .await;
+        return Inbound::Ended;
+    }
+    if let Ok(item) = tokio::time::timeout(INBOUND_PING_INTERVAL, ws_stream.next()).await {
+        return Inbound::Item(item);
+    }
+    if last_inbound.elapsed() >= INBOUND_IDLE_TIMEOUT {
+        let _ = decoded_tx
+            .send(Err(TransportError::ConnectionLost(format!(
+                "no frame from the peer for {} s",
+                INBOUND_IDLE_TIMEOUT.as_secs()
+            ))))
+            .await;
+        return Inbound::Ended;
+    }
+    link.ping().await;
+    Inbound::Quiet
+}
+
+async fn run_media_stream_read_loop<S, K>(
+    mut ws_stream: S,
+    link: PingLink<K>,
     decoded_tx: mpsc::Sender<Result<ClientMessage, TransportError>>,
     shared: Arc<SyncMutex<SharedStreamState>>,
     negotiated_rate: Arc<AtomicU32>,
@@ -546,45 +654,42 @@ async fn run_media_stream_read_loop(
     dialect_name: String,
     initial_start: Option<DialectStart>,
     expects_start: bool,
-) {
+) where
+    S: Stream<Item = Result<Message, axum::Error>> + Unpin,
+    K: Sink<Message> + Unpin,
+{
     if let Some(start) = initial_start
         && !expects_start
+        && !announce_initial_start(&start, &shared, &negotiated_rate, &decoded_tx).await
     {
-        let auth_res = shared.lock().dialect.verify_start_auth(&start);
-        if let Err(err) = auth_res {
-            let _ = decoded_tx
-                .send(Err(TransportError::AuthFailed(err.to_string())))
-                .await;
-            return;
-        }
-        negotiated_rate.store(TARGET_SAMPLE_RATE, Ordering::Relaxed);
-        if decoded_tx
-            .send(Ok(build_synthetic_configure(&start)))
-            .await
-            .is_err()
-        {
-            return;
-        }
+        return;
     }
 
     let mut pre_start_frames: usize = 0;
     let pre_start_deadline = tokio::time::Instant::now() + PRE_START_TIMEOUT;
+    let mut last_inbound = tokio::time::Instant::now();
+    // Decoded audio is always the pipeline rate, so one bucket serves the
+    // whole stream.
+    let mut limiter = InboundAudioLimit::new();
 
     loop {
         let is_started = shared.lock().started;
-        let next_msg = if is_started {
-            ws_stream.next().await
-        } else if let Ok(item) = tokio::time::timeout_at(pre_start_deadline, ws_stream.next()).await
-        {
-            item
-        } else {
-            warn!(session_id = %session_id, dialect = %dialect_name, "pre-start handshake timed out");
-            let _ = decoded_tx
-                .send(Err(TransportError::AuthFailed(
-                    "media stream start handshake timed out".to_string(),
-                )))
-                .await;
-            return;
+        let waited = next_inbound(
+            &mut ws_stream,
+            &link,
+            is_started,
+            pre_start_deadline,
+            last_inbound,
+            &decoded_tx,
+        )
+        .await;
+        let next_msg = match waited {
+            Inbound::Item(item) => item,
+            Inbound::Quiet => continue,
+            Inbound::Ended => {
+                warn!(session_id = %session_id, dialect = %dialect_name, started = is_started, "media stream went silent; closing");
+                return;
+            }
         };
 
         let Some(frame_res) = next_msg else { break };
@@ -599,6 +704,7 @@ async fn run_media_stream_read_loop(
                 return;
             }
         };
+        last_inbound = tokio::time::Instant::now();
 
         let wire_frame = match msg {
             Message::Text(t) => MediaStreamFrame::Text(t.to_string()),
@@ -622,6 +728,7 @@ async fn run_media_stream_read_loop(
             event,
             is_started,
             &mut pre_start_frames,
+            &mut limiter,
             &shared,
             &negotiated_rate,
             &decoded_tx,
@@ -635,10 +742,40 @@ async fn run_media_stream_read_loop(
     }
 }
 
+/// The inbound audio budget of one stream, with a count of what it refused.
+struct InboundAudioLimit {
+    bucket: crate::transport::rate::AudioRateLimiter,
+    dropped_chunks: u64,
+}
+
+impl InboundAudioLimit {
+    fn new() -> Self {
+        Self {
+            bucket: crate::transport::rate::AudioRateLimiter::new(TARGET_SAMPLE_RATE),
+            dropped_chunks: 0,
+        }
+    }
+
+    /// True when `samples` of audio fit the budget. A peer that streams
+    /// faster than twice realtime is broken or hostile; its surplus is
+    /// dropped here instead of filling the recogniser's buffers.
+    fn admit(&mut self, samples: usize) -> bool {
+        if self.bucket.admit(samples) {
+            return true;
+        }
+        self.dropped_chunks += 1;
+        if self.dropped_chunks == 1 {
+            warn!("media stream audio arrives faster than realtime allows; dropping the surplus");
+        }
+        false
+    }
+}
+
 async fn handle_inbound_event(
     event: DialectInbound,
     is_started: bool,
     pre_start_frames: &mut usize,
+    limiter: &mut InboundAudioLimit,
     shared: &Arc<SyncMutex<SharedStreamState>>,
     negotiated_rate: &Arc<AtomicU32>,
     decoded_tx: &mpsc::Sender<Result<ClientMessage, TransportError>>,
@@ -677,7 +814,7 @@ async fn handle_inbound_event(
                 .is_ok()
         }
         DialectInbound::Audio(payload) => {
-            handle_inbound_audio(payload, pre_start_frames, shared, decoded_tx).await
+            handle_inbound_audio(payload, pre_start_frames, limiter, shared, decoded_tx).await
         }
         DialectInbound::MarkAck(name) => {
             let ack = shared.lock().marks.on_mark_ack(&name);
@@ -735,6 +872,7 @@ async fn handle_inbound_event(
 async fn handle_inbound_audio(
     payload: Vec<u8>,
     pre_start_frames: &mut usize,
+    limiter: &mut InboundAudioLimit,
     shared: &Arc<SyncMutex<SharedStreamState>>,
     decoded_tx: &mpsc::Sender<Result<ClientMessage, TransportError>>,
 ) -> bool {
@@ -756,6 +894,9 @@ async fn handle_inbound_audio(
     }
     match decode_wire_audio(&payload, encoding, wire_rate) {
         Ok(samples) if !samples.is_empty() => {
+            if !limiter.admit(samples.len()) {
+                return true;
+            }
             let chunk = AudioChunk::from_frame(
                 AudioFrame {
                     samples,
@@ -890,105 +1031,5 @@ impl Drop for MediaStreamSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::{HeaderName, HeaderValue};
-
-    #[test]
-    fn sanitize_correlation_id_accepts_valid_and_rejects_injection() {
-        assert_eq!(
-            sanitize_correlation_id("sim_2026-11-24.abc123"),
-            Some("sim_2026-11-24.abc123".to_string())
-        );
-        // Reject newlines, spaces, quotes, control chars, empty, or >128 chars.
-        assert_eq!(sanitize_correlation_id(""), None);
-        assert_eq!(sanitize_correlation_id("   "), None);
-        assert_eq!(sanitize_correlation_id("sim\nid"), None);
-        assert_eq!(sanitize_correlation_id("sim id"), None);
-        assert_eq!(sanitize_correlation_id("sim\"id"), None);
-        assert_eq!(sanitize_correlation_id(&"a".repeat(129)), None);
-        assert_eq!(
-            sanitize_correlation_id(&"a".repeat(128)),
-            Some("a".repeat(128))
-        );
-    }
-
-    #[test]
-    fn extract_correlation_id_uses_allowlist_and_traceparent_fallback() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("x-correlation-id"),
-            HeaderValue::from_static("sim-42"),
-        );
-        headers.insert(
-            HeaderName::from_static("traceparent"),
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
-
-        let allowlist = vec!["x-correlation-id".to_string()];
-        assert_eq!(
-            extract_correlation_id(&headers, &allowlist),
-            Some("sim-42".to_string())
-        );
-
-        // Without allowlist, falls back to standard W3C traceparent.
-        assert_eq!(
-            extract_correlation_id(&headers, &[]),
-            Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".to_string())
-        );
-    }
-
-    #[test]
-    fn outbound_chunker_emits_exact_20ms_mulaw_frames_and_clears_on_barge_in() {
-        let mut chunker = OutboundChunker::new(8_000, MediaStreamEncoding::Mulaw, 20);
-        assert_eq!(chunker.frame_bytes(), 160);
-
-        let frames = chunker.push(&[0xFF; 350]);
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].len(), 160);
-        assert_eq!(frames[1].len(), 160);
-
-        // 30 bytes remain; barge-in clear must drop them.
-        chunker.clear();
-        let next = chunker.push(&[0x7F; 160]);
-        assert_eq!(next.len(), 1);
-        assert!(next[0].iter().all(|&b| b == 0x7F));
-    }
-
-    #[test]
-    fn mark_tracker_advances_played_offset_and_resets_on_clear() {
-        let mut tracker = MarkTracker::default();
-        let m1 = tracker.on_audio_sent(1, 200);
-        let m2 = tracker.on_audio_sent(1, 200);
-        assert_eq!(tracker.played_offset_ms(), 0);
-
-        assert_eq!(tracker.on_mark_ack(&m1), Some((1, 200)));
-        assert_eq!(tracker.played_offset_ms(), 200);
-
-        // Barge-in clears pending mark m2; late echo of m2 is ignored.
-        tracker.clear();
-        assert_eq!(tracker.on_mark_ack(&m2), None);
-        assert_eq!(tracker.played_offset_ms(), 200);
-    }
-
-    #[test]
-    fn raw_pcm_dialect_is_handshake_free_and_roundtrips_binary() {
-        let mut dialect = RawPcmDialect::new("stream-1", 16_000, MediaStreamEncoding::Pcm16Le)
-            .with_external_id(Some("sim-1".to_string()));
-        assert!(!dialect.expects_start_frame());
-        let start = dialect.initial_start().expect("initial start");
-        assert_eq!(start.sample_rate, 16_000);
-        assert_eq!(start.external_id.as_deref(), Some("sim-1"));
-
-        let inbound = dialect
-            .decode_frame(MediaStreamFrame::Binary(vec![1, 2, 3, 4]))
-            .expect("decode");
-        assert_eq!(inbound, DialectInbound::Audio(vec![1, 2, 3, 4]));
-
-        let out = dialect
-            .encode_audio(&[5, 6, 7, 8])
-            .expect("encode")
-            .expect("frame");
-        assert_eq!(out, MediaStreamFrame::Binary(vec![5, 6, 7, 8]));
-    }
-}
+#[path = "tests/media_stream.rs"]
+mod tests;

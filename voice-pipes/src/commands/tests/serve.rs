@@ -163,7 +163,7 @@ fn mk_turn(id: &str) -> crate::api::types::TurnRecord {
 /// locally: `GET /debug/sessions` reads this store, and until it was
 /// drained the endpoint returned `total: 0` forever while the telemetry
 /// channel filled and warned on every turn.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turn_recorder_stores_records_without_an_orchestrator() {
     let store = Arc::new(parking_lot::RwLock::new(VecDeque::new()));
     let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -186,7 +186,7 @@ async fn turn_recorder_stores_records_without_an_orchestrator() {
 
 /// The store is a bounded ring: a long-lived worker must not grow without
 /// limit, and the oldest turn is the one to lose.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn turn_recorder_evicts_oldest_beyond_the_cap() {
     let store = Arc::new(parking_lot::RwLock::new(VecDeque::new()));
     let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -356,4 +356,65 @@ async fn keep_warm_with_a_zero_interval_returns_at_once() {
         tokio_util::sync::CancellationToken::new(),
     )
     .await;
+}
+
+/// A local orchestrator stand-in that answers each session event with the
+/// next status in `statuses` (the last one repeats) and counts the requests.
+async fn session_event_server(
+    statuses: &'static [u16],
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    let app = axum::Router::new().route(
+        "/internal/events/session",
+        axum::routing::post(move || {
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            let status = statuses[n.min(statuses.len() - 1)];
+            async move { axum::http::StatusCode::from_u16(status).unwrap() }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "http://{}/internal/events/session",
+        listener.local_addr().unwrap()
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, hits)
+}
+
+fn ended_session() -> api::types::SessionRecord {
+    serde_json::from_value(serde_json::json!({
+        "id": "s1",
+        "worker_id": "w1",
+        "started_at": chrono::Utc::now(),
+        "ended_at": chrono::Utc::now(),
+        "status": "completed",
+        "turn_count": 0,
+    }))
+    .unwrap()
+}
+
+/// The orchestrator frees a session's admission slot on its end event, so a
+/// request that fails once is sent again; a refusal is not.
+#[tokio::test]
+async fn a_session_event_is_retried_until_the_orchestrator_takes_it() {
+    use std::sync::atomic::Ordering;
+    let client = voice_pipes_net::http_client(&voice_pipes_net::HttpOptions::request(
+        std::time::Duration::from_secs(5),
+    ))
+    .unwrap();
+    let delays = &[std::time::Duration::from_millis(1); 2];
+
+    let (url, hits) = session_event_server(&[503, 201]).await;
+    assert!(post_session_event(&client, &url, &ended_session(), delays).await);
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "one failure, then accepted");
+
+    let (url, hits) = session_event_server(&[503]).await;
+    assert!(!post_session_event(&client, &url, &ended_session(), delays).await);
+    assert_eq!(hits.load(Ordering::SeqCst), 3, "first try and both retries");
+
+    let (url, hits) = session_event_server(&[400]).await;
+    assert!(!post_session_event(&client, &url, &ended_session(), delays).await);
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "a refusal is not retried");
 }

@@ -78,7 +78,7 @@ impl EngineDriver for RealtimeSessionContext<'_> {
     }
 }
 
-pub struct RealtimeSessionContext<'a> {
+pub(crate) struct RealtimeSessionContext<'a> {
     pub session_id: &'a str,
     pub provider_label: &'a str,
     pub provider_model: &'a Option<String>,

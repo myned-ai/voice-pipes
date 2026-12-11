@@ -53,6 +53,8 @@ Add a strong random secret (32+ bytes) to `voice-pipes/.env`:
 VP_CLIENT_JWT_SECRET=replace-with-a-long-random-secret
 ```
 
+The secret must be at least 32 bytes (the HS256 hash size); `openssl rand -base64 48` makes one. A shorter secret is a startup error on the orchestrator and on every worker.
+
 `voice-pipes/deploy/docker/docker-compose.yml` automatically passes `VP_CLIENT_JWT_SECRET` to the `orchestrator` and every worker container.
 
 ### 2. Dual-mode vs. JWT-only mode
@@ -72,6 +74,7 @@ Both the orchestrator and worker configs accept these optional fields under `[au
 required = true
 client_jwt_secret_env = "VP_CLIENT_JWT_SECRET"  # env var holding the HS256 secret
 jwt_issuer = "my-voice-app"                     # optional: require matching `iss` claim
+jwt_audience = "prod-eu"                         # optional: stamp and require this `aud` claim
 jwt_leeway_s = 30                               # clock-skew leeway for exp / nbf
 jwt_default_ttl_s = 300                         # default token lifetime (seconds)
 jwt_max_ttl_s = 3600                            # upper bound on requested ttl_s

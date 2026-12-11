@@ -53,6 +53,7 @@ fn ws_jwt_claims_enforce_tenant_pipeline_and_scope() {
 
     let base_claims = ClientJwtClaims {
         iss: Some("vp-cloud".to_string()),
+        aud: None,
         sub: "user-1".to_string(),
         iat: 100,
         exp: 400,

@@ -368,3 +368,71 @@ mod tts_session_tests {
         assert!(*cancelled.lock().await);
     }
 }
+
+/// Fixed-size chunking sends every whole chunk in order and leaves only the
+/// tail in the buffer, however large the frame it was handed.
+#[tokio::test]
+async fn fixed_chunks_keep_order_and_leave_the_tail() {
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut buffer: Vec<i16> = (0..2_500).collect();
+    let mut caption = None;
+
+    assert!(send_fixed_chunks(&tx, &mut buffer, 1_000, 16_000, 1, &mut caption, 7).await);
+
+    let first = rx.try_recv().unwrap();
+    let second = rx.try_recv().unwrap();
+    assert!(rx.try_recv().is_err(), "the tail is not sent");
+    assert_eq!(first.samples, (0..1_000).collect::<Vec<i16>>());
+    assert_eq!(second.samples, (1_000..2_000).collect::<Vec<i16>>());
+    assert_eq!((first.utterance_id, first.sample_rate), (7, 16_000));
+    assert_eq!(buffer, (2_000..2_500).collect::<Vec<i16>>());
+
+    // Less than a chunk, or no chunk size at all: nothing is sent or lost.
+    assert!(send_fixed_chunks(&tx, &mut buffer, 1_000, 16_000, 1, &mut caption, 7).await);
+    assert!(send_fixed_chunks(&tx, &mut buffer, 0, 16_000, 1, &mut caption, 7).await);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(buffer.len(), 500);
+
+    // A closed receiver is reported.
+    drop(rx);
+    buffer.extend(0..1_000);
+    assert!(!send_fixed_chunks(&tx, &mut buffer, 1_000, 16_000, 1, &mut caption, 7).await);
+}
+
+/// The clock's arithmetic, on made-up instants.
+#[test]
+fn synthesis_clock_joins_spans_and_takes_out_send_wait() {
+    use std::time::{Duration, Instant};
+    let ms = Duration::from_millis;
+    let t0 = Instant::now();
+    let at = |offset: u64| t0 + ms(offset);
+
+    // Nothing synthesised: no number, not zero.
+    assert_eq!(SynthesisClock::default().total(), None);
+
+    // One fragment, 0..200, with 50 ms blocked on the consumer.
+    let mut clock = SynthesisClock::default();
+    clock.fresh_fragment();
+    clock.waited(ms(50));
+    clock.fragment_synthesised(at(0), at(200));
+    assert_eq!(clock.total(), Some(ms(150)));
+
+    // A prefetched fragment requested at 20 and done at 260 adds only what
+    // lies past the first span; 30 ms of tail flushing fell inside it.
+    clock.waited(ms(30));
+    clock.fragment_synthesised(at(20), at(260));
+    assert_eq!(clock.total(), Some(ms(150 + 60 - 30)));
+
+    // Idle until 500, then a fresh fragment: the gap is not synthesis, and
+    // send-wait from the gap is not charged to the new span.
+    clock.waited(ms(40));
+    clock.fresh_fragment();
+    clock.fragment_synthesised(at(500), at(600));
+    assert_eq!(clock.total(), Some(ms(180 + 100)));
+
+    // A prefetched fragment that finished inside the previous span adds
+    // nothing, and more send-wait than span never goes below zero.
+    clock.waited(ms(500));
+    clock.fragment_synthesised(at(520), at(580));
+    assert_eq!(clock.total(), Some(ms(280)));
+}

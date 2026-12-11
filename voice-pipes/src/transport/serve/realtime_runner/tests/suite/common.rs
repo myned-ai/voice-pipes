@@ -262,18 +262,7 @@ pub(super) fn extras_of(
 }
 
 pub(super) fn mic_chunk(samples: Vec<i16>) -> crate::pipeline::AudioChunk {
-    crate::pipeline::AudioChunk {
-        samples,
-        sample_rate: 16_000,
-        channels: 1,
-        is_end_of_utterance: false,
-        caption: None,
-        utterance_id: 0,
-        full_text: None,
-        extras: None,
-        last_speech_at: None,
-        synth_duration: None,
-    }
+    crate::pipeline::AudioChunk::audio(samples, 16_000)
 }
 
 pub(super) fn test_observer() -> super::super::endpoint_observer::EndpointObserver {

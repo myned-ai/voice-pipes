@@ -353,6 +353,7 @@ unless `required` is set. See [Deployment](../guides/deployment.md#authenticatio
 | `client_token_env` | string | `"VP_CLIENT_TOKEN"` | End-user WebSocket transport (`/ws`) |
 | `client_jwt_secret_env` | string | `"VP_CLIENT_JWT_SECRET"` | Shared HS256 secret for ephemeral client JWTs on `/ws` and `POST /api/v1/tokens` (see [Ephemeral client JWT authentication](../guides/ephemeral-client-jwt.md)) |
 | `jwt_issuer` | string | — | Optional expected `iss` claim enforced on client JWTs |
+| `jwt_audience` | string | — | Optional `aud` claim: stamped on minted client JWTs and required on presented ones, so a token minted for one deployment is refused by another that shares the secret |
 | `jwt_leeway_s` | integer | `30` | Clock-skew leeway (seconds) for `exp` / `nbf` validation |
 | `jwt_default_ttl_s` | integer | `300` | Default TTL (seconds) when minting tokens via `POST /api/v1/tokens` |
 | `jwt_max_ttl_s` | integer | `3600` | Maximum allowed `ttl_s` accepted by `POST /api/v1/tokens` |
@@ -392,6 +393,6 @@ unless `required` is set. See [Deployment](../guides/deployment.md#authenticatio
 | `[workers] proxy_timeout_s` | integer | `10` | Bound on a proxied `PATCH /api/v1/workers/{id}/params` |
 | `[sessions] max_entries` | integer | |
 | `[sessions] store` | table | in-memory | Persistence backend |
-| `[dispatch] policy` | string | `"least-connections"` |
+| `[dispatch] policy` | string | `"least-connections"` | `"least-connections"`, `"round-robin"` or `"random"`; any other value is refused at load |
 | `[dispatch] require_pipeline_match` | bool | `false` |
 | `[audit] shared_dir` | path | `"audit/"` |

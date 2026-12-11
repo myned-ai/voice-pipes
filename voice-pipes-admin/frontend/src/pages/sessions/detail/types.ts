@@ -62,11 +62,14 @@ export interface TurnSummary {
   cached_tokens?: number;
   /** End-to-end turn duration (canonical). */
   total_ms?: number;
-  /** STT processing latency (canonical). */
+  /** STT processing latency (canonical): end of speech handed to the
+   *  recogniser -> final transcript, measured by the engine. Absent when the
+   *  final came first. Captures from before the anchor moved measured from
+   *  the turn's first audio. */
   processing_ms?: number;
   /** LLM generation duration (canonical). */
   generation_ms?: number;
-  /** Total TTS synthesis span — first LLM text fragment to last audio chunk (pre-pacer). */
+  /** Provider synthesis time for the turn: overlapping fragments count once; time blocked on the consumer is excluded. */
   synthesis_ms?: number;
   e2e_perceived_ms?: number;
   /** True when e2e_perceived_ms is a server-side estimate (realtime S2S
@@ -92,8 +95,7 @@ export interface TurnSummary {
   stt_provider?: string;
   /** STT execution mode resolved by the BFF: 'streaming' | 'batch' | 'unknown'.
    *  Streaming providers (AssemblyAI, Deepgram, OpenAI Realtime) deliver the
-   *  transcript incrementally during the user's speech, so `processing_ms`
-   *  is not directly comparable to batch providers. */
+   *  transcript incrementally during the user's speech. */
   stt_mode?: 'streaming' | 'batch' | 'unknown' | string;
   audio_underruns?: number;
   /** Ideal audio duration of the turn (ms). Projected by the BFF from the

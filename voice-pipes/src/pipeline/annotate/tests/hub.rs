@@ -100,14 +100,9 @@ fn cfg() -> AnnotatorConfig {
 
 /// 40 ms of 24 kHz mono.
 fn chunk(utt: u32, eou: bool) -> AudioChunk {
-    AudioChunk {
-        samples: vec![100; 960],
-        sample_rate: 24_000,
-        channels: 1,
-        is_end_of_utterance: eou,
-        utterance_id: utt,
-        ..AudioChunk::default()
-    }
+    AudioChunk::audio(vec![100; 960], 24_000)
+        .with_end_of_utterance(eou)
+        .with_utterance_id(utt)
 }
 
 async fn next_annotation(rx: &mut mpsc::Receiver<ServerMessage>) -> Option<AudioAnnotation> {
@@ -272,7 +267,7 @@ async fn warmup_output_is_discarded() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancel_drops_pending_and_late_annotations() {
     let (s, commands, _) = spec("silent", cfg());
     let (out_tx, mut out_rx) = mpsc::channel(32);
@@ -369,7 +364,10 @@ async fn stream_death_is_isolated_and_reopened() {
     let hubs = AnnotatorHubs::spawn(&[s], "s1", out_tx, 24_000);
     hubs.offer(&chunk(1, false));
     hubs.offer(&chunk(1, true));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    crate::audit::test_support::wait_until(Duration::from_secs(10), || {
+        runs.load(Ordering::Relaxed) >= 2
+    })
+    .await;
     assert!(
         runs.load(Ordering::Relaxed) >= 2,
         "stream reopened after the cooldown"

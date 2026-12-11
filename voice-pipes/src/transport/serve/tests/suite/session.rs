@@ -10,7 +10,7 @@ use crate::transport::{
     SessionConfig,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 /// A client that opts in gets the STT's native rate instead of its own
@@ -277,7 +277,7 @@ async fn cancel_without_a_turn_only_flushes_the_client() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn active_session_count_tracks() {
     let state = test_state();
     assert_eq!(
@@ -493,36 +493,19 @@ async fn turn_metrics_include_ttft_and_ttfb() {
     // consecutive speech frames, so we need at least 3 chunks.
     for _ in 0..20 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![500; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![500; 320],
+                16_000,
+            )))
             .await
             .unwrap();
     }
 
     // Signal end-of-utterance so the VAD flushes and STT commits.
     client
-        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![],
-            sample_rate: 16_000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        }))
+        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::sentinel(
+            16_000,
+        )))
         .await
         .unwrap();
 
@@ -836,7 +819,8 @@ async fn health_endpoint_reports_component_health() {
 /// STT mode (from the provider's declared capabilities) and the voice.
 #[tokio::test]
 async fn session_records_and_metadata_carry_hash_rates_mode_and_voice() {
-    let captures = std::env::temp_dir().join(format!(
+    let captures_scratch = tempfile::tempdir().expect("tempdir");
+    let captures = captures_scratch.path().join(format!(
         "vp_session_meta_{}_{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
@@ -924,7 +908,8 @@ async fn session_records_and_metadata_carry_hash_rates_mode_and_voice() {
 /// nothing in production.
 #[tokio::test]
 async fn a_session_writes_continuous_stereo_audio_when_configured() {
-    let captures = std::env::temp_dir().join(format!(
+    let captures_scratch = tempfile::tempdir().expect("tempdir");
+    let captures = captures_scratch.path().join(format!(
         "vp_session_audio_{}_{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
@@ -960,12 +945,10 @@ async fn a_session_writes_continuous_stereo_audio_when_configured() {
     // channel 0, so it has to be distinguishable from silence.
     for _ in 0..5 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![8000; 1600],
-                sample_rate: 16_000,
-                channels: 1,
-                ..Default::default()
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![8000; 1600],
+                16_000,
+            )))
             .await
             .unwrap();
     }
@@ -1013,7 +996,8 @@ async fn a_session_writes_continuous_stereo_audio_when_configured() {
 /// wall-to-wall recording of everything the microphone heard.
 #[tokio::test]
 async fn auditing_a_session_does_not_by_itself_record_continuous_audio() {
-    let captures = std::env::temp_dir().join(format!(
+    let captures_scratch = tempfile::tempdir().expect("tempdir");
+    let captures = captures_scratch.path().join(format!(
         "vp_session_audio_off_{}_{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
@@ -1045,12 +1029,10 @@ async fn auditing_a_session_does_not_by_itself_record_continuous_audio() {
         other => panic!("expected SessionReady, got {other:?}"),
     };
     client
-        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![8000; 1600],
-            sample_rate: 16_000,
-            channels: 1,
-            ..Default::default()
-        }))
+        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+            vec![8000; 1600],
+            16_000,
+        )))
         .await
         .unwrap();
 
@@ -1152,18 +1134,10 @@ async fn a_recogniser_that_stops_reading_does_not_stall_the_session() {
     let flood_then_ping = async {
         for _ in 0..3_000 {
             client
-                .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                    samples: vec![500; 320],
-                    sample_rate: 16_000,
-                    channels: 1,
-                    is_end_of_utterance: false,
-                    caption: None,
-                    utterance_id: 0,
-                    full_text: None,
-                    extras: None,
-                    last_speech_at: None,
-                    synth_duration: None,
-                }))
+                .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                    vec![500; 320],
+                    16_000,
+                )))
                 .await
                 .unwrap();
         }
@@ -1246,34 +1220,17 @@ async fn speech_that_makes_no_turn_is_announced_to_the_client() {
 
     for _ in 0..20 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![500; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![500; 320],
+                16_000,
+            )))
             .await
             .unwrap();
     }
     client
-        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![],
-            sample_rate: 16_000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        }))
+        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::sentinel(
+            16_000,
+        )))
         .await
         .unwrap();
 
@@ -1710,18 +1667,10 @@ async fn configure_barge_in_turn_detection_and_commit_input() {
     // Send audio without EOU flag, then commit explicitly via `commit_input`.
     for _ in 0..5 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![500; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![500; 320],
+                16_000,
+            )))
             .await
             .unwrap();
     }
@@ -1755,6 +1704,149 @@ async fn configure_barge_in_turn_detection_and_commit_input() {
         .await
         .unwrap();
 
+    drop(client);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+}
+
+/// A session that ends leaves nothing running. With a duration limit set,
+/// the duration watchdog used to sleep on until the limit, holding the
+/// outbound channel (and so the pacer) of a session that was long gone.
+#[tokio::test(flavor = "current_thread")]
+async fn an_ended_session_leaves_no_task_behind_under_a_duration_limit() {
+    let state = test_state_customised(true, true, None, |state| {
+        let cfg = Arc::make_mut(&mut state.config);
+        cfg.transport
+            .get_or_insert_with(Default::default)
+            .max_session_duration_s = 3600;
+    });
+    let alive = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = alive();
+
+    let (client, server) = channel_pair();
+    let state2 = Arc::clone(&state);
+    let handle = tokio::spawn(async move {
+        run_session(Box::new(server), state2).await;
+    });
+    handshake(&client).await;
+    assert!(alive() > before, "the session runs tasks while it is open");
+
+    state.shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while client.recv_server().await.unwrap().is_some() {}
+    })
+    .await
+    .expect("the session did not end on shutdown");
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("the session task ended")
+        .unwrap();
+    drop(client);
+
+    let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while alive() > before {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        settled.is_ok(),
+        "{} task(s) outlived the session",
+        alive() - before
+    );
+}
+
+/// The session cap holds under a burst: the check and the increment are one
+/// step, so racing upgrades cannot all read "one slot left" and take it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn racing_upgrades_never_exceed_the_session_cap() {
+    use crate::transport::serve::SessionSlot;
+
+    let state = test_state();
+    let max = state.max_sessions;
+    let start = Arc::new(tokio::sync::Barrier::new(max * 4));
+    let racers: Vec<_> = (0..max * 4)
+        .map(|_| {
+            let (state, start) = (Arc::clone(&state), Arc::clone(&start));
+            tokio::spawn(async move {
+                start.wait().await;
+                SessionSlot::try_reserve(&state)
+            })
+        })
+        .collect();
+    let mut slots = Vec::new();
+    for racer in racers {
+        slots.extend(racer.await.unwrap());
+    }
+
+    assert_eq!(slots.len(), max, "exactly the cap was admitted");
+    assert_eq!(state.active_sessions.load(Ordering::Acquire), max);
+
+    // A slot given back can be taken again, and no more than that.
+    slots.pop();
+    assert!(SessionSlot::try_reserve(&state).is_some_and(|slot| {
+        let full = SessionSlot::try_reserve(&state).is_none();
+        drop(slot);
+        full
+    }));
+    drop(slots);
+    assert_eq!(state.active_sessions.load(Ordering::Acquire), 0);
+}
+
+/// `voice`, `language` and `turn_detection_mode` name a thing. A `Configure`
+/// that carries more than a name in one is refused, and the refusal says how
+/// large it was without repeating it.
+#[tokio::test]
+async fn a_configure_with_an_oversized_name_field_is_refused() {
+    use crate::transport::serve::setup::{MAX_HANDSHAKE_NAME_BYTES, handshake_size_problem};
+
+    let at_cap = "v".repeat(MAX_HANDSHAKE_NAME_BYTES);
+    let ok = SessionConfig {
+        voice: Some(at_cap.clone()),
+        language: Some("en-US".into()),
+        ..SessionConfig::default()
+    };
+    assert_eq!(handshake_size_problem(&ok), None);
+
+    let over = format!("{at_cap}x");
+    for field in ["voice", "language", "turn_detection_mode"] {
+        let mut cfg = SessionConfig::default();
+        let slot = match field {
+            "voice" => &mut cfg.voice,
+            "language" => &mut cfg.language,
+            _ => &mut cfg.turn_detection_mode,
+        };
+        *slot = Some(over.clone());
+        let problem = handshake_size_problem(&cfg).unwrap_or_else(|| panic!("{field} accepted"));
+        assert!(problem.contains(field), "{problem}");
+        assert!(!problem.contains(&over), "the message repeats the value");
+    }
+
+    // End to end: the session ends with a fatal InvalidHandshake.
+    let state = test_state();
+    let (client, server) = channel_pair();
+    let state2 = Arc::clone(&state);
+    let handle = tokio::spawn(async move {
+        run_session(Box::new(server), state2).await;
+    });
+    let cfg = SessionConfig {
+        voice: Some("v".repeat(64 * 1024)),
+        ..SessionConfig::default()
+    };
+    client
+        .send_client(ClientMessage::Control(ClientControl::Configure(cfg)))
+        .await
+        .unwrap();
+    match client.recv_server().await.unwrap().expect("expected error") {
+        ServerMessage::Control(ServerControl::Error { code, severity, .. }) => {
+            assert_eq!(code, ErrorCode::InvalidHandshake);
+            assert_eq!(severity, crate::transport::ErrorSeverity::Fatal);
+        }
+        other => panic!("expected Error(InvalidHandshake), got {other:?}"),
+    }
     drop(client);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
 }

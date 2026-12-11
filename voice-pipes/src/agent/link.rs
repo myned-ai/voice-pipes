@@ -114,7 +114,9 @@ pub const MAX_AGENT_TEXT_BYTES: usize = 64 * 1024;
 /// `Message.kind` values the engine emits itself to drive the
 /// client-tool protocol. An agent frame carrying one would bypass the
 /// client-tool allowlist, in-flight cap and audit trail, so it is
-/// refused; transparency kinds (`tool_call`, `card`, ...) stay open.
+/// refused; transparency kinds (`tool_call`, `card`, ...) stay open. The
+/// match ignores ASCII case and surrounding whitespace, so a client that
+/// reads kinds loosely cannot be reached with a near-miss spelling.
 pub const RESERVED_MESSAGE_KINDS: &[&str] = &["trigger_action", "client_tool_result"];
 
 /// Out-of-turn speech frames (`Say`, and `CompleteTool` on the classic
@@ -163,7 +165,11 @@ pub fn frame_violation(frame: &AgentToPipeline) -> Option<FrameViolation> {
             payload_json,
             ..
         } => {
-            if RESERVED_MESSAGE_KINDS.contains(&kind.as_str()) {
+            let written = kind.trim();
+            if RESERVED_MESSAGE_KINDS
+                .iter()
+                .any(|reserved| written.eq_ignore_ascii_case(reserved))
+            {
                 return Some(FrameViolation::ReservedKind);
             }
             over("Message.kind", kind)
@@ -271,3 +277,7 @@ impl std::fmt::Display for AgentLinkError {
 }
 
 impl std::error::Error for AgentLinkError {}
+
+#[cfg(test)]
+#[path = "tests/link.rs"]
+mod tests;

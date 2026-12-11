@@ -125,6 +125,9 @@ sha2 = "0.10"
 str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"] }
 syn = "2"
 tempfile = "3"
+# Property tests over the untrusted-input decoders (dev-only).
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
 thiserror = "2"
 tokenizers = { version = "0.22", default-features = false }
 tokio = "1"
@@ -240,3 +243,7 @@ readme = "README.md"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+# One codegen unit with thin LTO measured 4-8% faster on the audio hot paths
+# (voice-pipes/benches/hot_paths.rs) for a several-times longer build, which
+# is why it is here and not on `release`.
+codegen-units = 1

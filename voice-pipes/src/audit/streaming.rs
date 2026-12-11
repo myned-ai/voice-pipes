@@ -58,7 +58,11 @@ pub enum AuditEvent {
     SttResult {
         utterance_id: u32,
         text: String,
-        latency: Duration,
+        /// From the end of speech being handed to the recogniser to this
+        /// result; `None` when the engine has no such span (no audio, a
+        /// final that came before the end of speech, or a speech-to-speech
+        /// provider that recognises inside its own model).
+        latency: Option<Duration>,
     },
     /// Text sent as input to the LLM / text-processor chain.
     LlmInput { utterance_id: u32, text: String },
@@ -165,7 +169,7 @@ impl WriterHealth {
 
     /// Record one write outcome. Failures are logged individually until
     /// the cap, then once more as the writer disables itself.
-    pub(crate) fn observe(&mut self, what: &str, result: &anyhow::Result<()>) {
+    pub(crate) fn observe<E: std::fmt::Display>(&mut self, what: &str, result: &Result<(), E>) {
         match result {
             Ok(()) => self.consecutive_failures = 0,
             Err(e) => {
@@ -394,7 +398,7 @@ async fn write_event(
             let json = serde_json::json!({
                 "utterance_id": utterance_id,
                 "text": text,
-                "latency_ms": latency.as_millis() as u64,
+                "latency_ms": latency.map(|d| d.as_millis() as u64),
             });
             store
                 .put(&key, serde_json::to_string_pretty(&json)?.as_bytes())
@@ -414,21 +418,30 @@ async fn write_event(
             is_partial,
         } => {
             let key = format!("{key_prefix}/{utterance_id:03}_llm_output.json");
-            let mut json = serde_json::json!({
-                "utterance_id": utterance_id,
-                "text": text,
-                "latency_ms": latency.as_millis() as u64,
-                "is_partial": is_partial,
-            });
+            let mut json = serde_json::Map::new();
+            json.insert("utterance_id".into(), serde_json::json!(utterance_id));
+            json.insert("text".into(), serde_json::json!(text));
+            json.insert(
+                "latency_ms".into(),
+                serde_json::json!(latency.as_millis() as u64),
+            );
+            json.insert("is_partial".into(), serde_json::json!(is_partial));
             if let Some(spoken) = spoken_text {
-                json["spoken_text"] = serde_json::Value::String(spoken.clone());
+                json.insert("spoken_text".into(), spoken.clone().into());
             }
             if !tts_directives.is_empty() {
-                json["tts_directives"] = serde_json::to_value(tts_directives)?;
+                json.insert(
+                    "tts_directives".into(),
+                    serde_json::to_value(tts_directives)?,
+                );
             }
             if !stripped_directives.is_empty() {
-                json["stripped_directives"] = serde_json::to_value(stripped_directives)?;
+                json.insert(
+                    "stripped_directives".into(),
+                    serde_json::to_value(stripped_directives)?,
+                );
             }
+            let json = serde_json::Value::Object(json);
             store
                 .put(&key, serde_json::to_string_pretty(&json)?.as_bytes())
                 .await?;
@@ -555,27 +568,5 @@ fn pipeline_event_line(
 }
 
 #[cfg(test)]
-mod pipeline_line_tests {
-    use super::*;
-
-    /// An interruption with no time can be reported but not placed.
-    #[test]
-    fn a_pipeline_event_line_says_when_it_happened() {
-        let at = std::time::UNIX_EPOCH + std::time::Duration::new(1_790_013_214, 15_000_000);
-        let event = crate::pipeline::events::PipelineEvent::Interrupted {
-            utterance_id: 2,
-            trigger: crate::pipeline::events::InterruptionTrigger::ServerVad,
-            played_ms: None,
-        };
-        let line: serde_json::Value =
-            serde_json::from_slice(&pipeline_event_line(&event, at).unwrap()).unwrap();
-
-        // The event's own fields are untouched, so existing readers keep working.
-        assert_eq!(line["kind"], "interrupted");
-        assert_eq!(line["utterance_id"], 2);
-        assert_eq!(line["trigger"], "server_vad");
-        // And it carries its time, in the shape the report's reader looks for.
-        assert_eq!(line["timestamp"]["secs_since_epoch"], 1_790_013_214u64);
-        assert_eq!(line["timestamp"]["nanos_since_epoch"], 15_000_000u64);
-    }
-}
+#[path = "tests/streaming_pipeline_line.rs"]
+mod pipeline_line_tests;

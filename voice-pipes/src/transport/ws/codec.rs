@@ -67,18 +67,10 @@ fn decode_client_binary(
     match header.msg_type {
         wire::MSG_TYPE_AUDIO_PCM_I16 => {
             let samples = wire::decode_pcm_i16(payload)?;
-            Ok(ClientMessage::Audio(AudioChunk {
-                samples,
-                sample_rate: super::super::DEFAULT_SAMPLE_RATE,
-                channels: 1,
-                is_end_of_utterance: header.is_end_of_utterance(),
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            Ok(ClientMessage::Audio(
+                AudioChunk::audio(samples, super::super::DEFAULT_SAMPLE_RATE)
+                    .with_end_of_utterance(header.is_end_of_utterance()),
+            ))
         }
         wire::MSG_TYPE_AUDIO_OPUS => {
             let (samples, sample_rate) = match decoder_slot {
@@ -100,18 +92,10 @@ fn decode_client_binary(
                     ));
                 }
             };
-            Ok(ClientMessage::Audio(AudioChunk {
-                samples,
-                sample_rate,
-                channels: 1,
-                is_end_of_utterance: header.is_end_of_utterance(),
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            Ok(ClientMessage::Audio(
+                AudioChunk::audio(samples, sample_rate)
+                    .with_end_of_utterance(header.is_end_of_utterance()),
+            ))
         }
         other => Err(TransportError::Codec(format!(
             "unknown binary message type: 0x{other:02x}"
@@ -162,8 +146,7 @@ pub fn encode_server_message(msg: &ServerMessage, seq: u32) -> Result<Message, T
                 chunk.is_end_of_utterance,
                 false, // is_end_of_response -- set when we know
             );
-            let pcm = wire::encode_pcm_i16(&chunk.samples);
-            let frame = header.encode_with_payload(&pcm);
+            let frame = header.encode_with_pcm(&chunk.samples);
             Ok(Message::Binary(frame.into()))
         }
         ServerMessage::Message(msg) => {

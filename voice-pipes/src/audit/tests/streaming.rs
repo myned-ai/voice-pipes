@@ -4,7 +4,8 @@ use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
 
 #[tokio::test]
 async fn streaming_audit_writes_utterance_files() {
-    let dir = std::env::temp_dir().join("vp_streaming_audit_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_streaming_audit_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
@@ -24,7 +25,7 @@ async fn streaming_audit_writes_utterance_files() {
     sink.record(AuditEvent::SttResult {
         utterance_id: 1,
         text: "hello world".into(),
-        latency: Duration::from_millis(150),
+        latency: Some(Duration::from_millis(150)),
     });
     // LLM input
     sink.record(AuditEvent::LlmInput {
@@ -98,24 +99,31 @@ struct FailingStore {
 
 #[async_trait::async_trait]
 impl crate::audit::store::AuditStore for FailingStore {
-    async fn put(&self, _key: &str, _data: &[u8]) -> anyhow::Result<()> {
+    async fn put(&self, _key: &str, _data: &[u8]) -> crate::audit::store::StoreResult<()> {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        anyhow::bail!("disk full")
+        Err(crate::audit::store::AuditStoreError::Backend(
+            "disk full".into(),
+        ))
     }
-    async fn get(&self, _key: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    async fn get(&self, _key: &str) -> crate::audit::store::StoreResult<Option<Vec<u8>>> {
         Ok(None)
     }
-    async fn list(&self, _prefix: &str) -> anyhow::Result<Vec<crate::audit::StoredBlob>> {
+    async fn list(
+        &self,
+        _prefix: &str,
+    ) -> crate::audit::store::StoreResult<Vec<crate::audit::StoredBlob>> {
         Ok(Vec::new())
     }
-    async fn exists(&self, _key: &str) -> anyhow::Result<bool> {
+    async fn exists(&self, _key: &str) -> crate::audit::store::StoreResult<bool> {
         Ok(false)
     }
-    async fn append(&self, _key: &str, _data: &[u8]) -> anyhow::Result<()> {
+    async fn append(&self, _key: &str, _data: &[u8]) -> crate::audit::store::StoreResult<()> {
         self.attempts
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        anyhow::bail!("disk full")
+        Err(crate::audit::store::AuditStoreError::Backend(
+            "disk full".into(),
+        ))
     }
 }
 
@@ -154,7 +162,10 @@ async fn writer_disables_itself_after_repeated_failures() {
 /// artefacts keep being written.
 #[tokio::test]
 async fn session_budget_drops_audio_but_keeps_text() {
-    let dir = std::env::temp_dir().join(format!("vp_audit_budget_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_audit_budget_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));
     // Budget: three 4000-sample frames (8000 bytes each) plus the
@@ -173,7 +184,7 @@ async fn session_budget_drops_audio_but_keeps_text() {
         sink.record(AuditEvent::SttResult {
             utterance_id: i,
             text: "still recorded".into(),
-            latency: Duration::from_millis(1),
+            latency: Some(Duration::from_millis(1)),
         });
     }
     wait_until(WRITE_TIMEOUT, || session_dir.join("005_stt.json").exists()).await;
@@ -191,7 +202,8 @@ async fn session_budget_drops_audio_but_keeps_text() {
 /// health JSON verbatim.
 #[tokio::test]
 async fn streaming_audit_writes_playback_health_artifact() {
-    let dir = std::env::temp_dir().join("vp_streaming_audit_playback_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("vp_streaming_audit_playback_test");
     let _ = std::fs::remove_dir_all(&dir);
 
     let store = Arc::new(LocalFsAuditStore::new(dir.clone()));

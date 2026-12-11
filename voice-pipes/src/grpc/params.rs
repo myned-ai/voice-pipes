@@ -275,3 +275,7 @@ impl MutableParamStore for RemoteParamStore {
         self
     }
 }
+
+#[cfg(test)]
+#[path = "tests/params.rs"]
+mod tests;

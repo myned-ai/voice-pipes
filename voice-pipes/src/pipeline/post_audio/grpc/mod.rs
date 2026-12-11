@@ -41,7 +41,10 @@ use crate::config::{AudioPostProcessorConfig, ConfigError};
 use crate::grpc::auth::{AuthedChannel, authed_channel};
 use crate::transport::ServerMessage;
 
-use super::{AudioChunk, AudioPostProcessor, AudioPostProcessorError, AudioPostProcessorFactory};
+use super::{
+    AudioChunk, AudioPostProcessor, AudioPostProcessorError, AudioPostProcessorErrorKind,
+    AudioPostProcessorFactory,
+};
 
 pub(crate) mod proto {
     #![allow(
@@ -86,7 +89,7 @@ pub(crate) fn parse_extras_json(
 
 // ── Processor ───────────────────────────────────────────────
 
-pub struct GrpcPostProcessor {
+pub(super) struct GrpcPostProcessor {
     name: String,
     endpoint: String,
     client: AudioPostProcessorClient<AuthedChannel>,
@@ -138,8 +141,15 @@ impl AudioPostProcessor for GrpcPostProcessor {
         let response = match tokio::time::timeout(self.timeout, call).await {
             Ok(Ok(resp)) => resp.into_inner(),
             Ok(Err(status)) => {
+                // The far side's own deadline is as much a timeout as ours.
+                let kind = if status.code() == tonic::Code::DeadlineExceeded {
+                    AudioPostProcessorErrorKind::Timeout
+                } else {
+                    AudioPostProcessorErrorKind::Failure
+                };
                 return Err(AudioPostProcessorError {
                     processor: self.name.clone(),
+                    kind,
                     message: format!("gRPC Process failed: {status}"),
                     source: None,
                 });
@@ -147,6 +157,7 @@ impl AudioPostProcessor for GrpcPostProcessor {
             Err(_elapsed) => {
                 return Err(AudioPostProcessorError {
                     processor: self.name.clone(),
+                    kind: AudioPostProcessorErrorKind::Timeout,
                     message: format!(
                         "gRPC Process timed out after {} ms",
                         self.timeout.as_millis()
@@ -165,6 +176,7 @@ impl AudioPostProcessor for GrpcPostProcessor {
             Ok(None) => Ok(()),
             Err(e) => Err(AudioPostProcessorError {
                 processor: self.name.clone(),
+                kind: AudioPostProcessorErrorKind::Failure,
                 message: format!("service returned invalid JSON: {e}"),
                 source: Some(Box::new(e)),
             }),
@@ -175,7 +187,7 @@ impl AudioPostProcessor for GrpcPostProcessor {
 // ── Factory ─────────────────────────────────────────────────
 
 #[derive(Debug)]
-pub struct GrpcPostProcessorFactory;
+pub(super) struct GrpcPostProcessorFactory;
 
 impl GrpcPostProcessorFactory {
     fn endpoint(cfg: &AudioPostProcessorConfig) -> Option<String> {

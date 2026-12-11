@@ -24,12 +24,12 @@ There are no latency benchmarks on this page because real-world conversational l
 | **In-memory RL & regression gym** | **Built in** ([`voice-pipes-gym`](voice-pipes-gym.md), `<30 µs` deterministic resets) | External | N/A |
 | **gRPC split mode (any stage out-of-process)** | **Built in** ([gRPC split mode](../extending/grpc-split-mode.md)) | Custom microservice wiring | N/A |
 | **Orchestrator with worker registry & dispatch** | **Built in** (least-connections dispatch, drain, session rollups) | Via WebRTC SFU cluster or cloud platform | Vendor-managed |
-| **Telephony (PSTN / SIP)** | Planned ([roadmap](../roadmap.md)) | Widely supported (Twilio, Telnyx, Daily, built-in SIP) | Via telephony bridges |
+| **Telephony (PSTN / SIP)** | Twilio Media Streams ([guide](../guides/twilio-telephony.md)); more carriers on the [roadmap](../roadmap.md) | Widely supported (Twilio, Telnyx, Daily, built-in SIP) | Via telephony bridges |
 | **Packaged client SDKs** | Open WebSocket protocol ([VPO-Protocol](../reference/vpo-protocol.md)); TypeScript & React guides | Broad pre-packaged WebRTC SDKs (Web, iOS, Android, React Native) | Vendor WebSocket / WebRTC SDKs |
 
 ## Where other ecosystems have broader coverage today
 
-- **Telephony (PSTN / SIP).** Established Python and WebRTC frameworks ship turnkey SIP and PSTN integrations (Twilio, Telnyx, Daily, LiveKit SIP). Voice Pipes does not yet ship a built-in telephony adapter; because its transport already operates over framed WebSocket PCM, a media-streams bridge is bounded work and is tracked on the [roadmap](../roadmap.md).
+- **Telephony (PSTN / SIP).** Established Python and WebRTC frameworks ship turnkey SIP and PSTN integrations (Twilio, Telnyx, Daily, LiveKit SIP). Voice Pipes ships one carrier so far, [Twilio Media Streams](../guides/twilio-telephony.md), as a plugin on a generic media-stream dialect SDK; it has no built-in SIP, and further carriers are tracked on the [roadmap](../roadmap.md).
 - **Pre-packaged mobile SDKs.** Mature WebRTC platforms provide packaged iOS, Android, Flutter, and React Native SDKs with built-in acoustic echo cancellation (AEC). Voice Pipes specifies a language-agnostic [WebSocket wire protocol](../clients/protocol.md) and ships TypeScript/React client modules in the Admin Console, leaving native mobile audio capture to the host application.
 - **Long-tail SaaS integrations.** Python frameworks benefit from large community catalogs of 50–100+ SaaS wrappers. Voice Pipes focuses on ~20 high-signal local and cloud providers in-tree and exposes a SemVer-stable [`voice-pipes-sdk`](../extending/plugin-sdk.md) (`1.0`) for custom integrations.
 

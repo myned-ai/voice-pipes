@@ -265,17 +265,19 @@ impl SpeculativeSessionManager {
                     super::tts::tts_task(
                         t_rx,
                         a_tx,
-                        tts_provider,
-                        tts_session_dummy,
-                        None,
-                        None,
                         cancel_tts,
-                        0,
-                        None,
-                        event_dummy_tx,
-                        error_reported_dummy,
-                        None,
-                        None,
+                        crate::pipeline::SynthesisContext {
+                            tts: tts_provider,
+                            tts_session: tts_session_dummy,
+                            output_rate: None,
+                            output_chunking: None,
+                            utterance_id: 0,
+                            audit: None,
+                            event_tx: event_dummy_tx,
+                            error_reported: error_reported_dummy,
+                            sanitize_cfg: None,
+                            default_hints: None,
+                        },
                     )
                     .await;
                 });

@@ -155,6 +155,80 @@ pub struct AudioChunk {
     pub synth_duration: Option<std::time::Duration>,
 }
 
+impl AudioChunk {
+    /// Mono audio in the middle of an utterance: nothing attached, not the
+    /// end. Everything else is added with the `with_*` methods.
+    pub fn audio(samples: Vec<i16>, sample_rate: u32) -> Self {
+        Self {
+            samples,
+            sample_rate,
+            channels: 1,
+            ..Self::default()
+        }
+    }
+
+    /// The marker that ends an utterance: no samples, end flag set.
+    pub fn sentinel(sample_rate: u32) -> Self {
+        Self::audio(Vec::new(), sample_rate).with_end_of_utterance(true)
+    }
+
+    /// Whether this is the last chunk of the utterance.
+    #[must_use]
+    pub fn with_end_of_utterance(mut self, is_end_of_utterance: bool) -> Self {
+        self.is_end_of_utterance = is_end_of_utterance;
+        self
+    }
+
+    /// Channel count, for audio that is not mono.
+    #[must_use]
+    pub fn with_channels(mut self, channels: u16) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    /// The caption this chunk opens.
+    #[must_use]
+    pub fn with_caption(mut self, caption: Option<CaptionMeta>) -> Self {
+        self.caption = caption;
+        self
+    }
+
+    /// The utterance this chunk belongs to.
+    #[must_use]
+    pub fn with_utterance_id(mut self, utterance_id: u32) -> Self {
+        self.utterance_id = utterance_id;
+        self
+    }
+
+    /// The full reply text, carried on the end marker only.
+    #[must_use]
+    pub fn with_full_text(mut self, full_text: Option<String>) -> Self {
+        self.full_text = full_text;
+        self
+    }
+
+    /// What a post-processor attached for the client.
+    #[must_use]
+    pub fn with_extras(mut self, extras: Option<serde_json::Value>) -> Self {
+        self.extras = extras;
+        self
+    }
+
+    /// When the VAD last heard speech.
+    #[must_use]
+    pub fn with_last_speech_at(mut self, last_speech_at: Option<std::time::Instant>) -> Self {
+        self.last_speech_at = last_speech_at;
+        self
+    }
+
+    /// Synthesis time for the utterance, carried on the end marker only.
+    #[must_use]
+    pub fn with_synth_duration(mut self, synth_duration: Option<std::time::Duration>) -> Self {
+        self.synth_duration = synth_duration;
+        self
+    }
+}
+
 // ── AudioLedger: text<->audio mapping ────────────────────────
 
 /// Tracks the correspondence between text fragments and produced audio,
@@ -456,6 +530,63 @@ impl UtteranceSource {
     }
 }
 
+/// Why a spoken turn has no recognition latency.
+///
+/// The names are read by the admin's reports: add one, never respell one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SttLatencyMissing {
+    /// The final transcript arrived before the engine told the recogniser
+    /// that speech had ended (a recogniser that endpoints by itself), so
+    /// there is no wait to measure.
+    FinalPrecededCommit,
+}
+
+impl SttLatencyMissing {
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FinalPrecededCommit => "final_preceded_commit",
+        }
+    }
+}
+
+/// What ended a spoken turn.
+///
+/// The names are read by the admin's reports: add one, never respell one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndTrigger {
+    /// The silence timeout ran out (`TurnDecision::ForcedComplete`): the
+    /// wait before the commit is the configured one.
+    Timeout,
+    /// The detector judged the turn finished before any timeout
+    /// (`TurnDecision::LikelyComplete`): a provider's end-of-turn signal or
+    /// a model's prediction.
+    Detector,
+}
+
+impl TurnEndTrigger {
+    /// The trigger a completing `decision` stands for; `None` for one that
+    /// does not end a turn.
+    pub fn of(decision: voice_pipes_sdk::turn::TurnDecision) -> Option<Self> {
+        use voice_pipes_sdk::turn::TurnDecision;
+        match decision {
+            TurnDecision::ForcedComplete => Some(Self::Timeout),
+            TurnDecision::LikelyComplete => Some(Self::Detector),
+            _ => None,
+        }
+    }
+
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Detector => "detector",
+        }
+    }
+}
+
 /// Transcription result passed from STT to LLM.
 #[derive(Debug, Clone, Default)]
 pub struct Utterance {
@@ -463,14 +594,26 @@ pub struct Utterance {
     pub utterance_id: u32,
     /// Overall confidence score from STT (0.0-1.0), if available.
     pub confidence: Option<f32>,
-    /// STT processing time (end-of-speech audio flush -> final transcript).
+    /// How long the recogniser took to answer the end of speech: from the
+    /// turn's last audio being handed to it, to its final transcript.
+    /// Measured by the engine, the same way for every provider.
     pub stt_latency: Option<std::time::Duration>,
+    /// Why `stt_latency` is `None` on a turn that was spoken.
+    pub stt_latency_missing: Option<SttLatencyMissing>,
+    /// How much audio the recogniser was handed for this turn, across all
+    /// of its speech segments. Counted by the engine, the same way for
+    /// every provider. `None` for a turn that was not spoken.
+    pub stt_audio: Option<std::time::Duration>,
+    /// What ended the turn: the silence timeout or the detector's own
+    /// judgement. `None` for a turn that was not spoken.
+    pub turn_end: Option<TurnEndTrigger>,
     /// Where this utterance came from.
     pub source: UtteranceSource,
     /// Time from last speech audio frame to turn-commit decision (VAD silence wait).
     pub endpointing_latency: Option<std::time::Duration>,
-    /// Streaming-inference metrics reported by the STT provider on the
-    /// final result (`RTFx`, algorithmic delay, inference count, ...).
+    /// Streaming-inference metrics reported by the STT provider on its
+    /// finals (`RTFx`, algorithmic delay, inference count, ...), totalled
+    /// over the turn's speech segments.
     /// `None` for text input and providers that don't report.
     pub inference_metrics: Option<crate::stt::InferenceMetrics>,
     /// Monotonic instant when the turn was committed (`stt_task` turn commit,

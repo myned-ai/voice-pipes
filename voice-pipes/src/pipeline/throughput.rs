@@ -211,7 +211,7 @@ impl ProcessorStats {
         }
         let mut v = self.recent_ms.clone();
         v.sort_unstable();
-        Some(v[v.len() / 2])
+        v.get(v.len() / 2).copied()
     }
 
     fn mean_latency_ms(&self) -> f64 {
@@ -279,7 +279,9 @@ impl ChainStats {
         if s.recent_ms.len() < LATENCY_RING {
             s.recent_ms.push(latency_ms);
         } else {
-            s.recent_ms[s.recent_next] = latency_ms;
+            if let Some(slot) = s.recent_ms.get_mut(s.recent_next) {
+                *slot = latency_ms;
+            }
             s.recent_next = (s.recent_next + 1) % LATENCY_RING;
         }
         s.audio_ms_sum += chunk_audio_ms;

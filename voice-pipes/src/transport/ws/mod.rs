@@ -126,11 +126,10 @@ fn rate_limit_audio(
     } else {
         chunk.sample_rate
     };
-    let rebuild = limiter.as_ref().is_none_or(|l| l.sample_rate() != rate);
-    if rebuild {
-        *limiter = Some(AudioRateLimiter::new(rate));
+    if limiter.as_ref().is_some_and(|l| l.sample_rate() != rate) {
+        *limiter = None;
     }
-    let limiter = limiter.as_mut().expect("limiter just created");
+    let limiter = limiter.get_or_insert_with(|| AudioRateLimiter::new(rate));
     if limiter.admit(chunk.samples.len()) {
         RateDecision::Admit
     } else if chunk.is_end_of_utterance {
@@ -536,8 +535,7 @@ impl TransportSession for WsSession {
                         has_full_text = chunk.full_text.is_some(),
                         "-> audio EOU sentinel"
                     );
-                } else if chunk.caption.is_some() {
-                    let cap = chunk.caption.as_ref().unwrap();
+                } else if let Some(cap) = chunk.caption.as_ref() {
                     tracing::debug!(
                         utterance_id = chunk.utterance_id,
                         fragment_idx = cap.fragment_idx,
@@ -601,31 +599,37 @@ impl TransportSession for WsSession {
                             })
                             .collect::<Vec<_>>()
                     });
-                let mut payload = serde_json::json!({
-                    "utterance_id": chunk.utterance_id,
-                });
+                let mut payload = serde_json::Map::new();
+                payload.insert("utterance_id".into(), chunk.utterance_id.into());
                 if let Some(ref caption) = chunk.caption {
-                    payload["text"] = serde_json::Value::String(caption.text.clone());
-                    payload["fragment_idx"] = serde_json::json!(caption.fragment_idx);
-                    payload["is_final"] = serde_json::json!(caption.is_final);
+                    payload.insert("text".into(), caption.text.clone().into());
+                    payload.insert(
+                        "fragment_idx".into(),
+                        serde_json::json!(caption.fragment_idx),
+                    );
+                    payload.insert("is_final".into(), caption.is_final.into());
                     if let Some(t_ms) = caption.total_fragment_duration_ms {
-                        payload["total_fragment_duration_ms"] = serde_json::json!(t_ms);
+                        payload
+                            .insert("total_fragment_duration_ms".into(), serde_json::json!(t_ms));
                     }
-                    payload["word_timings"] = serde_json::json!(word_timings);
+                    payload.insert("word_timings".into(), serde_json::json!(word_timings));
                 }
                 if let Some(ref full_text) = chunk.full_text {
-                    payload["full_text"] = serde_json::Value::String(full_text.clone());
+                    payload.insert("full_text".into(), full_text.clone().into());
                 }
                 if let Some(ref extras) = chunk.extras {
-                    payload["extras"] = extras.clone();
+                    payload.insert("extras".into(), extras.clone());
                 }
-                payload["server_timestamp_ms"] = serde_json::json!(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64
+                payload.insert(
+                    "server_timestamp_ms".into(),
+                    serde_json::json!(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64
+                    ),
                 );
-                let envelope = JsonEnvelope::new("audio_meta", payload);
+                let envelope = JsonEnvelope::new("audio_meta", serde_json::Value::Object(payload));
                 let json = envelope.encode()?;
                 self.ws_tx
                     .send(Message::Text(json.into()))

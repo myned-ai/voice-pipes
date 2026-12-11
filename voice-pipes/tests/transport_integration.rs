@@ -4,163 +4,49 @@
 //! `run_session` flow, verifying the complete path:
 //!   client audio → STT → LLM → TTS → client audio
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use async_trait::async_trait;
-use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-use voice_pipes::audio::AudioFrame;
 use voice_pipes::config::{AdaptiveQualityConfig, PipelineConfig, TurnDetectionConfig};
 use voice_pipes::pipeline::AudioChunk;
-use voice_pipes::stt::{
-    AudioChunk as SttAudioChunk, RecognitionRequest, SttCapability, SttError, SttProvider,
-    TranscriptionResult,
-};
-use voice_pipes::text::{TextProcessor, TextProcessorError};
+use voice_pipes::stt::SttProvider;
 use voice_pipes::transport::direct::channel_pair;
 use voice_pipes::transport::serve::{TransportState, run_session};
 use voice_pipes::transport::session_store::{SessionStore, SessionStoreConfig};
 use voice_pipes::transport::{
     ClientControl, ClientMessage, PipelineState, ServerControl, ServerMessage, SessionConfig,
 };
-use voice_pipes::tts::{TtsError, TtsProvider};
+use voice_pipes::tts::TtsProvider;
 
 // ── Timeout for all test awaits ─────────────────────────────
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-// ── Mock STT ────────────────────────────────────────────────
+// ── Fakes ───────────────────────────────────────────────────
 
-/// Mock STT that collects audio and emits a final transcription
-/// once it sees `is_last = true`.
-struct MockStt {
-    /// Text to return for every utterance.
-    response_text: &'static str,
+/// The same fakes the engine's unit tests use.
+#[path = "../src/tests/support.rs"]
+mod support;
+use support::{FakeStt, FakeTts};
+
+/// A recogniser that hears `text` in every utterance and marks the end of
+/// the turn each time.
+fn heard(text: &'static str) -> FakeStt {
+    FakeStt::new(text)
+        .with_confidence(0.95)
+        .after_each_utterance()
 }
 
-#[async_trait]
-impl SttProvider for MockStt {
-    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
-        Ok(TranscriptionResult::new(self.response_text, true).with_confidence(Some(0.95)))
-    }
-
-    async fn transcribe_stream(
-        &self,
-        _req: RecognitionRequest,
-        mut audio_rx: mpsc::Receiver<SttAudioChunk>,
-        tx: mpsc::Sender<TranscriptionResult>,
-        _cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<(), SttError> {
-        // Process multiple utterances: emit a final result each time
-        // we see is_last, then continue listening for more audio.
-        let mut got_samples = false;
-        while let Some(chunk) = audio_rx.recv().await {
-            if !chunk.samples.is_empty() {
-                got_samples = true;
-            }
-            if chunk.is_last && got_samples {
-                let _ = tx
-                    .send(
-                        TranscriptionResult::new(self.response_text, true)
-                            .with_confidence(Some(0.95))
-                            .with_is_end_of_turn(Some(true)),
-                    )
-                    .await;
-                got_samples = false;
-            }
-        }
-        Ok(())
-    }
-
-    fn expected_sample_rate(&self) -> u32 {
-        16000
-    }
-
-    fn name(&self) -> &'static str {
-        "mock-stt"
-    }
-
-    fn capabilities(&self) -> HashSet<SttCapability> {
-        let mut s = HashSet::new();
-        s.insert(SttCapability::Streaming);
-        s.insert(SttCapability::EndOfTurn);
-        s
-    }
-}
-
-// ── Mock TTS ────────────────────────────────────────────────
-
-/// Mock TTS that returns a fixed-length audio frame for any input.
-struct MockTts;
-
-#[async_trait]
-impl TtsProvider for MockTts {
-    async fn synthesize(&self, _text: &str) -> Result<AudioFrame, TtsError> {
-        Ok(AudioFrame {
-            samples: vec![500; 1600], // 100ms at 16kHz
-            sample_rate: 16000,
-            channels: 1,
-        })
-    }
-
-    fn sample_rate(&self) -> u32 {
-        16000
-    }
-
-    fn name(&self) -> &'static str {
-        "mock-tts"
-    }
-}
-
-/// TTS that blocks inside `synthesize` until the test releases it.
+/// A synthesiser that returns 100 ms of audio at 16 kHz for any text.
 ///
-/// `MockTts` returns instantly, so a turn driven by it completes before a
-/// client `Cancel` can be written to the wire -- the cancel then arrives with
-/// no active turn, which is a different code path from barge-in. Holding the
-/// turn open here makes "interrupt a turn that is still producing"
-/// deterministic instead of a race the test usually loses.
-struct GatedMockTts {
-    release: Arc<tokio::sync::Notify>,
-}
-
-#[async_trait]
-impl TtsProvider for GatedMockTts {
-    async fn synthesize(&self, _text: &str) -> Result<AudioFrame, TtsError> {
-        self.release.notified().await;
-        Ok(AudioFrame {
-            samples: vec![500; 1600], // 100ms at 16kHz
-            sample_rate: 16000,
-            channels: 1,
-        })
-    }
-
-    fn sample_rate(&self) -> u32 {
-        16000
-    }
-
-    fn name(&self) -> &'static str {
-        "gated-mock-tts"
-    }
-}
-
-// ── Echo text processor ─────────────────────────────────────
-
-/// Text processor that passes input through unchanged.
-struct EchoProcessor;
-
-#[async_trait]
-impl TextProcessor for EchoProcessor {
-    async fn process(&self, input: &str) -> Result<String, TextProcessorError> {
-        Ok(input.to_string())
-    }
-
-    fn name(&self) -> &'static str {
-        "echo"
-    }
+/// It returns at once, so a turn it drives completes before a client
+/// `Cancel` can be written to the wire. A test about interrupting a turn
+/// that is still producing gates it (`.gated(..)`) to hold the turn open.
+fn fixed_tts() -> FakeTts {
+    FakeTts::new(16000).with_frame(1600, 500)
 }
 
 // ── Helpers ─────────────────────────────────────────────────
@@ -194,7 +80,7 @@ fn test_config() -> PipelineConfig {
 }
 
 fn test_state(stt: impl SttProvider + 'static) -> Arc<TransportState> {
-    test_state_with_tts(stt, MockTts)
+    test_state_with_tts(stt, fixed_tts())
 }
 
 fn test_state_with_tts(
@@ -205,7 +91,7 @@ fn test_state_with_tts(
         config: Arc::new(test_config()),
         stt: Some(Arc::new(stt)),
         tts: Some(Arc::new(tts)),
-        processors: Arc::new(vec![Box::new(EchoProcessor)]),
+        processors: Arc::new(vec![Box::new(voice_pipes::text::EchoProcessor)]),
         audio_post_processors: Arc::new(vec![]),
         annotators: Arc::new(vec![]),
         active_sessions: Arc::new(AtomicUsize::new(0)),
@@ -253,18 +139,9 @@ async fn send_audio(
     is_end: bool,
 ) {
     client
-        .send_client(ClientMessage::Audio(AudioChunk {
-            samples,
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: is_end,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        }))
+        .send_client(ClientMessage::Audio(
+            AudioChunk::audio(samples, 16000).with_end_of_utterance(is_end),
+        ))
         .await
         .expect("failed to send audio");
 }
@@ -324,9 +201,7 @@ async fn handshake(client: &voice_pipes::transport::direct::DirectTransport) {
 /// Full voice round-trip: send audio → receive STT → LLM → TTS audio back.
 #[tokio::test]
 async fn full_voice_round_trip() {
-    let state = test_state(MockStt {
-        response_text: "Hello world from mock STT.",
-    });
+    let state = test_state(heard("Hello world from mock STT."));
     let (client, server) = channel_pair();
 
     let handle = tokio::spawn(run_session(Box::new(server), state));
@@ -442,12 +317,10 @@ async fn barge_in_cancels_processing() {
     // when the cancel lands -- the situation barge-in is actually about.
     let release = Arc::new(tokio::sync::Notify::new());
     let state = test_state_with_tts(
-        MockStt {
-            response_text: "This is a long response that should get cancelled.",
-        },
-        GatedMockTts {
-            release: Arc::clone(&release),
-        },
+        heard("This is a long response that should get cancelled."),
+        fixed_tts()
+            .gated(Arc::clone(&release))
+            .named("gated-mock-tts"),
     );
     let (client, server) = channel_pair();
 
@@ -559,9 +432,7 @@ async fn barge_in_cancels_processing() {
 /// and processes independently.
 #[tokio::test]
 async fn concurrent_sessions() {
-    let state = test_state(MockStt {
-        response_text: "concurrent test response.",
-    });
+    let state = test_state(heard("concurrent test response."));
 
     let (client_a, server_a) = channel_pair();
     let (client_b, server_b) = channel_pair();
@@ -633,9 +504,7 @@ async fn concurrent_sessions() {
 /// Session handles graceful disconnect — active count returns to 0.
 #[tokio::test]
 async fn graceful_disconnect() {
-    let state = test_state(MockStt {
-        response_text: "ignored.",
-    });
+    let state = test_state(heard("ignored."));
     let (client, server) = channel_pair();
 
     let handle = tokio::spawn(run_session(Box::new(server), Arc::clone(&state)));
@@ -654,9 +523,7 @@ async fn graceful_disconnect() {
 /// Ping/pong works during an active session.
 #[tokio::test]
 async fn ping_pong_during_session() {
-    let state = test_state(MockStt {
-        response_text: "test.",
-    });
+    let state = test_state(heard("test."));
     let (client, server) = channel_pair();
 
     let handle = tokio::spawn(run_session(Box::new(server), state));
@@ -696,9 +563,7 @@ async fn ping_pong_during_session() {
 /// for each.
 #[tokio::test]
 async fn back_to_back_utterances() {
-    let state = test_state(MockStt {
-        response_text: "Response from STT mock.",
-    });
+    let state = test_state(heard("Response from STT mock."));
     let (client, server) = channel_pair();
 
     let handle = tokio::spawn(run_session(Box::new(server), state));
@@ -767,4 +632,209 @@ async fn back_to_back_utterances() {
 
     drop(client);
     let _ = timeout(TEST_TIMEOUT, handle).await;
+}
+
+// ── The order of what a session says ────────────────────────
+//
+// What the client is told, and in which order, when a turn is cut short or
+// the session ends under it. Each trace is the whole control sequence from
+// the turn's start, so a change to the session loop that reorders, drops or
+// repeats a message fails here.
+
+/// The control messages in `messages` as short tokens, in order, with
+/// immediate repeats folded. Audio and chat messages are left out: how many
+/// there are depends on chunking and timing.
+fn control_tokens(messages: &[ServerMessage]) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for message in messages {
+        let ServerMessage::Control(control) = message else {
+            continue;
+        };
+        let token = match control {
+            ServerControl::StateChanged { state } => format!("state:{state:?}").to_lowercase(),
+            ServerControl::ClearAudio { reason, .. } => format!("clear_audio:{reason}"),
+            ServerControl::TurnMetrics { snapshot } => {
+                format!("turn_metrics:interrupted={}", snapshot.interrupted)
+            }
+            ServerControl::Closing { reason } => format!("closing:{reason}"),
+            ServerControl::Error { code, .. } => format!("error:{code}"),
+            _ => continue,
+        };
+        if tokens.last() != Some(&token) {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+/// Read until `pred` matches and return everything read, the match included.
+async fn read_through<F>(
+    client: &voice_pipes::transport::direct::DirectTransport,
+    pred: F,
+) -> Vec<ServerMessage>
+where
+    F: FnMut(&ServerMessage) -> bool,
+{
+    let (last, mut all) = recv_until(client, pred).await;
+    all.push(last);
+    all
+}
+
+fn is_state(message: &ServerMessage, wanted: PipelineState) -> bool {
+    matches!(
+        message,
+        ServerMessage::Control(ServerControl::StateChanged { state }) if *state == wanted
+    )
+}
+
+/// A session whose synthesiser holds every turn open until `release`.
+fn held_session() -> (Arc<TransportState>, Arc<tokio::sync::Notify>) {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let state = test_state_with_tts(
+        heard("A reply that is still being spoken."),
+        fixed_tts().gated(Arc::clone(&release)).named("gated-tts"),
+    );
+    (state, release)
+}
+
+/// Say one utterance and wait until the session is working on it.
+async fn start_a_turn(
+    client: &voice_pipes::transport::direct::DirectTransport,
+) -> Vec<ServerMessage> {
+    send_audio(client, vec![1000; 1600], false).await;
+    send_audio(client, vec![], true).await;
+    read_through(client, |m| is_state(m, PipelineState::Processing)).await
+}
+
+/// A turn the client cancels: the client is told to drop its audio first,
+/// then given the turn's metrics, marked interrupted, and the session
+/// drains and listens again.
+#[tokio::test]
+async fn a_cancelled_turn_is_cleared_measured_and_drained_in_that_order() {
+    let (state, release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), state));
+    handshake(&client).await;
+
+    let mut seen = start_a_turn(&client).await;
+    client
+        .send_client(ClientMessage::Control(ClientControl::Cancel))
+        .await
+        .unwrap();
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Draining)).await);
+    let utterance_id = pick_server_utterance_id(0, &seen).unwrap_or(1);
+    client
+        .send_client(ClientMessage::Control(ClientControl::PlaybackComplete {
+            utterance_id,
+        }))
+        .await
+        .unwrap();
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Listening)).await);
+
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:listening",
+            "state:processing",
+            "clear_audio:client_cancel",
+            "turn_metrics:interrupted=true",
+            "state:draining",
+            "state:listening",
+        ]
+    );
+
+    release.notify_waiters();
+    drop(client);
+    let _ = timeout(TEST_TIMEOUT, handle).await;
+}
+
+/// A second utterance while the first turn is still being answered: the
+/// first is cut short and reported interrupted, and the second runs whole.
+#[tokio::test]
+async fn a_new_utterance_supersedes_the_turn_in_flight() {
+    let (state, release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), state));
+    handshake(&client).await;
+
+    let mut seen = start_a_turn(&client).await;
+    send_audio(&client, vec![1000; 1600], false).await;
+    send_audio(&client, vec![], true).await;
+    // The first turn ends, interrupted, while its synthesiser is still
+    // held: nothing but the new utterance can have ended it.
+    seen.extend(
+        read_through(&client, |m| {
+            matches!(m, ServerMessage::Control(ServerControl::TurnMetrics { .. }))
+        })
+        .await,
+    );
+    // Now let the second turn speak.
+    let releaser = {
+        let release = Arc::clone(&release);
+        tokio::spawn(async move {
+            loop {
+                release.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Draining)).await);
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:listening",
+            "state:processing",
+            "turn_metrics:interrupted=true",
+            "state:speaking",
+            "turn_metrics:interrupted=false",
+            "state:draining",
+        ]
+    );
+
+    releaser.abort();
+    drop(client);
+    let _ = timeout(TEST_TIMEOUT, handle).await;
+}
+
+/// The worker shuts down while a turn is being answered: the client is
+/// told why, and the session ends without waiting for the turn.
+#[tokio::test]
+async fn a_shutdown_mid_turn_closes_the_session_with_its_reason() {
+    let (state, release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), Arc::clone(&state)));
+    handshake(&client).await;
+
+    let _ = start_a_turn(&client).await;
+    state.shutdown.cancel();
+    let seen = read_through(&client, |m| {
+        matches!(m, ServerMessage::Control(ServerControl::Closing { .. }))
+    })
+    .await;
+    assert_eq!(control_tokens(&seen), ["closing:worker_shutdown"]);
+    timeout(TEST_TIMEOUT, handle)
+        .await
+        .expect("the session ends on shutdown though the turn is held open")
+        .expect("the session task does not panic");
+    assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
+    release.notify_waiters();
+}
+
+/// The client goes away while a turn is being answered: the session ends
+/// and gives its slot back, though the synthesiser never finishes.
+#[tokio::test]
+async fn a_client_that_leaves_mid_turn_frees_its_session() {
+    let (state, _release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), Arc::clone(&state)));
+    handshake(&client).await;
+
+    let _ = start_a_turn(&client).await;
+    assert_eq!(state.active_sessions.load(Ordering::Relaxed), 1);
+    drop(client);
+    timeout(TEST_TIMEOUT, handle)
+        .await
+        .expect("the session ends when its client leaves mid-turn")
+        .expect("the session task does not panic");
+    assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
 }

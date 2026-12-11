@@ -132,7 +132,7 @@ pub(super) struct SessionAggregator {
 
 impl SessionAggregator {
     /// Fold a completed turn's snapshot into the running totals.
-    pub fn record(&mut self, snap: &TurnMetricsSnapshot) {
+    pub(super) fn record(&mut self, snap: &TurnMetricsSnapshot) {
         self.turns += 1;
         if snap.interrupted {
             self.interrupted_turns += 1;
@@ -172,7 +172,7 @@ impl SessionAggregator {
     }
 
     /// Build the wire-shaped [`ServerControl::SessionSummary`] payload.
-    pub fn build_summary(&self) -> ServerControl {
+    pub(super) fn build_summary(&self) -> ServerControl {
         ServerControl::SessionSummary {
             turns: self.turns,
             interrupted_turns: self.interrupted_turns,
@@ -185,7 +185,7 @@ impl SessionAggregator {
 }
 
 impl TurnTracker {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             mic_chunks_dropped: 0,
             mic_backlogged: false,
@@ -220,7 +220,7 @@ impl TurnTracker {
     ///   (out-of-order, replayed, or for a turn that never started).
     /// - This utterance has already been finalized by a prior playback
     ///   event (duplicate / replayed delivery).
-    pub fn stale_playback_reason(&self, utterance_id: u32) -> Option<&'static str> {
+    pub(super) fn stale_playback_reason(&self, utterance_id: u32) -> Option<&'static str> {
         if utterance_id != self.current_utterance_id {
             return Some("utterance id mismatch");
         }
@@ -239,7 +239,7 @@ impl TurnTracker {
 
     /// Record that a terminal playback event has been processed for the
     /// given utterance id, so duplicates can be detected and dropped.
-    pub fn mark_playback_finalized(&mut self, utterance_id: u32) {
+    pub(super) fn mark_playback_finalized(&mut self, utterance_id: u32) {
         let slot = if utterance_id >= crate::transport::TEXT_UTTERANCE_ID_BASE {
             &mut self.last_finalized_text_utterance_id
         } else {
@@ -264,7 +264,7 @@ impl TurnTracker {
     ///
     /// Cancels any previous turn's token still held by the tracker so two
     /// pipeline tasks can never stay alive concurrently for the same session.
-    pub fn start_turn_at(
+    pub(super) fn start_turn_at(
         &mut self,
         utterance_id: u32,
         cancel: CancellationToken,
@@ -285,13 +285,13 @@ impl TurnTracker {
     }
 
     /// Allocate the next text-input utterance ID.
-    pub fn next_text_id(&mut self) -> u32 {
+    pub(super) fn next_text_id(&mut self) -> u32 {
         self.text_utterance_counter += 1;
         self.text_utterance_counter
     }
 
     /// Record TTFB on the first non-empty audio chunk.
-    pub fn record_ttfb(&mut self, samples_non_empty: bool) {
+    pub(super) fn record_ttfb(&mut self, samples_non_empty: bool) {
         if self.ttfb_recorded.is_none()
             && samples_non_empty
             && let Some(start) = self.utterance_start
@@ -301,14 +301,14 @@ impl TurnTracker {
     }
 
     /// Elapsed time since the current turn started.
-    pub fn total_latency(&self) -> Duration {
+    pub(super) fn total_latency(&self) -> Duration {
         self.utterance_start
             .map(|s| s.elapsed())
             .unwrap_or_default()
     }
 
     /// Clear turn-specific state after a turn ends.
-    pub fn finish_turn(&mut self) {
+    pub(super) fn finish_turn(&mut self) {
         self.utterance_start = None;
     }
 }

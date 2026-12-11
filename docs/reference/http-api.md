@@ -149,8 +149,9 @@ Not for external clients. Authenticated with the internal token when
 
 ## CORS
 
-`cors_origins` in the orchestrator file: empty or `["*"]` allows any origin;
-otherwise only the listed origins. Methods `GET`, `POST`, `OPTIONS`; headers
+`cors_origins` in the orchestrator file: `["*"]` allows any origin, an empty
+list allows none, otherwise only the listed origins. An entry that is not an
+origin (`http://host[:port]` or `https://…`) stops the orchestrator at startup. Methods `GET`, `POST`, `OPTIONS`; headers
 `Content-Type`, `Accept`.
 
 ## WebRTC Edge Gateway (WHIP) & Admin Playground Proxy

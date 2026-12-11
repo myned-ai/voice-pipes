@@ -65,16 +65,16 @@ pub async fn run_chain_stream(
     tx: mpsc::Sender<TextFragment>,
     cancel: CancellationToken,
 ) -> Result<(), TextProcessorError> {
-    if processors.is_empty() {
+    let Some((last, batch)) = processors.split_last() else {
         let _ = tx
             .send(TextFragment::new(input.to_string()).with_is_end_of_response(true))
             .await;
         return Ok(());
-    }
+    };
 
     // Run all but last in batch mode
     let mut text = input.to_string();
-    for proc in &processors[..processors.len() - 1] {
+    for proc in batch {
         if cancel.is_cancelled() {
             return Ok(());
         }
@@ -93,7 +93,6 @@ pub async fn run_chain_stream(
     }
 
     // Stream the last processor
-    let last = processors.last().unwrap();
     tracing::debug!(
         processor = last.name(),
         chars = text.chars().count(),

@@ -21,5 +21,5 @@ mod gateway;
 mod realtime_runner;
 
 pub use router::transport_router;
-pub use runner::run_session;
+pub use runner::{SessionSlot, run_session, run_session_in};
 pub use state::TransportState;

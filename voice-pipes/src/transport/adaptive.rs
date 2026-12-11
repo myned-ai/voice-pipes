@@ -275,7 +275,9 @@ impl AdaptiveController {
                 let Some(vote) = self.vote(*signal, &o) else {
                     continue;
                 };
-                let streak = &mut self.streaks[i];
+                let Some(streak) = self.streaks.get_mut(i) else {
+                    continue;
+                };
                 if vote > self.current {
                     streak.count += 1;
                     streak.worst = streak.worst.max(vote);

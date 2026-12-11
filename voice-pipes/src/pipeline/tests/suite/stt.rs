@@ -71,7 +71,10 @@ async fn test_stt_task_aborts_stuck_worker_on_respawn() {
 async fn audit_buffer_for_one_turn_is_capped() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
     use crate::pipeline::stt::MAX_AUDIT_BUFFER_SECONDS;
-    let dir = std::env::temp_dir().join(format!("vp_audit_cap_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_audit_cap_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "cap-session".into(), 64);
@@ -132,7 +135,7 @@ async fn audit_buffer_for_one_turn_is_capped() {
 
 /// A provider that fails on every stream must be respawned with backoff,
 /// not in a hot loop (regression for the `AssemblyAI` 1008 reconnect hammer).
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_stt_task_worker_respawn_backs_off() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, _text_rx) = mpsc::channel::<Utterance>(4);
@@ -170,10 +173,7 @@ async fn test_stt_task_end_to_end() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "hello world".into(),
-    });
+    let stt = Arc::new(FakeStt::new("hello world"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     tokio::spawn(stt_task(
@@ -182,18 +182,7 @@ async fn test_stt_task_end_to_end() {
 
     // Send an utterance (end-of-utterance chunk)
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -269,18 +258,7 @@ async fn final_chunk_len_for(needs_flush: bool) -> usize {
 
     // One final chunk carrying 320 real samples at the provider's rate.
     mic_tx
-        .send(AudioChunk {
-            samples: vec![100i16; 320],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![100i16; 320], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
     drop(mic_tx);
@@ -319,10 +297,7 @@ async fn test_stt_task_buffers_chunks() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "buffered".into(),
-    });
+    let stt = Arc::new(FakeStt::new("buffered"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     tokio::spawn(stt_task(
@@ -332,18 +307,7 @@ async fn test_stt_task_buffers_chunks() {
     // Send two non-final chunks then a final one
     for i in 0..3 {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![1i16; 1000],
-                sample_rate: 16000,
-                channels: 1,
-                is_end_of_utterance: i == 2,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            })
+            .send(AudioChunk::audio(vec![1i16; 1000], 16000).with_end_of_utterance(i == 2))
             .await
             .unwrap();
     }
@@ -358,10 +322,8 @@ async fn test_stt_task_skips_empty_transcription() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "   ".into(), // whitespace-only
-    });
+    // Whitespace only.
+    let stt = Arc::new(FakeStt::new("   "));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     tokio::spawn(stt_task(
@@ -369,18 +331,7 @@ async fn test_stt_task_skips_empty_transcription() {
     ));
 
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 1000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 1000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -452,18 +403,7 @@ async fn test_stt_task_flush_trick() {
 
     // Send a normal chunk followed by an end chunk.
     mic_tx
-        .send(AudioChunk {
-            samples: vec![1i16; 160],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: false,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![1i16; 160], 16000))
         .await
         .unwrap();
 
@@ -496,10 +436,7 @@ async fn test_stt_task_discards_short_utterance() {
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
     // Mock STT returns a single letter -- typical noise artifact.
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "L".into(),
-    });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("L"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     // min_utterance_chars = 2 -> "L" (1 char) should be discarded.
@@ -508,18 +445,7 @@ async fn test_stt_task_discards_short_utterance() {
     ));
 
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -541,7 +467,10 @@ async fn test_stt_task_discards_short_utterance() {
 #[tokio::test]
 async fn a_short_utterance_dropped_by_the_silence_timer_is_recorded_once() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
-    let dir = std::env::temp_dir().join(format!("vp_drop_once_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_once_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "drop-session".into(), 64);
@@ -599,13 +528,7 @@ async fn a_short_utterance_dropped_by_the_silence_timer_is_recorded_once() {
         None,
     ));
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            ..Default::default()
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -626,10 +549,7 @@ async fn test_stt_task_passes_long_enough_utterance() {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
 
-    let stt: Arc<dyn SttProvider> = Arc::new(MockStt {
-        expected_rate: 16000,
-        response: "Hello world".into(),
-    });
+    let stt: Arc<dyn SttProvider> = Arc::new(FakeStt::new("Hello world"));
 
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
     // min_utterance_chars = 2 -> "Hello world" (11 chars) passes.
@@ -638,18 +558,7 @@ async fn test_stt_task_passes_long_enough_utterance() {
     ));
 
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
 
@@ -712,6 +621,17 @@ impl SttProvider for MultiMockStt {
     }
 }
 
+/// The wall-clock gap the two latency tests leave between utterances.
+///
+/// Recognition latency is measured on the real clock, so these two tests
+/// run on it. The bound they check is relative to the test's own stopwatch
+/// (`before.elapsed()`), which a slow machine stretches equally; the gap is
+/// what a wrongly anchored latency would add on top, and it is longer than
+/// the tolerance, so the failure cannot hide inside it.
+const LATENCY_GAP: std::time::Duration = std::time::Duration::from_millis(400);
+/// Slack on top of the test's own stopwatch.
+const LATENCY_TOLERANCE: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// After a short utterance is discarded, `utterance_audio_start` must be
 /// reset so the immediately following real utterance gets a fresh (small)
 /// `stt_latency`.  Without the fix the second utterance's latency includes
@@ -736,41 +656,22 @@ async fn test_stt_latency_not_inflated_after_discard() {
 
     // First utterance: short noise.
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
         .await
         .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
-    // Wait for the discard to be processed before sending the next utterance.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // A real gap, longer than the tolerance below: a latency still counted
+    // from the discarded utterance would be at least this much too long.
+    tokio::time::sleep(LATENCY_GAP).await;
 
     // Second utterance: real speech, sent shortly after.
     let before = std::time::Instant::now();
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
         .await
         .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
     let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
         .await
@@ -781,7 +682,7 @@ async fn test_stt_latency_not_inflated_after_discard() {
 
     // The measured latency must reflect only the second utterance's audio, not
     // the cumulative time from the first chunk of the first utterance.
-    let max_expected = before.elapsed() + std::time::Duration::from_millis(500);
+    let max_expected = before.elapsed() + LATENCY_TOLERANCE;
     let latency = utt
         .stt_latency
         .expect("stt_latency should be Some after real utterance");
@@ -812,42 +713,19 @@ async fn test_stt_latency_not_inflated_after_empty_eou() {
     ));
 
     // Send an EOU with NO prior audio chunks.
-    mic_tx
-        .send(AudioChunk {
-            samples: vec![],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
-        .await
-        .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
-    // Allow the sentinel to be processed.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // A real gap, longer than the tolerance below: a latency counted from
+    // the empty marker would be at least this much too long.
+    tokio::time::sleep(LATENCY_GAP).await;
 
     // Now send a real utterance and record when its first audio arrives.
     let before = std::time::Instant::now();
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
         .await
         .unwrap();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
 
     let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
         .await
@@ -856,13 +734,289 @@ async fn test_stt_latency_not_inflated_after_empty_eou() {
 
     assert_eq!(utt.text, "Hello world");
 
-    let max_expected = before.elapsed() + std::time::Duration::from_millis(500);
+    let max_expected = before.elapsed() + LATENCY_TOLERANCE;
     let latency = utt.stt_latency.expect("stt_latency should be Some");
     assert!(
         latency <= max_expected,
         "stt_latency {latency:?} should be <= {max_expected:?} -- \
          empty EOU sentinel must not set utterance_audio_start",
     );
+}
+
+/// Hears `text` in every utterance, [`SLOW_DECODE`] after its last chunk.
+struct SlowDecodeStt;
+
+/// What [`SlowDecodeStt`] takes to answer.
+const SLOW_DECODE: std::time::Duration = std::time::Duration::from_millis(200);
+
+#[async_trait]
+impl SttProvider for SlowDecodeStt {
+    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
+        unimplemented!("streaming only")
+    }
+
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SttError> {
+        while let Some(chunk) = audio_rx.recv().await {
+            if chunk.is_last {
+                tokio::time::sleep(SLOW_DECODE).await;
+                let _ = tx
+                    .send(TranscriptionResult::new("slow words", true).with_confidence(Some(0.9)))
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    fn expected_sample_rate(&self) -> u32 {
+        16000
+    }
+    fn name(&self) -> &'static str {
+        "slow-decode-stt"
+    }
+    fn capabilities(&self) -> std::collections::HashSet<crate::stt::SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// A slow recogniser's delay is in `stt_latency`, whichever way the
+/// utterance arrives: as audio followed by an end marker, or whole in one
+/// chunk that carries both. The one-chunk form used to start no timer and
+/// report a latency of zero.
+#[tokio::test]
+async fn a_slow_recogniser_shows_in_stt_latency_however_the_audio_arrives() {
+    for one_chunk in [false, true] {
+        let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+        let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+        let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
+        tokio::spawn(stt_task(
+            mic_rx,
+            text_tx,
+            None,
+            Arc::new(SlowDecodeStt),
+            td,
+            None,
+            None,
+            0,
+            None,
+            None,
+        ));
+
+        let sent = std::time::Instant::now();
+        if one_chunk {
+            mic_tx
+                .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
+                .await
+                .unwrap();
+        } else {
+            mic_tx
+                .send(AudioChunk::audio(vec![0i16; 16000], 16000))
+                .await
+                .unwrap();
+            mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
+        }
+        let utt = tokio::time::timeout(std::time::Duration::from_secs(5), text_rx.recv())
+            .await
+            .expect("an utterance")
+            .expect("the channel stays open");
+        let outer = sent.elapsed();
+
+        let latency = utt
+            .stt_latency
+            .unwrap_or_else(|| panic!("no latency (one_chunk = {one_chunk})"));
+        assert!(
+            latency >= SLOW_DECODE.saturating_sub(std::time::Duration::from_millis(15)),
+            "the recogniser's {SLOW_DECODE:?} is missing from stt_latency {latency:?} \
+             (one_chunk = {one_chunk})"
+        );
+        assert!(
+            latency <= outer,
+            "stt_latency {latency:?} is longer than the whole exchange {outer:?} \
+             (one_chunk = {one_chunk})"
+        );
+    }
+}
+
+/// The caller's speaking time is not in `stt_latency`: it runs from the end
+/// of speech, so a long utterance answered at once reports a short wait.
+/// Measured from the turn's first audio, it would be at least
+/// [`LATENCY_GAP`] here.
+#[tokio::test]
+async fn speaking_time_is_not_in_stt_latency() {
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let stt: Arc<dyn SttProvider> = Arc::new(MultiMockStt {
+        expected_rate: 16000,
+        responses: vec!["a long sentence".into()],
+        call_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    });
+    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
+    tokio::spawn(stt_task(
+        mic_rx, text_tx, None, stt, td, None, None, 0, None, None,
+    ));
+
+    mic_tx
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
+        .await
+        .unwrap();
+    // The caller keeps talking.
+    tokio::time::sleep(LATENCY_GAP).await;
+    let speech_ended = std::time::Instant::now();
+    mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
+
+    let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
+        .await
+        .expect("an utterance")
+        .expect("the channel stays open");
+    let since_end = speech_ended.elapsed();
+
+    let latency = utt.stt_latency.expect("a spoken turn has a latency");
+    assert!(
+        latency <= since_end,
+        "stt_latency {latency:?} is longer than the time since speech ended \
+         ({since_end:?}): it contains speaking time"
+    );
+    assert_eq!(utt.stt_latency_missing, None);
+}
+
+/// A recogniser that finalises before the engine signals the end of speech
+/// has no wait to measure: the turn carries no latency and says why, never
+/// a zero.
+#[tokio::test]
+async fn a_final_before_the_end_of_speech_has_no_latency_and_says_why() {
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(0));
+    tokio::spawn(stt_task(
+        mic_rx,
+        text_tx,
+        None,
+        Arc::new(FinalOnFirstChunkStt),
+        td,
+        None,
+        None,
+        0,
+        None,
+        None,
+    ));
+
+    // Audio and no end of speech: the recogniser answers by itself.
+    mic_tx
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000))
+        .await
+        .unwrap();
+
+    let utt = tokio::time::timeout(std::time::Duration::from_secs(2), text_rx.recv())
+        .await
+        .expect("an utterance")
+        .expect("the channel stays open");
+    assert_eq!(utt.text, "still here");
+    assert_eq!(utt.stt_latency, None);
+    assert_eq!(
+        utt.stt_latency_missing,
+        Some(crate::pipeline::types::SttLatencyMissing::FinalPrecededCommit)
+    );
+}
+
+/// Hears "still here" in the first chunk it is given, and nothing after.
+struct FinalOnFirstChunkStt;
+
+#[async_trait]
+impl SttProvider for FinalOnFirstChunkStt {
+    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
+        unimplemented!("streaming only")
+    }
+
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SttError> {
+        let mut said = false;
+        while audio_rx.recv().await.is_some() {
+            if !said {
+                said = true;
+                let _ = tx
+                    .send(TranscriptionResult::new("still here", true).with_confidence(Some(0.9)))
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    fn expected_sample_rate(&self) -> u32 {
+        16000
+    }
+    fn name(&self) -> &'static str {
+        "final-on-first-chunk-stt"
+    }
+    fn capabilities(&self) -> std::collections::HashSet<crate::stt::SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// The silence timer runs on its own clock, whatever else the task is
+/// doing. Here the microphone keeps delivering frames every 20 ms after
+/// the speech ended (a VAD passing its hangover through, stamped with when
+/// speech was last heard), and the turn still commits once the silence
+/// timeout has passed. A timer started afresh on every frame never got to
+/// fire while frames kept coming, and the turn waited for the audio to stop.
+#[tokio::test]
+async fn the_silence_timer_fires_while_audio_keeps_arriving() {
+    const SILENCE_TIMEOUT_MS: u64 = 200;
+    const FRAMES_FOR: std::time::Duration = std::time::Duration::from_millis(2_000);
+
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(64);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(
+        SILENCE_TIMEOUT_MS,
+    ));
+    tokio::spawn(stt_task(
+        mic_rx,
+        text_tx,
+        None,
+        Arc::new(FinalOnFirstChunkStt),
+        td,
+        None,
+        None,
+        0,
+        None,
+        None,
+    ));
+
+    let speech_ended = std::time::Instant::now();
+    let feeder = tokio::spawn(async move {
+        while speech_ended.elapsed() < FRAMES_FOR {
+            let frame =
+                AudioChunk::audio(vec![0i16; 320], 16000).with_last_speech_at(Some(speech_ended));
+            if mic_tx.send(frame).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    });
+
+    let utt = tokio::time::timeout(
+        FRAMES_FOR + std::time::Duration::from_secs(5),
+        text_rx.recv(),
+    )
+    .await
+    .expect("an utterance")
+    .expect("the channel stays open");
+    let committed_after = speech_ended.elapsed();
+    assert_eq!(utt.text, "still here");
+    assert!(
+        !feeder.is_finished(),
+        "the turn committed only after the audio stopped, {committed_after:?} after speech ended"
+    );
+    feeder.abort();
 }
 
 #[tokio::test]
@@ -1141,7 +1295,10 @@ fn the_first_utterance_id_is_one_value_and_the_handshake_states_it() {
 #[tokio::test]
 async fn a_dropped_empty_utterance_is_not_in_the_next_turns_capture() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
-    let dir = std::env::temp_dir().join(format!("vp_drop_empty_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_empty_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "empty-session".into(), 64);
@@ -1198,13 +1355,7 @@ async fn a_dropped_empty_utterance_is_not_in_the_next_turns_capture() {
     ));
     for samples in [16_000usize, 8_000] {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![5; samples],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: true,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true))
             .await
             .unwrap();
     }
@@ -1249,7 +1400,10 @@ async fn a_dropped_empty_utterance_is_not_in_the_next_turns_capture() {
 async fn a_recogniser_that_never_answers_is_given_up_and_its_audio_kept() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
     use std::sync::atomic::{AtomicU32, Ordering};
-    let dir = std::env::temp_dir().join(format!("vp_stt_timeout_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_stt_timeout_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "timeout-session".into(), 64);
@@ -1317,13 +1471,8 @@ async fn a_recogniser_that_never_answers_is_given_up_and_its_audio_kept() {
         None,
         None,
     ));
-    let utterance = |samples: usize| AudioChunk {
-        samples: vec![5; samples],
-        sample_rate: 16_000,
-        channels: 1,
-        is_end_of_utterance: true,
-        ..Default::default()
-    };
+    let utterance =
+        |samples: usize| AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true);
     let first_sent = tokio::time::Instant::now();
     mic_tx.send(utterance(16_000)).await.unwrap();
     // A caller who keeps talking does not re-arm the clock: a second
@@ -1430,13 +1579,7 @@ async fn the_turn_detector_hears_when_a_turn_ends() {
         mic_rx, text_tx, None, stt, td, None, None, 0, None, None,
     ));
     mic_tx
-        .send(AudioChunk {
-            samples: vec![0i16; 16000],
-            sample_rate: 16000,
-            channels: 1,
-            is_end_of_utterance: true,
-            ..Default::default()
-        })
+        .send(AudioChunk::audio(vec![0i16; 16000], 16000).with_end_of_utterance(true))
         .await
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(10), text_rx.recv())
@@ -1452,7 +1595,10 @@ async fn the_turn_detector_hears_when_a_turn_ends() {
 #[tokio::test]
 async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once() {
     use crate::pipeline::events::PipelineEvent;
-    let dir = std::env::temp_dir().join(format!("vp_drop_announced_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_announced_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "announced".into(), 64);
@@ -1510,13 +1656,7 @@ async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once
     ));
     for samples in [16_000usize, 12_000, 8_000] {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![5; samples],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: true,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true))
             .await
             .unwrap();
     }
@@ -1545,8 +1685,8 @@ async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once
     assert_eq!(
         announced,
         vec![
-            (1, "empty_transcript".to_string()),
-            (1, "empty_transcript".to_string())
+            (1, crate::pipeline::events::DropReason::EmptyTranscript),
+            (1, crate::pipeline::events::DropReason::EmptyTranscript)
         ],
         "both drops announced under the id the speech would have become"
     );
@@ -1573,7 +1713,10 @@ async fn a_dropped_utterance_is_announced_on_the_event_channel_and_recorded_once
 #[tokio::test]
 async fn two_utterances_dropped_under_one_id_keep_both_recordings() {
     use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
-    let dir = std::env::temp_dir().join(format!("vp_drop_twice_{}", std::process::id()));
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch
+        .path()
+        .join(format!("vp_drop_twice_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(crate::audit::LocalFsAuditStore::new(dir.clone()));
     let sink = crate::audit::StreamingAuditSink::spawn(store, "twice".into(), 64);
@@ -1630,13 +1773,7 @@ async fn two_utterances_dropped_under_one_id_keep_both_recordings() {
     ));
     for samples in [16_000usize, 12_000, 8_000] {
         mic_tx
-            .send(AudioChunk {
-                samples: vec![5; samples],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: true,
-                ..Default::default()
-            })
+            .send(AudioChunk::audio(vec![5; samples], 16_000).with_end_of_utterance(true))
             .await
             .unwrap();
     }
@@ -1672,4 +1809,203 @@ async fn two_utterances_dropped_under_one_id_keep_both_recordings() {
         "the turn's own recording is separate"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A recogniser that finalises each speech segment as it ends and reports
+/// the scripted figures for that segment alone: (audio ms, inference ms,
+/// inference count). The last one may also end the turn itself.
+struct PerSegmentStt {
+    segments: Vec<(u64, u64, u32)>,
+    ends_turn: bool,
+}
+
+#[async_trait]
+impl SttProvider for PerSegmentStt {
+    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
+        Err(SttError::NetworkError("batch not used".into()))
+    }
+
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SttError> {
+        let mut segment = 0usize;
+        while let Some(chunk) = audio_rx.recv().await {
+            if !chunk.is_last {
+                continue;
+            }
+            let Some(&(audio_ms, wall_ms, count)) = self.segments.get(segment) else {
+                continue;
+            };
+            let metrics = crate::stt::InferenceMetrics::measured(
+                audio_ms as f64 / 1000.0,
+                std::time::Duration::from_millis(wall_ms),
+                count,
+            )
+            .with_delay_floor_ms(100);
+            let last = segment + 1 == self.segments.len();
+            let _ = tx
+                .send(
+                    TranscriptionResult::new(format!("part {segment}"), true)
+                        .with_segment_index(segment as u32)
+                        .with_is_end_of_turn((self.ends_turn && last).then_some(true))
+                        .with_inference_metrics(Some(metrics)),
+                )
+                .await;
+            segment += 1;
+        }
+        Ok(())
+    }
+
+    fn expected_sample_rate(&self) -> u32 {
+        16000
+    }
+
+    fn name(&self) -> &'static str {
+        "mock-per-segment-stt"
+    }
+
+    fn capabilities(&self) -> std::collections::HashSet<SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// Speaks one segment of `audio_ms` per entry of `stt.segments`, and returns
+/// the turn `detector` commits.
+async fn turn_of_segments(
+    stt: PerSegmentStt,
+    detector: Arc<dyn crate::stt::turn::TurnDetector>,
+) -> Utterance {
+    let spoken: Vec<u64> = stt.segments.iter().map(|s| s.0).collect();
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let handle = tokio::spawn(stt_task(
+        mic_rx,
+        text_tx,
+        None,
+        Arc::new(stt),
+        detector,
+        None,
+        None,
+        0,
+        None,
+        None,
+    ));
+    for audio_ms in spoken {
+        mic_tx
+            .send(AudioChunk::audio(vec![0i16; audio_ms as usize * 16], 16000))
+            .await
+            .unwrap();
+        mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
+    }
+    let utterance = tokio::time::timeout(std::time::Duration::from_secs(5), text_rx.recv())
+        .await
+        .expect("utterance timed out")
+        .expect("utterance channel closed");
+    drop(mic_tx);
+    handle.abort();
+    utterance
+}
+
+/// A turn spoken with pauses reaches the recogniser as several segments,
+/// and each final describes its own segment. The turn reports all of it:
+/// the audio the engine handed over (without the silence appended to flush
+/// the recogniser), and the provider's counts and speed over every segment.
+/// Taken from the last final alone, a 6 s turn read as its last 1 s.
+#[tokio::test]
+async fn a_turn_of_several_segments_reports_all_of_its_audio() {
+    let utt = turn_of_segments(
+        PerSegmentStt {
+            segments: vec![(2000, 100, 3), (3000, 300, 4), (1000, 100, 2)],
+            ends_turn: false,
+        },
+        Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(300)),
+    )
+    .await;
+
+    assert_eq!(utt.text, "part 0 part 1 part 2");
+    assert_eq!(utt.stt_audio, Some(std::time::Duration::from_secs(6)));
+    let m = utt.inference_metrics.expect("the provider reported");
+    assert_eq!(m.audio_duration_ms, Some(6000));
+    assert_eq!(m.inference_count, Some(9));
+    // 6 s of audio over 0.5 s of inference.
+    let rtfx = m.rtfx.expect("every segment reported its speed");
+    assert!((rtfx - 12.0).abs() < 0.01, "rtfx {rtfx}");
+    assert_eq!(m.algorithmic_delay_ms, Some(100));
+    // 100 ms x (1 + 1/12), at the turn's speed and not the last segment's.
+    assert_eq!(m.effective_latency_ms, Some(108));
+}
+
+/// The turn says what ended it, whichever detector is configured: the
+/// silence timeout running out, or the detector's judgement arriving first.
+/// The report needs it to tell a configured wait from a slow recogniser.
+#[tokio::test]
+async fn a_turn_says_whether_the_timeout_or_the_detector_ended_it() {
+    use crate::pipeline::types::TurnEndTrigger;
+    use crate::stt::turn::{LayeredTurnFactory, TurnConfig, TurnDetectorFactory};
+
+    let layered = |timeout_ms: u64| -> Arc<dyn crate::stt::turn::TurnDetector> {
+        let mut cfg = TurnConfig::default();
+        cfg.silence_timeout_ms = timeout_ms;
+        Arc::from(
+            LayeredTurnFactory
+                .build(&cfg, &voice_pipes_sdk::BuildContext::new())
+                .expect("the layered detector builds"),
+        )
+    };
+    let one_segment = |ends_turn| PerSegmentStt {
+        segments: vec![(500, 50, 1)],
+        ends_turn,
+    };
+
+    let timed_out = turn_of_segments(one_segment(false), layered(200)).await;
+    assert_eq!(timed_out.turn_end, Some(TurnEndTrigger::Timeout));
+    assert!(timed_out.endpointing_latency.expect("a spoken turn") >= ms_dur(200));
+
+    // The provider's signal comes long before the 5 s timeout.
+    let signalled = turn_of_segments(one_segment(true), layered(5000)).await;
+    assert_eq!(signalled.turn_end, Some(TurnEndTrigger::Detector));
+    assert!(signalled.endpointing_latency.expect("a spoken turn") < ms_dur(5000));
+}
+
+fn ms_dur(n: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(n)
+}
+
+/// Totals are of whole turns only: a later final of the same segment
+/// replaces the earlier one, and a sum with a segment's part missing is
+/// absent, never the sum of the rest.
+#[test]
+fn segment_metrics_replace_a_resent_segment_and_never_total_a_partial_report() {
+    use crate::pipeline::stt::SegmentMetrics;
+    use crate::stt::InferenceMetrics;
+    let seg = |audio_ms: u64, wall_ms: u64, count: u32| {
+        InferenceMetrics::measured(
+            audio_ms as f64 / 1000.0,
+            std::time::Duration::from_millis(wall_ms),
+            count,
+        )
+    };
+
+    let mut resent = SegmentMetrics::default();
+    resent.record(0, Some(&seg(1000, 100, 1)));
+    resent.record(0, Some(&seg(2000, 200, 2)));
+    resent.record(1, Some(&seg(1000, 100, 1)));
+    let total = resent.take_total().expect("two segments reported");
+    assert_eq!(total.audio_duration_ms, Some(3000));
+    assert_eq!(total.inference_count, Some(3));
+    assert!(resent.take_total().is_none(), "taken, nothing is left");
+
+    let mut partial = SegmentMetrics::default();
+    partial.record(0, Some(&seg(1000, 100, 1)));
+    partial.record(1, Some(&seg(1000, 100, 1).with_inference_count(None)));
+    partial.record(2, None);
+    let total = partial.take_total().expect("two segments reported");
+    assert_eq!(total.inference_count, None);
+    assert_eq!(total.audio_duration_ms, Some(2000));
+
+    assert!(SegmentMetrics::default().take_total().is_none());
 }

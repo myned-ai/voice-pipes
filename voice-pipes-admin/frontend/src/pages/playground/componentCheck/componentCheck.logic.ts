@@ -113,7 +113,8 @@ export interface SttResult {
   transcript: string;
   input_duration_ms: number;
   processing_ms: number;
-  rtfx: number;
+  /** Null when the worker measured no processing time. */
+  rtfx: number | null;
   empty: boolean;
 }
 
@@ -206,7 +207,7 @@ export function assessStt(
   return {
     status: "good",
     summary: `${JSON.stringify(r.transcript)} in ${Math.round(r.processing_ms)} ms.`,
-    hint: r.rtfx < 1 ? "Slower than real time — it cannot keep up with a live speaker." : undefined,
+    hint: r.rtfx != null && r.rtfx < 1 ? "Slower than real time — it cannot keep up with a live speaker." : undefined,
   };
 }
 
@@ -217,7 +218,8 @@ export interface TtsResult {
   chars: number;
   audio_duration_ms: number;
   synthesis_ms: number;
-  rtf: number;
+  /** Null when no audio came back: there is no ratio to report. */
+  rtf: number | null;
   sample_rate: number;
   audio_file: string | null;
 }
@@ -226,7 +228,7 @@ export interface TtsResult {
 export const RTF_BUDGET = 0.6;
 
 export function assessTts(r: TtsResult): Assessment {
-  if (r.audio_duration_ms === 0) {
+  if (r.audio_duration_ms === 0 || r.rtf == null) {
     return { status: "critical", summary: "Produced no audio." };
   }
   if (r.rtf > 1) {

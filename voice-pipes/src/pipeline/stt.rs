@@ -5,7 +5,8 @@ use tokio::sync::mpsc;
 use crate::stt::SttProvider;
 use crate::stt::turn::TurnDetector;
 
-use super::types::{AudioChunk, Utterance};
+use super::events::DropReason;
+use super::types::{AudioChunk, SttLatencyMissing, TurnEndTrigger, Utterance};
 
 /// STT task: receives audio chunks, buffers until end-of-utterance,
 /// resamples if needed, transcribes, and sends the text downstream.
@@ -56,6 +57,9 @@ pub async fn stt_task(
     // behind it — alive indefinitely.
     let mut audio_input_closed = false;
     let mut drain_deadline = tokio::time::Instant::now() + WORKER_JOIN_TIMEOUT;
+    // Ticks that came due while no turn was waiting are not made up for.
+    let mut silence_tick = tokio::time::interval(SILENCE_TICK);
+    silence_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         tokio::select! {
@@ -104,11 +108,12 @@ pub async fn stt_task(
                     worker.respawn().await;
                 }
             },
-            // After audio stops flowing (VAD end-of-utterance), the turn
-            // detector is never re-evaluated because no new STT results
-            // arrive. This timer polls while a turn has text, giving the
-            // detector a chance to fire once enough real silence has passed.
-            () = tokio::time::sleep(std::time::Duration::from_millis(100)),
+            // With no new result from the recogniser the turn detector is
+            // not asked again, so this tick asks it while a turn has text,
+            // giving it the chance to fire once enough silence has passed.
+            // The tick keeps its own time: a timer started afresh in each
+            // pass of this loop never fired while audio kept arriving.
+            _ = silence_tick.tick(),
                 if !task.turn.text.trim().is_empty() && task.turn.last_final_result.is_some() =>
             {
                 if !task.on_silence_tick(&sink).await {
@@ -174,6 +179,10 @@ const STT_FINAL_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(4
 /// nothing for this long will not answer the next utterance either.
 const STT_FINAL_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// How often the turn detector is asked again while a turn has text and no
+/// new result is arriving. It bounds how late a silence timeout is noticed.
+const SILENCE_TICK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// The STT task's state between events: the turn being heard, the audio
 /// conversion, and whether a final is overdue.
 struct SttLoop {
@@ -225,15 +234,17 @@ impl SttLoop {
         }
         // Any non-silent chunk resets the silence clock (unless `vad_filter_task`
         // supplied the true last-speech timestamp `chunk.last_speech_at`) and,
-        // for the first one of an utterance, starts its timer. An end-of-utterance
-        // alone starts nothing: there is nothing to time, and a timer started then
-        // would charge the gap to the next real utterance.
+        // for the first one of an utterance, starts its timer. That includes
+        // a chunk that both carries audio and ends the utterance: an utterance
+        // delivered whole in one chunk is timed like any other. An empty
+        // end-of-utterance starts nothing: there is nothing to time, and a
+        // timer started then would charge the gap to the next real utterance.
         if let Some(speech_at) = chunk.last_speech_at {
             self.last_speech_instant = speech_at;
         } else if !is_end && !chunk.samples.is_empty() {
             self.last_speech_instant = std::time::Instant::now();
         }
-        if !is_end && !chunk.samples.is_empty() {
+        if !chunk.samples.is_empty() {
             self.turn
                 .audio_start
                 .get_or_insert_with(std::time::Instant::now);
@@ -246,8 +257,19 @@ impl SttLoop {
             sink.turn_detector
                 .feed_audio(&samples, self.input.expected_sr);
         }
+        // What the recogniser is handed for this turn, before any silence
+        // appended to flush it: that padding is not the caller's audio.
+        self.turn.audio_fed += audio_span(samples.len(), self.input.expected_sr);
         if is_end {
             self.input.finish_utterance(&mut samples);
+            // Recognition is timed from here: the end of speech, before the
+            // last chunk is handed over, so a recogniser slow to take it
+            // shows. Only for a turn that carried audio: an empty end has
+            // nothing to recognise, and its clock would be charged to the
+            // next utterance.
+            if self.turn.audio_start.is_some() {
+                self.turn.end_sent_at = Some(std::time::Instant::now());
+            }
             // The clocks run from the first unanswered end of speech: a
             // caller who keeps talking must not keep a silent recogniser
             // alive by re-arming them.
@@ -315,6 +337,9 @@ impl SttLoop {
                         utterance_id: self.turn.utterance_id,
                         confidence: result.confidence,
                         stt_latency: None,
+                        stt_latency_missing: None,
+                        stt_audio: None,
+                        turn_end: None,
                         source: crate::pipeline::types::UtteranceSource::default(),
                         endpointing_latency: None,
                         inference_metrics: None,
@@ -368,8 +393,6 @@ impl SttLoop {
             .await
     }
 
-    /// The end-of-utterance went to the recogniser and no final came back:
-    /// said once, so an operator can tell this from a VAD that never ended.
     /// The recogniser never answered the end of an utterance: keep the
     /// audio under `stt_timeout`, forget the turn, and restart the
     /// recogniser.
@@ -384,12 +407,15 @@ impl SttLoop {
             "stt_task: no final STT result after end-of-utterance; giving the turn up and restarting the recogniser"
         );
         let heard_words = self.turn.saw_interim_text;
-        self.turn.drop_turn(sink, "stt_timeout", heard_words);
+        self.turn
+            .drop_turn(sink, DropReason::SttTimeout, heard_words);
         self.final_due_since = None;
         self.final_overdue_warned = false;
         worker.restart().await;
     }
 
+    /// The end-of-utterance went to the recogniser and no final came back:
+    /// said once, so an operator can tell this from a VAD that never ended.
     fn warn_final_overdue(&mut self, provider: &str) {
         if let Some(since) = self.final_due_since {
             self.final_overdue_warned = true;
@@ -568,21 +594,28 @@ impl Worker {
         let Some(tx) = &self.chunk_tx else {
             return;
         };
-        match tokio::time::timeout(STT_SEND_DEADLINE, tx.send(chunk.clone())).await {
-            Ok(Ok(())) => return,
-            Ok(Err(_closed)) => {}
-            Err(_stalled) => {
-                tracing::warn!(
-                    utterance_id,
-                    "stt_task: the recogniser took no audio for {STT_SEND_DEADLINE:?}; \
-                     dropping the chunk and restarting it"
-                );
-                // Closing its input first lets a worker that is only slow
-                // finish; one that is stuck is aborted by the respawn.
-                self.chunk_tx = None;
-                self.respawn().await;
+        // Wait for room, then move the chunk in. Sending a clone, to keep
+        // the chunk for the retry below, copied every microphone frame of
+        // every session for a path taken only when the worker has died.
+        let stalled = match tokio::time::timeout(STT_SEND_DEADLINE, tx.reserve()).await {
+            Ok(Ok(permit)) => {
+                permit.send(chunk);
                 return;
             }
+            Ok(Err(_closed)) => false,
+            Err(_stalled) => true,
+        };
+        if stalled {
+            tracing::warn!(
+                utterance_id,
+                "stt_task: the recogniser took no audio for {STT_SEND_DEADLINE:?}; \
+                 dropping the chunk and restarting it"
+            );
+            // Closing its input first lets a worker that is only slow
+            // finish; one that is stuck is aborted by the respawn.
+            self.chunk_tx = None;
+            self.respawn().await;
+            return;
         }
         tracing::warn!(
             utterance_id,
@@ -632,10 +665,19 @@ struct Turn {
     /// The last final, so the silence timer can re-evaluate the detector
     /// after results stop arriving.
     last_final_result: Option<crate::stt::TranscriptionResult>,
+    /// What the recogniser reported with each of its finals, by segment.
+    segments: SegmentMetrics,
+    /// How much audio the recogniser has been handed for it.
+    audio_fed: std::time::Duration,
     /// When its first audio arrived.
     audio_start: Option<std::time::Instant>,
-    /// How long recognition took for its latest final.
+    /// When its latest end of speech was about to be handed to the
+    /// recogniser: where [`Turn::stt_latency`] starts.
+    end_sent_at: Option<std::time::Instant>,
+    /// From the end of speech to its latest final.
     stt_latency: Option<std::time::Duration>,
+    /// Why `stt_latency` is `None` for a turn that carried audio.
+    stt_latency_missing: Option<SttLatencyMissing>,
     /// Its microphone audio, recorded with it when the session is captured.
     capture: CaptureBuffer,
     /// The rate of the audio in `capture`: the client's.
@@ -644,6 +686,78 @@ struct Turn {
     /// reused until a turn commits, and each dropped recording needs a name
     /// of its own.
     dropped: u32,
+}
+
+/// How long `samples` of mono audio at `rate` last.
+fn audio_span(samples: usize, rate: u32) -> std::time::Duration {
+    if rate == 0 {
+        return std::time::Duration::ZERO;
+    }
+    std::time::Duration::from_micros(samples as u64 * 1_000_000 / u64::from(rate))
+}
+
+/// What the recogniser reported about a turn, one entry per speech segment
+/// it finalised. A turn can hold several: a pause splits it, and each
+/// segment's final carries figures for that segment alone.
+#[derive(Debug, Default)]
+pub(super) struct SegmentMetrics(Vec<(u32, crate::stt::InferenceMetrics)>);
+
+impl SegmentMetrics {
+    /// Keep what came with a final of `segment`. A later final of the same
+    /// segment is a re-send that covers it again, and replaces the earlier.
+    pub(super) fn record(&mut self, segment: u32, metrics: Option<&crate::stt::InferenceMetrics>) {
+        let Some(metrics) = metrics else { return };
+        match self.0.last_mut() {
+            Some((last, slot)) if *last == segment => *slot = metrics.clone(),
+            _ => self.0.push((segment, metrics.clone())),
+        }
+    }
+
+    /// The turn's figures, leaving none behind: audio and inference counts
+    /// added up, `RTFx` as all the audio over all the inference time, and
+    /// the streaming configuration (delay floor, window) as last reported.
+    /// A sum is `None` unless every segment reported its part: a total with
+    /// a segment missing would pass for the whole turn's.
+    pub(super) fn take_total(&mut self) -> Option<crate::stt::InferenceMetrics> {
+        let segments = std::mem::take(&mut self.0);
+        let (_, last) = segments.last()?;
+        if segments.len() == 1 {
+            return Some(last.clone());
+        }
+        let audio_ms = segments
+            .iter()
+            .map(|(_, m)| m.audio_duration_ms)
+            .sum::<Option<u64>>();
+        let count = segments
+            .iter()
+            .map(|(_, m)| m.inference_count)
+            .sum::<Option<u32>>();
+        // Each segment's inference time is its audio over its RTFx.
+        let wall_ms = segments
+            .iter()
+            .map(|(_, m)| match (m.audio_duration_ms, m.rtfx) {
+                (Some(audio), Some(rtfx)) if rtfx > 0.0 => Some(audio as f64 / f64::from(rtfx)),
+                _ => None,
+            })
+            .sum::<Option<f64>>();
+        let rtfx = match (audio_ms, wall_ms) {
+            (Some(audio), Some(wall)) if wall > 0.0 => Some((audio as f64 / wall) as f32),
+            _ => None,
+        };
+        let total = last
+            .clone()
+            .with_audio_duration_ms(audio_ms)
+            .with_inference_count(count)
+            .with_rtfx(rtfx);
+        // The effective latency follows from the delay floor and the speed,
+        // so it is restated at the turn's speed.
+        Some(
+            match (last.algorithmic_delay_ms, last.effective_latency_ms) {
+                (Some(delay), Some(_)) => total.with_delay_floor_ms(delay),
+                _ => total,
+            },
+        )
+    }
 }
 
 /// Where an ended turn goes, and what is told about it.
@@ -665,8 +779,12 @@ impl Turn {
             saw_interim_text: false,
             last_final_segment: None,
             last_final_result: None,
+            segments: SegmentMetrics::default(),
+            audio_fed: std::time::Duration::ZERO,
             audio_start: None,
+            end_sent_at: None,
             stt_latency: None,
+            stt_latency_missing: None,
             capture: CaptureBuffer::default(),
             capture_sr: 0,
             dropped: 0,
@@ -707,20 +825,34 @@ impl Turn {
         );
         self.last_final_segment = Some(result.segment_index);
         self.last_final_result = Some(result.clone());
+        self.segments
+            .record(result.segment_index, result.inference_metrics.as_ref());
         if self.text.trim().is_empty() {
             let heard_words = self.saw_interim_text;
-            self.drop_turn(sink, "empty_transcript", heard_words);
+            self.drop_turn(sink, DropReason::EmptyTranscript, heard_words);
         }
         self.saw_interim_text = false;
     }
 
-    /// How long recognising the turn took so far, and its text, in the
-    /// capture. The text is the turn's, not the last final's: a recogniser
-    /// that finalises in pieces sends several finals per turn, and the
-    /// capture must hold what the model is sent.
+    /// How long the recogniser took to answer the turn's end of speech, and
+    /// the turn's text, in the capture. The text is the turn's, not the last
+    /// final's: a recogniser that finalises in pieces sends several finals
+    /// per turn, and the capture must hold what the model is sent.
+    ///
+    /// The time runs from the latest end of speech handed to the recogniser
+    /// to this final, so it never contains the caller's speaking time. A
+    /// final that arrives before any end of speech (a recogniser that
+    /// endpoints by itself) has no such span: it is recorded without a
+    /// latency and with the reason, never as zero.
     fn record_final(&mut self, sink: &TurnSink<'_>) {
-        let stt_latency = self.audio_start.map(|t| t.elapsed()).unwrap_or_default();
-        self.stt_latency = Some(stt_latency);
+        let (stt_latency, missing) = match (self.audio_start, self.end_sent_at) {
+            // No audio, no latency: nothing was recognised.
+            (None, _) => (None, None),
+            (Some(_), Some(end)) => (Some(end.elapsed()), None),
+            (Some(_), None) => (None, Some(SttLatencyMissing::FinalPrecededCommit)),
+        };
+        self.stt_latency = stt_latency;
+        self.stt_latency_missing = missing;
         if let Some(a) = sink.audit {
             a.record(crate::audit::AuditEvent::SttResult {
                 utterance_id: self.utterance_id,
@@ -734,7 +866,7 @@ impl Turn {
     /// `reason`. Its words go, the next utterance is timed from its own
     /// start, its capture loses only this utterance's audio, and the
     /// detector starts afresh.
-    fn drop_turn(&mut self, sink: &TurnSink<'_>, reason: &str, had_interim_text: bool) {
+    fn drop_turn(&mut self, sink: &TurnSink<'_>, reason: DropReason, had_interim_text: bool) {
         self.dropped += 1;
         record_dropped(
             sink,
@@ -765,7 +897,12 @@ impl Turn {
                 },
             });
         }
+        self.segments = SegmentMetrics::default();
+        self.audio_fed = std::time::Duration::ZERO;
         self.audio_start = None;
+        self.end_sent_at = None;
+        self.stt_latency = None;
+        self.stt_latency_missing = None;
         sink.turn_detector.turn_ended();
     }
 
@@ -790,7 +927,7 @@ impl Turn {
                 via,
                 "discarding short utterance (likely noise)"
             );
-            self.drop_turn(sink, "too_short", false);
+            self.drop_turn(sink, DropReason::TooShort, false);
             return true;
         }
         tracing::info!(
@@ -801,7 +938,8 @@ impl Turn {
             silence_ms = endpointing_latency.as_millis(),
             "turn complete"
         );
-        self.commit_turn(sink, sample_rate, confidence, endpointing_latency)
+        let trigger = TurnEndTrigger::of(signal.decision);
+        self.commit_turn(sink, sample_rate, confidence, endpointing_latency, trigger)
             .await
     }
 
@@ -813,6 +951,7 @@ impl Turn {
         sample_rate: u32,
         confidence: Option<f32>,
         endpointing_latency: std::time::Duration,
+        trigger: Option<TurnEndTrigger>,
     ) -> bool {
         let text = std::mem::take(&mut self.text);
         self.last_final_segment = None;
@@ -824,12 +963,12 @@ impl Turn {
             utterance_id: self.utterance_id,
             confidence,
             stt_latency: self.stt_latency.take(),
+            stt_latency_missing: self.stt_latency_missing.take(),
+            stt_audio: Some(std::mem::take(&mut self.audio_fed)),
+            turn_end: trigger,
             source: crate::pipeline::types::UtteranceSource::default(),
             endpointing_latency: Some(endpointing_latency),
-            inference_metrics: self
-                .last_final_result
-                .as_ref()
-                .and_then(|r| r.inference_metrics.clone()),
+            inference_metrics: self.segments.take_total(),
             committed_at: Some(std::time::Instant::now()),
         };
         if sink.text_tx.send(utterance).await.is_err() {
@@ -839,6 +978,7 @@ impl Turn {
         self.utterance_id += 1;
         self.dropped = 0;
         self.audio_start = None;
+        self.end_sent_at = None;
         sink.turn_detector.turn_ended();
         true
     }
@@ -885,7 +1025,7 @@ const WORKER_JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Most mic audio retained for the current turn's capture. Sized in
 /// seconds of the incoming rate; the newest audio is kept.
-pub const MAX_AUDIT_BUFFER_SECONDS: usize = 120;
+pub(super) const MAX_AUDIT_BUFFER_SECONDS: usize = 120;
 
 /// The microphone audio waiting to be recorded with a turn, and where each
 /// utterance in it ends. Audio arrives ahead of the recogniser's answer, so
@@ -943,11 +1083,6 @@ impl CaptureBuffer {
     }
 }
 
-/// Await an exited worker to learn why it stopped, then apply an exponential
-/// respawn delay after failures so a persistent provider outage (bad key,
-/// concurrency limit, network) cannot become a hot reconnect loop. Intra-
-/// stream reconnects are the provider's job; this is the only respawn
-/// authority at the pipeline layer.
 /// How long a send to the recogniser may wait for room before the worker
 /// is treated as stuck. Its input holds about two seconds of audio, so
 /// five seconds without taking one chunk is not a recogniser falling behind
@@ -963,6 +1098,11 @@ const STT_SEND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5)
 /// cleared. A minute outlasts any stall worth recovering from.
 const WORKER_RESTART_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Await an exited worker to learn why it stopped, then apply an exponential
+/// respawn delay after failures so a persistent provider outage (bad key,
+/// concurrency limit, network) cannot become a hot reconnect loop. Intra-
+/// stream reconnects are the provider's job; this is the only respawn
+/// authority at the pipeline layer.
 async fn worker_exit_backoff(
     handle: &mut tokio::task::JoinHandle<Result<(), crate::stt::SttError>>,
     consecutive_failures: &mut u32,
@@ -1027,7 +1167,7 @@ async fn worker_exit_backoff(
 fn record_dropped(
     sink: &TurnSink<'_>,
     utterance_id: u32,
-    reason: &str,
+    reason: DropReason,
     text: &str,
     had_interim_text: bool,
     audio_start: Option<std::time::Instant>,
@@ -1035,14 +1175,14 @@ fn record_dropped(
     let audio_ms = audio_start.map_or(0, |t| t.elapsed().as_millis() as u64);
     tracing::info!(
         utterance_id,
-        reason,
+        reason = reason.as_str(),
         had_interim_text,
         audio_ms,
         "utterance dropped"
     );
     let event = crate::pipeline::events::PipelineEvent::UtteranceDropped {
         utterance_id,
-        reason: reason.to_string(),
+        reason,
         text: text.to_string(),
         had_interim_text,
         audio_ms,

@@ -1,7 +1,7 @@
 # Roadmap
 
 **Status:** active
-**Last verified:** 2026-10-18
+**Last verified:** 2026-12-11
 **Owner:** Maintainers
 
 What we intend to build next, in rough priority order. Nothing here is a
@@ -13,21 +13,19 @@ on the shape.
 
 ## Near term
 
-- **Ephemeral client JWT tokens (AuthN/AuthZ).** Transitioning client ingress
-  from static shared bearer tokens (`VP_CLIENT_TOKEN`) to short-lived, signed
-  ephemeral JWT session tokens (HMAC-SHA256 / RSA with `iss`, `sub`, `exp`,
-  pipeline, and capability claims) minted by application backends. Prevents
-  frontend credential exposure in production web and mobile deployments.
+- **Asymmetric client JWTs (RS256).** [Ephemeral client tokens](guides/ephemeral-client-jwt.md)
+  are HS256 today, so the minting backend and the workers share one secret.
+  Public-key verification would let workers check tokens without holding the
+  signing key.
 - **Admin Console SSO / OIDC & RBAC.** Corporate single sign-on (OAuth2 / OIDC
   via Google, GitHub, Okta, Keycloak) and role-based access control (Admin,
   Operator, QA Reviewer) for the FastAPI admin backend and dashboard.
-- **Tenant-isolated capture storage.** Sandboxing audio captures, session logs,
-  and SQLite analytics rollups by `tenant_id` with time-limited presigned audio
-  delivery URLs for GDPR/HIPAA-compliant multi-tenant deployments.
-- **Telephony (PSTN/SIP).** Twilio and Telnyx media streams are WebSocket
-  JSON with base64 µ-law; the transport already speaks WebSocket PCM, so this
-  is a codec plus a serializer. Includes telephony webhook signature
-  verification (`X-Twilio-Signature`).
+- **Presigned capture audio URLs.** Captures and analytics are already
+  partitioned by `tenant_id`; time-limited signed URLs for audio delivery are
+  the missing piece for handing recordings to a third party.
+- **More telephony carriers.** [Twilio Media Streams](guides/twilio-telephony.md)
+  ship as a plugin on the media-stream dialect SDK; Telnyx and other carriers
+  are further dialects on the same seam.
 - **Python client.** A thin async client over the documented
   [wire protocol](clients/protocol.md) for people evaluating from Python-first
   stacks.
@@ -56,13 +54,23 @@ the evaluation notes behind the STT choices.
   `501 Not Implemented`, and the console's WebTransport adapter is a gated stub.
 - **Nightly regression job** running the curated live suite against provider
   keys and diffing benchmark results against a baseline.
-- **Prometheus scrape endpoint** next to the JSON metrics API.
+- **Prometheus scrape endpoint on the worker.** The orchestrator's
+  `GET /metrics` exposes fleet and admission gauges; per-component latency
+  metrics are still JSON only.
 - **`ErrorPolicy::Fallback`** so a failing provider can hand over to a
   configured alternative instead of degrading.
 - **Active health probing** of external sidecars between sessions.
 
 ## Done recently
 
+- Ephemeral client JWTs: HS256 tokens minted by `POST /api/v1/tokens`, with
+  tenant, pipeline, scope and audience claims (2026-12).
+- Telephony: media-stream dialect SDK, G.711 and the Twilio plugin with
+  `X-Twilio-Signature` verification (2026-11).
+- Multi-tenant isolation: tenant-partitioned captures, retention and analytics,
+  and a tenant-scoped admin console (2026-11).
+- Orchestrator Prometheus endpoint (`GET /metrics`) with admission and scaling
+  gauges (2026-11).
 - Local SLA calibration (`[grading.targets]`), compact Session Summary modal,
   and LLM diagnostic guide with AI agent skills (2026-10).
 - Google Cloud STT v2 (Chirp 3) streaming provider (2026-09).

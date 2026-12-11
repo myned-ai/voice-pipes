@@ -218,6 +218,7 @@ fn build_worker_state(
     } else {
         WorkerConfig::default()
     };
+    worker_config.validate()?;
 
     let worker_id = worker_config
         .id
@@ -509,11 +510,11 @@ async fn bootstrap_transport(
         if let Some(c) = p.as_component() {
             state.component_registry.register(std::sync::Arc::clone(&c));
             if let Some(dynamic) = c.dynamic_schema() {
-                let id = config::text_processor_id(
-                    &state.config.text_processor[idx].processor_type,
-                    idx,
-                    total_tps,
-                );
+                let Some(processor_config) = state.config.text_processor.get(idx) else {
+                    continue;
+                };
+                let id =
+                    config::text_processor_id(&processor_config.processor_type, idx, total_tps);
                 if let Some(store) = state.param_registry.store(&id) {
                     state.param_registry.register(&id, dynamic, store);
                 }
@@ -1030,11 +1031,48 @@ fn spawn_session_forwarder(
             if record.worker_id.is_empty() {
                 record.worker_id = worker_id.clone();
             }
-            if let Err(e) = client.post(&url).json(&record).send().await {
-                tracing::warn!(error = %e, "failed to report session event to orchestrator");
-            }
+            post_session_event(&client, &url, &record, SESSION_EVENT_RETRY_DELAYS).await;
         }
     });
+}
+
+/// Waits between the attempts to deliver one session event.
+const SESSION_EVENT_RETRY_DELAYS: &[std::time::Duration] = &[
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_secs(1),
+];
+
+/// Deliver one session event, trying again after each of `retry_delays`
+/// when the orchestrator cannot be reached or answers with a server error.
+/// Returns whether it was accepted.
+///
+/// The orchestrator frees a session's admission slot on its end event, so
+/// one dropped request must not be the end of it. A client error is not
+/// retried: the same body would be refused again. Events are sent one at a
+/// time, so a session's start still arrives before its end.
+async fn post_session_event(
+    client: &reqwest::Client,
+    url: &str,
+    record: &crate::api::types::SessionRecord,
+    retry_delays: &[std::time::Duration],
+) -> bool {
+    let mut delays = retry_delays.iter();
+    loop {
+        let failure = match client.post(url).json(record).send().await {
+            Ok(resp) if resp.status().is_success() => return true,
+            Ok(resp) if resp.status().is_client_error() => {
+                tracing::warn!(status = %resp.status(), "orchestrator refused a session event");
+                return false;
+            }
+            Ok(resp) => format!("status {}", resp.status()),
+            Err(e) => e.to_string(),
+        };
+        let Some(delay) = delays.next() else {
+            tracing::warn!(error = %failure, "failed to report session event to orchestrator");
+            return false;
+        };
+        tokio::time::sleep(*delay).await;
+    }
 }
 
 /// Spawn the WebSocket transport server in a background task.  The debug
@@ -1224,6 +1262,9 @@ pub async fn run_serve(
     let auth_cfg = state.config.auth.clone().unwrap_or_default();
     let internal_auth =
         api::auth::SurfaceAuth::resolve(&auth_cfg.internal_token_env, "worker debug API");
+    // A signing secret that is set but too short is a startup error, not a
+    // surface that quietly stops accepting JWTs.
+    api::jwt::check_secret_env(&auth_cfg.client_jwt_secret_env)?;
     let client_auth = api::auth::SurfaceAuth::resolve_client(&auth_cfg);
     internal_auth.enforce_required(auth_cfg.required)?;
     if state.config.transport.as_ref().is_some_and(|t| t.enabled) {

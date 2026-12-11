@@ -263,6 +263,34 @@ class OverlapAttributionTests(unittest.TestCase):
         self.assertEqual(a["on_path_observed"], 0.0)
         self.assertEqual(a["severity"], "negligible")
 
+    def test_end_of_speech_anchored_processing_is_judged_as_it_stands(self):
+        # Current captures: processing_ms is end of speech -> final
+        # transcript, so the caller waited for all of it. A slow finalise is
+        # on the path at its full value, for a streaming recogniser too.
+        for mode in ("batch", "streaming"):
+            t = _turn(3, ttft_ms=369, ttfb_ms=482, completion_tokens=21,
+                      tokens_per_sec=40.7, generation_ms=516)
+            t["stt"] = {"mode": mode, "endpointing_ms": 2600.0,
+                        "processing_ms": 2400.0,
+                        "processing_anchor": "end_of_speech"}
+            anoms = _detect_anomalies([t], TARGETS)
+            a = next(x for x in anoms if x["kind"] == "stt.processing_high")
+            self.assertIs(a["on_critical_path"], True, mode)
+            self.assertEqual(a["on_path_observed"], 2400.0, mode)
+            self.assertEqual(a["observed"], 2400.0, mode)
+
+    def test_a_final_before_the_end_of_speech_is_not_an_anomaly(self):
+        # processing_ms is null with its reason: nothing to judge, and the
+        # missing value must not be read as zero or as a fault.
+        t = _turn(3, ttft_ms=369, ttfb_ms=482, completion_tokens=21,
+                  tokens_per_sec=40.7, generation_ms=516)
+        t["stt"] = {"mode": "streaming", "endpointing_ms": 300.0,
+                    "processing_ms": None,
+                    "processing_anchor": "end_of_speech",
+                    "processing_missing_reason": "final_preceded_commit"}
+        kinds = [x["kind"] for x in _detect_anomalies([t], TARGETS)]
+        self.assertNotIn("stt.processing_high", kinds)
+
     def test_commit_anchored_ttfb_does_not_echo_llm_stall(self):
         # 049589c7 turn 4: ttfb 1284 contains ttft 1130 (an LLM connect
         # stall). The TTS-side share is 154ms — the same stall must not be

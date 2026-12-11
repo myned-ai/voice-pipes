@@ -26,18 +26,7 @@ mod while_reconnecting {
     use tokio_util::sync::CancellationToken;
 
     fn mic_chunk() -> ClientMessage {
-        ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![0; 320],
-            sample_rate: 16_000,
-            channels: 1,
-            is_end_of_utterance: false,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        })
+        ClientMessage::Audio(crate::pipeline::AudioChunk::audio(vec![0; 320], 16_000))
     }
 
     /// Pings are answered and audio is taken off the channel while the

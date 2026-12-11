@@ -54,6 +54,39 @@ pub enum TruncationMethod {
 ///
 /// Events are designed to be serializable (for audit logs / webhooks)
 /// and cheaply cloneable (broadcast channel).
+/// Why speech the recogniser was given made no turn.
+///
+/// The names are read by clients and by the admin's reports, so they are
+/// part of the protocol: add one, never respell one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropReason {
+    /// The recogniser never sent a final transcript in the time allowed.
+    SttTimeout,
+    /// The recogniser returned no words.
+    EmptyTranscript,
+    /// Fewer characters than the configured minimum.
+    TooShort,
+}
+
+impl DropReason {
+    /// The name as it appears in events, captures and logs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SttTimeout => "stt_timeout",
+            Self::EmptyTranscript => "empty_transcript",
+            Self::TooShort => "too_short",
+        }
+    }
+}
+
+impl std::fmt::Display for DropReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PipelineEvent {
@@ -65,10 +98,10 @@ pub enum PipelineEvent {
     },
     /// STT finished producing the final transcript for this utterance.
     ///
-    /// `elapsed_ms` is the duration measured by the STT pipeline from the
-    /// final speech frame (end-of-speech / endpointing decision) to the
-    /// final transcript being available.  `None` for text-source utterances
-    /// that bypass STT.
+    /// `elapsed_ms` is the engine's measurement from the turn's end of
+    /// speech being handed to the recogniser to its final transcript.
+    /// `None` for text-source utterances that bypass STT, and when the
+    /// final came before the end of speech.
     SttCompleted {
         utterance_id: u32,
         elapsed_ms: Option<u64>,
@@ -128,15 +161,16 @@ pub enum PipelineEvent {
     /// turn that did not: the caller spoke, the utterance was thrown away, and
     /// without this the session shows only a long silence with no cause.
     ///
-    /// `reason` is `empty_transcript` (the recogniser returned no words) or
-    /// `too_short` (fewer characters than the configured minimum).
+    /// `reason` is `stt_timeout` (no final transcript in the time allowed),
+    /// `empty_transcript` (the recogniser returned no words) or `too_short`
+    /// (fewer characters than the configured minimum).
     /// `had_interim_text` separates the two cases that look alike: a
     /// recogniser that produced words and then took them back, which is a
     /// fault, from one that heard nothing in a sound the VAD mistook for
     /// speech, which is the system working.
     UtteranceDropped {
         utterance_id: u32,
-        reason: String,
+        reason: DropReason,
         text: String,
         had_interim_text: bool,
         audio_ms: u64,

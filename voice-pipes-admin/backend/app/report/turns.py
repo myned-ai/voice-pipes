@@ -43,9 +43,26 @@ def _playback_block(utt: dict) -> dict | None:
     }
 
 
+# `processing_anchor` on captures whose STT `processing_ms` runs from the end
+# of speech to the final transcript (pipeline/extras.rs PROCESSING_ANCHOR).
+# Captures without it measured from the turn's first audio, so the value
+# contained the caller's speaking time and is read under the older rules.
+END_OF_SPEECH_ANCHOR = "end_of_speech"
+
+
 def _stt_critical_ms(stt: dict) -> float:
     """How much of STT is on the user-facing critical path (ms), *beyond* the
     endpointing stage.
+
+    - ``processing_anchor == "end_of_speech"`` (current captures):
+      ``processing_ms`` is the engine's end-of-speech → final-transcript wait,
+      for every recogniser. The turn commits only once the final is in and
+      ``endpointing_ms`` is measured at the commit, so that wait is inside
+      the endpointing stage: 0 beyond it when ``endpointing_ms`` is present,
+      else the whole ``processing_ms``.
+
+    The rest describes captures written before the anchor moved, where
+    ``processing_ms`` started at the turn's first audio:
 
     - streaming STT: 0 — the transcript arrives *during* the user's speech.
     - batch STT with ``endpointing_ms`` present: 0. In this pipeline the
@@ -65,6 +82,11 @@ def _stt_critical_ms(stt: dict) -> float:
       (compute wall-time, an upper bound on the post-speech tail), else the
       full ``processing_ms``.
     """
+    if stt.get("processing_anchor") == END_OF_SPEECH_ANCHOR:
+        proc = _num(stt.get("processing_ms"))
+        if proc is None or proc <= 0 or _num(stt.get("endpointing_ms")) is not None:
+            return 0.0
+        return proc
     if (stt.get("mode") or "").lower() == "streaming":
         return 0.0
     proc = _num(stt.get("processing_ms"))
@@ -384,10 +406,13 @@ def _flatten_turn(
     # captures.reader.project_snapshot_metrics.
     proj = project_snapshot_metrics(utt.get("metric_snapshot"))
 
-    # ── STT block: streaming providers don't have a meaningful
-    # `processing_ms` (transcript arrives during user speech).  Surface
-    # `stream_duration_ms` (audio_start → final transcript wall-time)
-    # instead and leave processing_ms null.
+    # ── STT block. On current captures (`processing_anchor` is
+    # "end_of_speech") `processing_ms` is the engine's end-of-speech →
+    # final-transcript wait and means the same for every recogniser; it is
+    # null, with `processing_missing_reason`, when the final came first.
+    # On older captures it started at the turn's first audio: a streaming
+    # recogniser's value is shown as `stream_duration_ms` and its
+    # `processing_ms` left null, as before.
     stt_block: dict = {
         "mode": stt_mode,
         # Floor under `endpointing_ms` (null when unknown). See
@@ -412,7 +437,16 @@ def _flatten_turn(
         # its detector took a pause for the end.
         "audio_duration_ms": proj.get("stt_audio_duration_ms"),
     }
-    if stt_mode == "streaming":
+    if proj.get("stt_turn_end_trigger") is not None:
+        # What ended the turn, as the engine recorded it: it says whether
+        # `endpointing_ms` was the configured silence wait.
+        stt_block["turn_end_trigger"] = proj["stt_turn_end_trigger"]
+    if proj.get("stt_processing_anchor") == END_OF_SPEECH_ANCHOR:
+        stt_block["processing_anchor"] = END_OF_SPEECH_ANCHOR
+        stt_block["processing_ms"] = proj["processing_ms"]
+        if proj.get("stt_processing_missing_reason") is not None:
+            stt_block["processing_missing_reason"] = proj["stt_processing_missing_reason"]
+    elif stt_mode == "streaming":
         stt_block["processing_ms"] = None
         stt_block["stream_duration_ms"] = stt_payload.get("elapsed_ms")
     else:

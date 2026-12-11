@@ -16,21 +16,45 @@
 
 use serde::Serialize;
 
+/// The start anchor of [`SttExtras::processing_ms`], as written to
+/// [`SttExtras::processing_anchor`].
+pub const PROCESSING_ANCHOR: &str = "end_of_speech";
+
 /// Extras for a `kind = "stt"` component.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct SttExtras {
-    /// End-of-speech flush -> final transcript (ms).
+    /// How long the recogniser took to answer the end of speech (ms): from
+    /// the turn's last audio being handed to it, to its final transcript.
+    /// Measured by the engine for every provider; it never contains the
+    /// caller's speaking time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub processing_ms: Option<u64>,
+    /// Where `processing_ms` starts: [`PROCESSING_ANCHOR`] on every spoken
+    /// turn. A capture without it was written when the span started at the
+    /// turn's first audio, and a reader must not compare the two.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processing_anchor: Option<&'static str>,
+    /// Why `processing_ms` is absent on a spoken turn (see
+    /// [`SttLatencyMissing`](super::types::SttLatencyMissing)).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processing_missing_reason: Option<super::types::SttLatencyMissing>,
     /// Last speech frame -> turn-commit decision (VAD silence wait, ms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpointing_ms: Option<u64>,
+    /// What ended the turn: the silence timeout, or the detector's own
+    /// judgement (see [`TurnEndTrigger`](super::types::TurnEndTrigger)).
+    /// It says whether `endpointing_ms` was a configured wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_end_trigger: Option<super::types::TurnEndTrigger>,
 
     // ── Streaming-inference metrics (Microsoft on-device streaming ASR
-    //    paper, arXiv:2604.14493v2  3.2). Populated by providers that
-    //    report `TranscriptionResult::inference_metrics` on the final
-    //    result; absent for providers (e.g. cloud ASR) that don't.
-    /// Total audio duration fed to the provider for this utterance (ms).
+    //    paper, arXiv:2604.14493v2  3.2). Apart from the audio duration,
+    //    populated by providers that report
+    //    `TranscriptionResult::inference_metrics` on their finals, and
+    //    totalled over the turn's speech segments; absent for providers
+    //    (e.g. cloud ASR) that don't.
+    /// Audio the recogniser was handed for this turn, over all of its
+    /// speech segments (ms). Counted by the engine for every provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_audio_duration_ms: Option<u64>,
     /// Real-time factor: `audio_secs` / `inference_wall_secs` (higher = faster).
@@ -42,6 +66,8 @@ pub struct SttExtras {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_algorithmic_delay_ms: Option<u64>,
     /// Effective per-step latency: `algorithmic_delay` x (1 + 1/RTFx) (ms).
+    /// A property of the provider's streaming configuration at this
+    /// speed, not a wait measured on this turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_effective_latency_ms: Option<u64>,
     /// Number of encoder/decoder invocations across the utterance -- catches
@@ -52,6 +78,18 @@ pub struct SttExtras {
     /// absent when the provider runs unbounded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_streaming_window_ms: Option<u32>,
+}
+
+/// Why a stage did not run on a turn, where its timings are `null`.
+///
+/// The names are read by the admin's reports: add one, never respell one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    /// The agent supplied the words, so no model was asked.
+    AgentSay,
+    /// A speculative reply, already generated and synthesised, was used.
+    SpeculativeAccept,
 }
 
 /// Extras for a `kind = "llm"` component.
@@ -98,7 +136,7 @@ pub struct LlmExtras {
     /// `"speculative_accept"`), when `ttft_ms` and `generation_ms` are `None`
     /// by design rather than missing due to cancellation.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stage_skipped_reason: Option<String>,
+    pub stage_skipped_reason: Option<SkipReason>,
     /// Count of KV-cache rollbacks/restarts triggered by STT flickering
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speculative_rollbacks: Option<u32>,
@@ -148,7 +186,7 @@ pub struct TtsExtras {
     /// Reason why the TTS synthesis stage was bypassed on this turn
     /// (`"speculative_accept"` when pre-synthesized speculative audio was used).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub stage_skipped_reason: Option<String>,
+    pub stage_skipped_reason: Option<SkipReason>,
     /// Total synthesis span (ms) -- first LLM fragment -> last audio chunk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub synthesis_ms: Option<u64>,

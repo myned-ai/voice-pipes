@@ -9,7 +9,8 @@ fn round_trip_wav() {
         channels: 1,
     };
 
-    let dir = std::env::temp_dir().join("voice_pipes_test");
+    let dir_scratch = tempfile::tempdir().expect("tempdir");
+    let dir = dir_scratch.path().join("voice_pipes_test");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("test_round_trip.wav");
 

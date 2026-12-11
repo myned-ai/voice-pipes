@@ -132,34 +132,17 @@ async fn duplicate_playback_complete_is_ignored() {
     // Drive a full turn so a real utterance_id is allocated.
     for _ in 0..20 {
         client
-            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-                samples: vec![500; 320],
-                sample_rate: 16_000,
-                channels: 1,
-                is_end_of_utterance: false,
-                caption: None,
-                utterance_id: 0,
-                full_text: None,
-                extras: None,
-                last_speech_at: None,
-                synth_duration: None,
-            }))
+            .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::audio(
+                vec![500; 320],
+                16_000,
+            )))
             .await
             .unwrap();
     }
     client
-        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk {
-            samples: vec![],
-            sample_rate: 16_000,
-            channels: 1,
-            is_end_of_utterance: true,
-            caption: None,
-            utterance_id: 0,
-            full_text: None,
-            extras: None,
-            last_speech_at: None,
-            synth_duration: None,
-        }))
+        .send_client(ClientMessage::Audio(crate::pipeline::AudioChunk::sentinel(
+            16_000,
+        )))
         .await
         .unwrap();
 

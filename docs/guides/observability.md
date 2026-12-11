@@ -1,7 +1,7 @@
 # Observability
 
 **Status:** active
-**Last verified:** 2026-09-06
+**Last verified:** 2026-12-11
 **Owner:** Docs
 
 When a reply feels slow, you should be able to see which stage spent the
@@ -142,7 +142,7 @@ The fields every consumer looks at first:
 | Component | Field | Meaning |
 |---|---|---|
 | `stt` | `endpointing_ms` | End of speech to the committed transcript; the turn-detection cost |
-| `stt` | `processing_ms` | STT inference wall time |
+| `stt` | `processing_ms` | End of speech handed to the recogniser → final transcript, measured by the engine |
 | `llm` | `ttft_ms` | Transcript in to first token out |
 | `llm` | `generation_ms` | First to last token |
 | `tts` | `ttfb_ms` | Synthesis request to first audio byte |
@@ -250,11 +250,15 @@ What the verdict will and will not say:
 - **The cause is named, not the stage it surfaced in.** `endpointing_ms`
   is reported by the recogniser but includes the configured
   `silence_timeout_ms`. When that timeout accounts for the overage the
-  finding belongs to **turn detection**; the session's `metadata.json`
-  records `turn_detection { mode, silence_timeout_ms }` so the engine can
-  tell. A batch recogniser's stability is judged on `endpointing_ms` as
-  well — its `processing_ms` grows with how long the caller spoke, which is
-  not instability.
+  finding belongs to **turn detection**. Each turn's STT span records
+  `turn_end_trigger` (`timeout` or `detector`) and the session's
+  `metadata.json` records `turn_detection { mode, silence_timeout_ms }`,
+  so the report can tell in any mode: a turn the timeout ended waited the
+  configured time, and one the detector ended did not. On a session captured before `processing_ms` was anchored at the
+  end of speech (no `processing_anchor` on the turn), a batch recogniser's
+  stability is judged on `endpointing_ms` as well — there its
+  `processing_ms` grows with how long the caller spoke, which is not
+  instability.
 - **The headline counts what was felt.** Flags of negligible severity and
   flags off the critical path are listed as diagnostic, not counted as
   problems.

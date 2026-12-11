@@ -18,6 +18,7 @@ pub mod speculative;
 mod stt;
 pub mod throughput;
 mod tts;
+mod turn_snapshot;
 mod types;
 mod vad;
 
@@ -28,8 +29,8 @@ pub use metrics::{
 pub use speculative::{SpeculativeCommitResult, SpeculativeSessionManager};
 pub use types::{
     AudioChunk, AudioLedger, AudioLedgerEntry, BargeInSettings, CaptionMeta, PipelineTurn,
-    SharedTurnState, TurnState, Utterance, UtteranceSource, WordTiming, get_turn_state,
-    new_turn_state, set_turn_state,
+    SharedTurnState, SttLatencyMissing, TurnEndTrigger, TurnState, Utterance, UtteranceSource,
+    WordTiming, get_turn_state, new_turn_state, set_turn_state,
 };
 
 pub use annotate::{
@@ -39,16 +40,17 @@ pub use annotate::{
 pub use filter::{FilterChain, build_filter_chain};
 pub use interrupt::mic_audio_splitter;
 pub use llm::llm_task;
-pub use orchestrate::process_utterance;
+pub use orchestrate::{SharedTtsSession, TurnContext, process_utterance};
 #[cfg(feature = "audio-device")]
 pub use playback::playback_task;
 pub use post_audio::{
-    AudioPostProcessor, AudioPostProcessorError, AudioPostProcessorFactory,
-    audio_post_processor_factories, build_audio_post_processors, empty_chain,
+    AudioPostProcessor, AudioPostProcessorError, AudioPostProcessorErrorKind,
+    AudioPostProcessorFactory, audio_post_processor_factories, build_audio_post_processors,
+    empty_chain,
 };
 pub use stt::stt_task;
 pub use throughput::{CallOutcome, ChainStats, OutputThroughput};
-pub use tts::tts_task;
+pub use tts::{SynthesisContext, tts_task};
 pub use vad::{vad_filter_task, vad_filter_task_with_filter};
 
 #[cfg(test)]

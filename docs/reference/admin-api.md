@@ -338,8 +338,8 @@ Returns an aggregated metric snapshot computed from session-complete events rece
       "latency_ms": { "p50": 180, "p90": 290, "p99": 450, "mean": 210, "min": 80, "max": 900 }
     },
     "audit": {
-      "records_total": 14200,
-      "records_dropped": 0
+      "records_total": null,
+      "records_dropped": null
     }
   }
 }
@@ -348,6 +348,8 @@ Returns an aggregated metric snapshot computed from session-complete events rece
 **Histogram fields:** All histogram metrics include `p50`, `p90`, `p99`, `mean`, `min`, `max`.
 
 **Note:** The `stt` and `tts` sections contain only `latency_ms` histograms. Additional fields like `ttfb_ms`, `realtime_factor`, and `audio_duration_s` are available via OTel metrics (Prometheus) but are not aggregated by the orchestrator in v1.
+
+**Note:** `audit.records_total` and `audit.records_dropped` are `null`: the orchestrator does not collect them yet. In the health response, `sessions.total_processed` and `sessions.errors_total` are `null` when the session store could not be read.
 
 **Note:** These metrics are aggregated across ALL workers. For per-worker breakdown, query Prometheus with `worker_id` label filtering.
 
