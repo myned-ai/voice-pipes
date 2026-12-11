@@ -11,8 +11,7 @@ use crate::transport::{ErrorCode, ErrorComponent, ErrorSeverity, ServerControl, 
 use crate::tts::TtsProvider;
 
 use super::events::PipelineEvent;
-use super::extras::{LlmExtras, SttExtras, TtsExtras};
-use super::metrics::{TurnMetricsSnapshot, TurnRecorder};
+use super::metrics::TurnMetricsSnapshot;
 use super::post_audio::{self, AudioPostProcessor};
 use super::tts::tts_task;
 use super::types::{AudioChunk, AudioLedger, Utterance, UtteranceSource};
@@ -75,41 +74,74 @@ impl FragmentTally {
 /// closed or the turn was cancelled, before it is aborted.
 const BRIDGE_REPORT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// A text-to-speech session shared between a session's turns: `None`
+/// inside until the first turn opens it.
+pub type SharedTtsSession = Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>>;
+
+/// What a turn runs on: the session's providers and settings, and where
+/// the turn is recorded.
+pub struct TurnContext {
+    /// The text chain; the last processor is the model that answers.
+    pub processors: Arc<Vec<Box<dyn TextProcessor>>>,
+    /// Run over the synthesised audio before it leaves.
+    pub post_processors: Arc<Vec<Box<dyn AudioPostProcessor>>>,
+    pub tts: Arc<dyn TtsProvider>,
+    /// The session's synthesis session, when it keeps one across turns.
+    pub tts_session: Option<SharedTtsSession>,
+    /// The rate the client asked for; the synthesiser's own when `None`.
+    pub output_rate: Option<u32>,
+    pub output_chunking: Option<OutputChunkingConfig>,
+    /// Where the turn's text and audio are captured.
+    pub audit: Option<crate::audit::StreamingAuditSink>,
+    /// The session's pipeline-event channel.
+    pub pe_tx: Option<tokio::sync::broadcast::Sender<PipelineEvent>>,
+    /// What was sent out, fragment by fragment, so a barge-in can tell how
+    /// much was heard.
+    pub ledger: Arc<parking_lot::Mutex<AudioLedger>>,
+    /// Whether the synthesiser has yet to speak. The first turn to produce
+    /// audio clears it and reports itself cold. Pass `false` to opt out.
+    pub tts_cold_start: Arc<AtomicBool>,
+    pub spec_manager: Option<Arc<SpeculativeSessionManager>>,
+    pub sanitize_cfg: Option<voice_pipes_sdk::SanitizeConfig>,
+    pub default_tts_hints: Option<voice_pipes_sdk::SynthesisHints>,
+}
+
+impl std::fmt::Debug for TurnContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnContext")
+            .field("tts", &self.tts.name())
+            .field("processors", &self.processors.len())
+            .field("post_processors", &self.post_processors.len())
+            .field("output_rate", &self.output_rate)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Process a single utterance through LLM -> TTS, streaming audio chunks
 /// to `audio_tx`.  Returns timing metrics.  Returns when generation is
 /// complete or when `cancel` is triggered (user interruption).
-#[expect(
-    clippy::type_complexity,
-    reason = "session-handle type is spelled out where it is threaded; an alias would relocate, not simplify"
-)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "process_utterance wires LLM, TTS, post-processing, and metrics for one turn"
-)]
 pub async fn process_utterance(
     utterance: &Utterance,
     audio_tx: mpsc::Sender<AudioChunk>,
     event_tx: mpsc::Sender<ServerMessage>,
-    processors: Arc<Vec<Box<dyn TextProcessor>>>,
-    post_processors: Arc<Vec<Box<dyn AudioPostProcessor>>>,
-    tts: Arc<dyn TtsProvider>,
-    tts_session: Option<Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>>>,
-    output_rate: Option<u32>,
-    output_chunking: Option<OutputChunkingConfig>,
     cancel: CancellationToken,
-    audit: Option<crate::audit::StreamingAuditSink>,
-    // Optional broadcast sender for structured pipeline events.
-    pe_tx: Option<tokio::sync::broadcast::Sender<PipelineEvent>>,
-    ledger: Arc<parking_lot::Mutex<AudioLedger>>,
-    // Shared cold-start flag for the owning TTS provider handle.  The first
-    // successful synthesis swaps this from `true` to `false`; subsequent
-    // calls observe the flag value at entry.  Pass an Arc with `false` to opt
-    // out of cold-start tracking (e.g. live mode).
-    tts_cold_start: Arc<AtomicBool>,
-    spec_manager: Option<Arc<SpeculativeSessionManager>>,
-    sanitize_cfg: Option<voice_pipes_sdk::SanitizeConfig>,
-    default_tts_hints: Option<voice_pipes_sdk::SynthesisHints>,
+    ctx: TurnContext,
 ) -> TurnMetricsSnapshot {
+    let TurnContext {
+        processors,
+        post_processors,
+        tts,
+        tts_session,
+        output_rate,
+        output_chunking,
+        audit,
+        pe_tx,
+        ledger,
+        tts_cold_start,
+        spec_manager,
+        sanitize_cfg,
+        default_tts_hints,
+    } = ctx;
     let process_start = std::time::Instant::now();
     let (frag_tx, mut frag_rx) = mpsc::channel::<TextFragment>(16);
     let (tts_frag_tx, tts_frag_rx) = mpsc::channel::<TextFragment>(16);
@@ -303,17 +335,19 @@ pub async fn process_utterance(
             tts_handle = tokio::spawn(tts_task(
                 tts_frag_rx,
                 tts_audio_tx,
-                std::sync::Arc::clone(&tts),
-                tts_session_task,
-                output_rate,
-                output_chunking,
                 cancel_tts,
-                utterance_id,
-                audit.clone(),
-                tts_event_tx,
-                error_reported,
-                sanitize_arg,
-                hints_arg,
+                crate::pipeline::SynthesisContext {
+                    tts: std::sync::Arc::clone(&tts),
+                    tts_session: tts_session_task,
+                    output_rate,
+                    output_chunking,
+                    utterance_id,
+                    audit: audit.clone(),
+                    event_tx: tts_event_tx,
+                    error_reported,
+                    sanitize_cfg: sanitize_arg,
+                    default_hints: hints_arg,
+                },
             ));
         } else {
             bridge_handle = tokio::spawn(async {});
@@ -515,17 +549,19 @@ pub async fn process_utterance(
         tts_handle = tokio::spawn(tts_task(
             tts_frag_rx,
             tts_audio_tx,
-            std::sync::Arc::clone(&tts),
-            tts_session_task,
-            output_rate,
-            output_chunking,
             cancel_tts,
-            utterance_id,
-            audit.clone(),
-            tts_event_tx,
-            error_reported,
-            sanitize_cfg,
-            default_tts_hints,
+            crate::pipeline::SynthesisContext {
+                tts: std::sync::Arc::clone(&tts),
+                tts_session: tts_session_task,
+                output_rate,
+                output_chunking,
+                utterance_id,
+                audit: audit.clone(),
+                event_tx: tts_event_tx,
+                error_reported,
+                sanitize_cfg,
+                default_hints: default_tts_hints,
+            },
         ));
     }
 
@@ -761,30 +797,6 @@ pub async fn process_utterance(
             None => (None, None, None, None, None),
         };
 
-    // ── Derive TTS-side aggregates ─────────────────────────
-    let tts_audio_duration = match (tts_total_samples, tts_observed_rate) {
-        (samples, Some(rate)) if samples > 0 && rate > 0 => {
-            let secs = voice_pipes_sdk::audio::audio_duration_seconds(
-                samples,
-                rate,
-                tts_observed_channels,
-            );
-            Some(std::time::Duration::from_secs_f64(secs))
-        }
-        _ => None,
-    };
-    let tts_rtf = match (tts_synthesis, tts_audio_duration) {
-        (Some(synth), Some(audio)) if audio.as_secs_f64() > 0.0 => {
-            Some((synth.as_secs_f64() / audio.as_secs_f64()) as f32)
-        }
-        _ => None,
-    };
-    let tts_rtfx = match (tts_synthesis, tts_audio_duration) {
-        (Some(synth), Some(audio)) if synth.as_secs_f64() > 0.0 => {
-            Some((audio.as_secs_f64() / synth.as_secs_f64()) as f32)
-        }
-        _ => None,
-    };
     // Characters actually fed to TTS (the agent's reply, from the
     // ledger), not the user's transcript: RTF-per-character and cost
     // analysis in the admin BFF are computed against this count.
@@ -797,7 +809,6 @@ pub async fn process_utterance(
             .sum::<usize>(),
     )
     .ok();
-    let tts_provider_name = Some(tts.name().to_string());
     // "No audio produced" detection: only meaningful when the turn was not
     // cancelled (cancellation is the user's fault, not the TTS engine's).
     let tts_error = (tts_total_samples == 0 && !cancel.is_cancelled())
@@ -810,188 +821,44 @@ pub async fn process_utterance(
     }
 
     let ttft = ttft_rx.await.ok();
-    let (ttft_canonical, ttft_perceived, ttft_has_provider_first_token) = match ttft {
-        Some((c, p, has_provider)) => (Some(c), Some(p), has_provider),
-        None => (None, None, false),
-    };
     let process_total = commit_start.elapsed();
 
-    // Build the snapshot via TurnRecorder anchored at `commit_start`.
-    let recorder = TurnRecorder::new_at(commit_start);
-
-    // STT span -- work happened upstream of process_utterance so the span
-    // is synthesised at the snapshot-building stage with its measured window.
-    // Agent-initiated turns have no user speech at all, so no STT span.
-    if !utterance.source.is_agent() {
-        let mut stt_span = recorder.begin("stt", "stt");
-        let stt_inference = utterance.inference_metrics.as_ref();
-        let stt_proc_ms = utterance.stt_latency.map(|d| d.as_millis() as u64);
-        stt_span.extras_typed(&SttExtras {
-            processing_ms: stt_proc_ms,
-            processing_anchor: Some(super::extras::PROCESSING_ANCHOR),
-            processing_missing_reason: utterance.stt_latency_missing,
-            endpointing_ms: utterance.endpointing_latency.map(|d| d.as_millis() as u64),
-            stt_audio_duration_ms: stt_inference.and_then(|m| m.audio_duration_ms),
-            stt_rtfx: stt_inference.and_then(|m| m.rtfx),
-            stt_algorithmic_delay_ms: stt_inference.and_then(|m| m.algorithmic_delay_ms),
-            stt_effective_latency_ms: stt_inference.and_then(|m| m.effective_latency_ms),
-            stt_inference_count: stt_inference.and_then(|m| m.inference_count),
-            stt_streaming_window_ms: stt_inference.and_then(|m| m.streaming_window_ms),
-        });
-        stt_span.finish_with_window(0, stt_proc_ms);
-    }
-
-    // Telescoping critical-path stages (`t_commit -> t_first_frag -> t_first_tts_audio -> t_first_emit`).
-    use super::extras::{SkipReason, round_tenths_ms};
-    let llm_skip_reason = if is_accepted {
-        Some(SkipReason::SpeculativeAccept)
-    } else if utterance.source == UtteranceSource::AgentSay {
-        Some(SkipReason::AgentSay)
-    } else {
-        None
-    };
-    let llm_ran = llm_skip_reason.is_none();
-    let llm_wait_ms = llm_ran
-        .then(|| {
-            first_frag_instant.map(|f| round_tenths_ms(f.saturating_duration_since(commit_start)))
-        })
-        .flatten();
-    let tts_skip_reason = tts_skipped.then_some(SkipReason::SpeculativeAccept);
-    let tts_stage_anchor = if llm_ran {
-        first_frag_instant
-    } else {
-        Some(commit_start)
-    };
-    let tts_wait_ms = (!tts_skipped)
-        .then(|| {
-            tts_stage_anchor
-                .zip(first_tts_audio_instant)
-                .map(|(f, a)| round_tenths_ms(a.saturating_duration_since(f)))
-        })
-        .flatten();
-    let output_stage_anchor = if tts_skipped {
-        Some(commit_start)
-    } else {
-        first_tts_audio_instant
-    };
-    let output_wait_ms = output_stage_anchor
-        .zip(first_emit_instant)
-        .map(|(a, e)| round_tenths_ms(e.saturating_duration_since(a)));
-    let commit_to_first_audio_ms =
-        first_emit_instant.map(|e| round_tenths_ms(e.saturating_duration_since(commit_start)));
-
-    // LLM span.
-    let mut llm_span = recorder.begin("llm", "llm");
-    llm_span.set_provider(llm_provider_name.clone());
-    let text_aggregation_ms = (llm_ran && ttft_has_provider_first_token)
-        .then(|| {
-            first_frag_instant.zip(ttft_canonical).map(|(f, c)| {
-                f.saturating_duration_since(process_start)
-                    .saturating_sub(c)
-                    .as_millis() as u64
-            })
-        })
-        .flatten();
-    llm_span.extras_typed(&LlmExtras {
-        ttft_ms: llm_ran
-            .then_some(ttft_canonical)
-            .flatten()
-            .map(|d| d.as_millis() as u64),
-        generation_ms: llm_ran
-            .then_some(llm_generation)
-            .flatten()
-            .map(|d| d.as_millis() as u64),
-        token_estimate: llm_ran.then_some(llm_token_estimate).flatten(),
-        token_count: llm_ran.then_some(llm_token_count).flatten(),
-        input_tokens: llm_ran.then_some(llm_input_tokens).flatten(),
-        cached_tokens: llm_ran.then_some(llm_cached_tokens).flatten(),
-        llm_perceived_ttft_ms: llm_ran
-            .then_some(ttft_perceived)
-            .flatten()
-            .map(|d| d.as_millis() as u64),
-        llm_wait_ms,
-        text_aggregation_ms,
-        stage_skipped_reason: llm_skip_reason,
-        speculative_rollbacks: spec_rollbacks,
-        speculative_tokens_generated: spec_tokens_generated,
-        speculative_tokens_accepted: spec_tokens_accepted,
-        speculative_efficiency: spec_efficiency,
-    });
-    if llm_ran {
-        let llm_start_ms = process_start
-            .saturating_duration_since(commit_start)
-            .as_millis() as u64;
-        let llm_end_ms = llm_generation.map(|d| llm_start_ms + d.as_millis() as u64);
-        llm_span.finish_with_window(llm_start_ms, llm_end_ms);
-    } else {
-        llm_span.finish_with_window(0, None);
-    }
-
-    // TTS span.
-    let mut tts_span = recorder.begin("tts", "tts");
-    if let Some(name) = tts_provider_name.as_ref() {
-        tts_span.set_provider(name.clone());
-    }
-    tts_span.set_cold_start(cold_start_observed);
-    if let Some(err) = tts_error.as_ref() {
-        tts_span.set_error(err.clone());
-    }
-    let tts_ttfb_ms = (!tts_skipped)
-        .then(|| tts_ttfb.map(|d| d.as_millis() as u64))
-        .flatten();
-    let tts_leading_silence_ms = (!tts_skipped)
-        .then(|| leading_silence.leading_silence_ms())
-        .flatten();
-    let tts_audible_ttfb_ms = match (tts_ttfb_ms, tts_leading_silence_ms) {
-        (Some(t), Some(lead)) => Some(t.saturating_add(lead)),
-        _ => None,
-    };
-    tts_span.extras_typed(&TtsExtras {
-        ttfb_ms: tts_ttfb_ms,
-        tts_leading_silence_ms,
-        tts_audible_ttfb_ms,
-        tts_wait_ms,
-        output_wait_ms,
-        commit_to_first_audio_ms,
-        stage_skipped_reason: tts_skip_reason,
-        synthesis_ms: (!tts_skipped)
-            .then(|| tts_synthesis.map(|d| d.as_millis() as u64))
-            .flatten(),
-        audio_duration_ms: tts_audio_duration.map(|d| d.as_millis() as u64),
-        sample_rate: tts_observed_rate,
-        chars: tts_chars,
-        rtf: tts_rtf,
-        rtfx: tts_rtfx,
-    });
-    if !tts_skipped && let Some(frag_t) = tts_stage_anchor {
-        let tts_start_ms = frag_t.saturating_duration_since(commit_start).as_millis() as u64;
-        // Closed only when the stage completed (`tts_synthesis` is set by
-        // the end-of-utterance sentinel): an interrupted turn leaves the
-        // span open, and that absence is itself the signal.
-        let tts_end_ms = tts_synthesis.map(|_| {
-            last_tts_audio_at.map_or(tts_start_ms, |t| {
-                (t.saturating_duration_since(commit_start).as_millis() as u64).max(tts_start_ms)
-            })
-        });
-        tts_span.finish_with_window(tts_start_ms, tts_end_ms);
-    } else {
-        tts_span.finish_with_window(0, None);
-    }
-
-    let mut snapshot = recorder.snapshot(utterance_id, cancel.is_cancelled(), None);
-    snapshot.total_ms = process_total.as_millis() as u64;
-    // Streaming-phase throughput + post-chain stats (interrupted turns
-    // included: the span delivered so far).
-    snapshot
-        .components
-        .extend(output_throughput.finish_at(Some(commit_start), commit_to_first_audio_ms));
-    snapshot
-        .components
-        .extend(chain_stats.components_at(Some(commit_start)));
-    if utterance.source.is_agent() {
-        snapshot.initiator = crate::pipeline::metrics::TurnInitiator::Agent;
-    }
-    snapshot
+    super::turn_snapshot::assemble(super::turn_snapshot::TurnMeasurements {
+        utterance,
+        interrupted: cancel.is_cancelled(),
+        commit_start,
+        process_start,
+        process_total,
+        llm_provider_name,
+        is_accepted,
+        ttft,
+        llm_generation,
+        llm_token_estimate,
+        llm_token_count,
+        llm_input_tokens,
+        llm_cached_tokens,
+        first_frag_instant,
+        spec_rollbacks,
+        spec_tokens_generated,
+        spec_tokens_accepted,
+        spec_efficiency,
+        tts_provider_name: tts.name().to_string(),
+        tts_skipped,
+        cold_start_observed,
+        tts_error,
+        tts_total_samples,
+        tts_observed_rate,
+        tts_observed_channels,
+        tts_synthesis,
+        tts_ttfb,
+        leading_silence_ms: leading_silence.leading_silence_ms(),
+        tts_chars,
+        first_tts_audio_instant,
+        first_emit_instant,
+        last_tts_audio_at,
+        output_throughput,
+        chain_stats,
+    })
 }
 
 /// Run the LLM (text) chain with first-token-gated retry.

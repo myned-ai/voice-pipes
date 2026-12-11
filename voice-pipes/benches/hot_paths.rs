@@ -225,17 +225,19 @@ fn bench_tts_turn(c: &mut Criterion) {
                     let task = tokio::spawn(tts_task(
                         frag_rx,
                         audio_tx,
-                        tts,
-                        Arc::new(tokio::sync::Mutex::new(None)),
-                        output_rate,
-                        chunking.clone(),
                         CancellationToken::new(),
-                        0,
-                        None,
-                        event_tx,
-                        Arc::new(AtomicBool::new(false)),
-                        None,
-                        None,
+                        voice_pipes::pipeline::SynthesisContext {
+                            tts,
+                            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+                            output_rate,
+                            output_chunking: chunking.clone(),
+                            utterance_id: 0,
+                            audit: None,
+                            event_tx,
+                            error_reported: Arc::new(AtomicBool::new(false)),
+                            sanitize_cfg: None,
+                            default_hints: None,
+                        },
                     ));
                     frag_tx
                         .send(TextFragment::new("hello there").with_is_end_of_response(true))

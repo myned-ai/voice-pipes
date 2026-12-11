@@ -541,31 +541,59 @@ fn merge_synthesis_hints(
     }
 }
 
+/// What synthesising one turn runs on.
+pub struct SynthesisContext {
+    pub tts: Arc<dyn TtsProvider>,
+    /// The synthesis session to use, opened on first need.
+    pub tts_session: super::orchestrate::SharedTtsSession,
+    /// The rate to deliver; the synthesiser's own when `None`.
+    pub output_rate: Option<u32>,
+    pub output_chunking: Option<OutputChunkingConfig>,
+    /// The turn the audio belongs to.
+    pub utterance_id: u32,
+    pub audit: Option<crate::audit::StreamingAuditSink>,
+    /// Where a synthesis failure is reported to the client.
+    pub event_tx: mpsc::Sender<ServerMessage>,
+    /// Set once the turn has reported an error, so it reports only one.
+    pub error_reported: Arc<AtomicBool>,
+    pub sanitize_cfg: Option<voice_pipes_sdk::SanitizeConfig>,
+    pub default_hints: Option<voice_pipes_sdk::SynthesisHints>,
+}
+
+impl std::fmt::Debug for SynthesisContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SynthesisContext")
+            .field("tts", &self.tts.name())
+            .field("utterance_id", &self.utterance_id)
+            .field("output_rate", &self.output_rate)
+            .finish_non_exhaustive()
+    }
+}
+
 /// TTS task: receives text fragments, synthesizes each into audio
 /// via the streaming interface, and sends audio chunks downstream.
 /// When `output_rate` is set and differs from the TTS native rate,
 /// audio is resampled chunk-by-chunk using `StreamingResampler`.
 ///
 /// Checks `cancel` before each fragment; exits early when cancelled.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "tts_task orchestrates streaming synthesis, resampling, chunking, and telemetry"
-)]
 pub async fn tts_task(
     mut frag_rx: mpsc::Receiver<TextFragment>,
     audio_tx: mpsc::Sender<AudioChunk>,
-    tts: Arc<dyn TtsProvider>,
-    tts_session: Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>>,
-    output_rate: Option<u32>,
-    output_chunking: Option<OutputChunkingConfig>,
     cancel: CancellationToken,
-    utterance_id: u32,
-    audit: Option<crate::audit::StreamingAuditSink>,
-    event_tx: mpsc::Sender<ServerMessage>,
-    error_reported: Arc<AtomicBool>,
-    sanitize_cfg: Option<voice_pipes_sdk::SanitizeConfig>,
-    default_hints: Option<voice_pipes_sdk::SynthesisHints>,
+    ctx: SynthesisContext,
 ) {
+    let SynthesisContext {
+        tts,
+        tts_session,
+        output_rate,
+        output_chunking,
+        utterance_id,
+        audit,
+        event_tx,
+        error_reported,
+        sanitize_cfg,
+        default_hints,
+    } = ctx;
     let tts_rate = tts.sample_rate();
     let tts_name = tts.name().to_string();
     let target_rate = output_rate.unwrap_or(tts_rate);

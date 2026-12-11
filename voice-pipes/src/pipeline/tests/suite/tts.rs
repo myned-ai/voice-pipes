@@ -23,17 +23,19 @@ async fn test_tts_task_end_to_end() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx
@@ -125,17 +127,19 @@ async fn test_tts_task_stateful_session_does_not_deadlock() {
     let handle = tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        session,
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: session,
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     for (text, is_end) in [("one", false), ("two", false), ("three", true)] {
@@ -184,17 +188,19 @@ async fn test_tts_task_fragment_idx_increments_without_audit() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None, // audit disabled — the scenario regressed on
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None, // audit disabled — the scenario regressed on
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     for (text, is_end) in [("hello", false), ("world", true)] {
@@ -240,17 +246,19 @@ async fn test_tts_task_skips_empty_fragment() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     // Send empty fragment followed by real one
@@ -288,17 +296,19 @@ async fn test_tts_task_emits_tts_timing_on_empty_final_fragment() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        Some(audit),
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: Some(audit),
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     // Fragment 1: real text (like a complete sentence from the LLM)
@@ -364,17 +374,19 @@ async fn test_tts_task_resamples_to_output_rate() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        Some(48000),
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: Some(48000),
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx
@@ -424,17 +436,19 @@ async fn test_tts_task_resampler_is_fresh_per_fragment() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        Some(48000), // force resampling 22050 -> 48000
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: Some(48000), // force resampling 22050 -> 48000
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     // Two identical fragments back-to-back.
@@ -490,17 +504,19 @@ async fn test_tts_task_no_resample_when_none() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx
@@ -536,17 +552,19 @@ async fn test_tts_task_fixed_chunking_splits_large_frames() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        chunking,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: chunking,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx
@@ -589,17 +607,19 @@ async fn test_tts_task_fixed_chunking_preserves_fragment_boundaries() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        chunking,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: chunking,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx.send(TextFragment::new("hi")).await.unwrap();
@@ -645,17 +665,19 @@ async fn test_tts_task_cancel_stops_processing() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         cancel.clone(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     // Send first fragment.
@@ -749,17 +771,19 @@ async fn test_tts_prefetch_word_timings() {
     let _handle = tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx.send(TextFragment::new("first")).await.unwrap();
@@ -817,17 +841,19 @@ async fn test_tts_sentinel_channel_metadata() {
     let _handle = tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        Some(8000), // Resampling triggers tail_samples flush
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: Some(8000), // Resampling triggers tail_samples flush
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx
@@ -880,17 +906,19 @@ async fn test_tts_clean_exit_on_end() {
     let handle = tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx
@@ -974,17 +1002,19 @@ async fn words_sent_before_the_first_frame_do_not_stall_the_fragment() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        Arc::new(WordsFirstTts { words: 300 }),
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts: Arc::new(WordsFirstTts { words: 300 }),
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
     frag_tx
         .send(TextFragment::new("a long sentence").with_is_end_of_response(true))
@@ -1048,17 +1078,19 @@ async fn test_tts_task_dual_track_sanitizer_and_lexicon() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        1,
-        None,
-        evt_tx,
-        err_flag,
-        Some(sanitize_cfg),
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 1,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: Some(sanitize_cfg),
+            default_hints: None,
+        },
     ));
 
     frag_tx
@@ -1138,17 +1170,19 @@ async fn test_tts_task_sentence_chunking_false_buffers_entire_turn() {
     tokio::spawn(tts_task(
         frag_rx,
         audio_tx,
-        tts,
-        Arc::new(tokio::sync::Mutex::new(None)),
-        None,
-        None,
         CancellationToken::new(),
-        0,
-        None,
-        evt_tx,
-        err_flag,
-        None,
-        None,
+        crate::pipeline::SynthesisContext {
+            tts,
+            tts_session: Arc::new(tokio::sync::Mutex::new(None)),
+            output_rate: None,
+            output_chunking: None,
+            utterance_id: 0,
+            audit: None,
+            event_tx: evt_tx,
+            error_reported: err_flag,
+            sanitize_cfg: None,
+            default_hints: None,
+        },
     ));
 
     frag_tx
