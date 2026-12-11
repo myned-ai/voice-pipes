@@ -1060,7 +1060,10 @@ async fn a_vendor_that_cannot_be_reached_ends_the_session_with_an_error() {
             _ => {}
         }
     };
-    assert_eq!(code, voice_pipes::transport::ErrorCode::RealtimeConnectFailed);
+    assert_eq!(
+        code,
+        voice_pipes::transport::ErrorCode::RealtimeConnectFailed
+    );
     timeout(TEST_TIMEOUT, session)
         .await
         .expect("the session ends when the provider cannot be reached")

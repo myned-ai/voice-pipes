@@ -2508,10 +2508,6 @@ const LONG_FUNCTIONS: &[(&str, &str)] = &[
         "handle_provider_response_completed",
     ),
     (
-        "voice-pipes/src/transport/serve/realtime_runner/mod.rs",
-        "run_realtime_session_inner",
-    ),
-    (
         "voice-pipes/src/transport/serve/runner/context.rs",
         "handle_agent_event",
     ),
