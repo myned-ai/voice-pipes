@@ -2524,10 +2524,6 @@ const LONG_FUNCTIONS: &[(&str, &str)] = &[
         "handle_utterance",
     ),
     (
-        "voice-pipes/src/transport/serve/runner/mod.rs",
-        "run_session_inner",
-    ),
-    (
         "voice-pipes/src/transport/serve/runner/utils.rs",
         "handle_tts_only",
     ),
