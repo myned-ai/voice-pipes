@@ -918,3 +918,152 @@ async fn a_client_that_leaves_mid_reply_frees_its_session() {
         .expect("the session task does not panic");
     assert_eq!(state.active_sessions.load(Ordering::SeqCst), 0);
 }
+
+// ── The loop's other arms ───────────────────────────────────
+
+/// Acknowledge the session and say nothing else.
+fn a_silent_vendor(_conn: usize, frame: &serde_json::Value, _first_audio: bool) -> Vec<Reply> {
+    if frame["type"] == "session" {
+        return vec![Reply::Send(serde_json::json!({ "type": "ready" }))];
+    }
+    Vec::new()
+}
+
+async fn send_control(client: &DirectTransport, control: ClientControl) {
+    client
+        .send_client(ClientMessage::Control(control))
+        .await
+        .expect("control");
+}
+
+/// What a speech-to-speech session does not serve is refused by name or
+/// passed over, and the session goes on: direct synthesis is answered with
+/// an error carrying its id; a second `Configure`, an audio injection, a
+/// cleared input and a link report produce nothing; the ping after them is
+/// answered. On its way out the session sends its summary and then
+/// `Closing`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn controls_a_realtime_session_does_not_serve_leave_it_running() {
+    register();
+    let (url, _recorded) = start_vendor(a_silent_vendor).await;
+    let state = state(config(&url));
+    let (client, session) = open_session_on(Arc::clone(&state)).await;
+
+    send_control(
+        &client,
+        ClientControl::TtsOnlySynthesize {
+            id: "entry-1".into(),
+            text: "One sentence.".into(),
+            language: None,
+            voice: None,
+        },
+    )
+    .await;
+    let refused = loop {
+        if let ServerMessage::Control(ServerControl::TtsOnlyError { id, .. }) =
+            next_message(&client).await
+        {
+            break id;
+        }
+    };
+    assert_eq!(refused, "entry-1");
+
+    send_control(
+        &client,
+        ClientControl::Configure(voice_pipes::transport::SessionConfig::default()),
+    )
+    .await;
+    send_control(
+        &client,
+        ClientControl::InjectAudio {
+            source: "absent.wav".into(),
+            scenario_id: None,
+            experiment_id: None,
+            speed: 1.0,
+        },
+    )
+    .await;
+    send_control(&client, ClientControl::ClearInput).await;
+    send_control(
+        &client,
+        ClientControl::NetReport {
+            playback_buffer_ms: 100,
+            underruns: 0,
+            audio_received_ms: 1_000,
+            wall_ms: 1_000,
+            uplink_backlog_bytes: 0,
+        },
+    )
+    .await;
+    send_control(&client, ClientControl::Ping { timestamp_ms: 42 }).await;
+    let mut before_pong = Vec::new();
+    let echoed = loop {
+        match next_message(&client).await {
+            ServerMessage::Control(ServerControl::Pong {
+                client_timestamp_ms,
+                ..
+            }) => break client_timestamp_ms,
+            other => before_pong.push(format!("{other:?}")),
+        }
+    };
+    assert_eq!(echoed, 42);
+    assert!(before_pong.is_empty(), "{before_pong:?}");
+
+    state.shutdown.cancel();
+    let mut ending = Vec::new();
+    while let Ok(Ok(Some(message))) = timeout(TEST_TIMEOUT, client.recv_server()).await {
+        match message {
+            ServerMessage::Control(ServerControl::SessionSummary { turns, .. }) => {
+                ending.push(format!("summary:turns={turns}"));
+            }
+            ServerMessage::Control(ServerControl::Closing { reason }) => {
+                ending.push(format!("closing:{reason}"));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(ending, ["summary:turns=0", "closing:worker_shutdown"]);
+    timeout(TEST_TIMEOUT, session)
+        .await
+        .expect("the session ends")
+        .expect("the session task does not panic");
+}
+
+/// A vendor that cannot be reached: the client is told the provider
+/// connection failed, and the session ends and gives its slot back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vendor_that_cannot_be_reached_ends_the_session_with_an_error() {
+    register();
+    // A port nothing listens on: bound, read, and released.
+    let url = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        format!("ws://{}", listener.local_addr().expect("addr"))
+    };
+    let state = state(config(&url));
+    let (client, server) = channel_pair();
+    let session = tokio::spawn(run_session(Box::new(server), Arc::clone(&state)));
+    send_control(
+        &client,
+        ClientControl::Configure(voice_pipes::transport::SessionConfig {
+            sample_rate: RATE,
+            ..Default::default()
+        }),
+    )
+    .await;
+
+    let code = loop {
+        match next_message(&client).await {
+            ServerMessage::Control(ServerControl::Error { code, .. }) => break code,
+            ServerMessage::Control(ServerControl::StateChanged { state }) => {
+                panic!("the session announced {state:?} without a provider")
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(code, voice_pipes::transport::ErrorCode::RealtimeConnectFailed);
+    timeout(TEST_TIMEOUT, session)
+        .await
+        .expect("the session ends when the provider cannot be reached")
+        .expect("the session task does not panic");
+    assert_eq!(state.active_sessions.load(Ordering::SeqCst), 0);
+}
