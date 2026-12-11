@@ -203,6 +203,7 @@ plugin detectors read:
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `smart_model_path` | string | — | `smart` only |
+| `smart_output` | string | `"probability"` | What the model's output holds: `probability` (one value, sigmoid inside the model; Smart Turn v3 exports), `logit` (one value) or `class_logits` (`[incomplete, complete]`). An output that does not fit is refused at startup |
 | `smart_threshold` | float | `0.5` | `0.0..=1.0` |
 | `smart_window_secs` | integer | `8` | 1–8: the model reads the last 8 s |
 | `smart_min_audio_ms` | integer | `500` | |

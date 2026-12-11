@@ -19,13 +19,74 @@ fn flag() -> Arc<AtomicBool> {
 
 const LONG_PAUSE: Duration = Duration::from_millis(400);
 
+/// The output is read as `smart_output` declares it, never guessed from
+/// its value: the same number is a different answer as a probability and as
+/// a logit.
 #[test]
-fn scalar_outputs_preserve_probabilities_and_convert_out_of_range_logits() {
+fn the_output_is_read_as_declared() {
+    use super::OutputKind::{ClassLogits, Logit, Probability};
+    let read = |kind: super::OutputKind, output: &[f32]| kind.completion_probability(output);
+
     for p in [0.0, 0.2, 0.5, 1.0] {
-        assert_eq!(super::scalar_probability(p), p);
+        assert_eq!(read(Probability, &[p]).unwrap(), p);
     }
-    assert!((super::scalar_probability(-2.0) - 0.119_203).abs() < 1e-6);
-    assert!((super::scalar_probability(2.0) - 0.880_797).abs() < 1e-6);
+    // 0.2 as a logit is not 0.2.
+    assert!((read(Logit, &[0.2]).unwrap() - 0.549_834).abs() < 1e-6);
+    assert!((read(Logit, &[-2.0]).unwrap() - 0.119_203).abs() < 1e-6);
+    assert!((read(Logit, &[2.0]).unwrap() - 0.880_797).abs() < 1e-6);
+    // [incomplete, complete]: the softmax of the second.
+    assert!((read(ClassLogits, &[0.0, 2.0]).unwrap() - 0.880_797).abs() < 1e-6);
+    assert!((read(ClassLogits, &[900.0, 900.0]).unwrap() - 0.5).abs() < 1e-6);
+}
+
+/// An output that does not fit the declaration is refused, with the setting
+/// to change: a declared probability outside `[0, 1]` is a logit, and the
+/// number of values says which of one-value and two-value was meant.
+#[test]
+fn an_output_that_does_not_fit_the_declaration_is_refused() {
+    use super::OutputKind::{ClassLogits, Logit, Probability};
+    for out_of_range in [-0.01, 1.01, 2.0, -2.0, f32::NAN] {
+        let e = Probability
+            .completion_probability(&[out_of_range])
+            .expect_err("not a probability");
+        assert!(e.to_string().contains("smart_output = \"logit\""), "{e}");
+    }
+    for (kind, output) in [
+        (Probability, &[0.1f32, 0.9][..]),
+        (Logit, &[0.1, 0.9][..]),
+        (ClassLogits, &[0.9][..]),
+        (Probability, &[][..]),
+        (ClassLogits, &[0.1, 0.2, 0.7][..]),
+    ] {
+        let e = kind
+            .completion_probability(output)
+            .expect_err("the wrong number of values");
+        assert!(e.to_string().contains("smart_output"), "{e}");
+    }
+}
+
+/// `smart_output` takes one of its three names and defaults to the Smart
+/// Turn v3 exports' probability.
+#[test]
+fn smart_output_is_one_of_three_names() {
+    use voice_pipes_sdk::turn::TurnDetectorFactory;
+    let errors =
+        SmartTurnFactory.validate(&settings(&[("smart_output", serde_json::json!("sigmoid"))]));
+    assert!(
+        errors.iter().any(|e| e.field == "turn_detection.smart_output"
+            && e.message.contains("class_logits")),
+        "{errors:?}"
+    );
+    for name in ["probability", "logit", "class_logits"] {
+        let errors =
+            SmartTurnFactory.validate(&settings(&[("smart_output", serde_json::json!(name))]));
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.field == "turn_detection.smart_output"),
+            "{name}: {errors:?}"
+        );
+    }
 }
 
 #[test]
@@ -220,7 +281,8 @@ fn the_wizard_entry_writes_settings_the_factory_reads() {
 
 /// The TOML the wizard writes for this entry with every prompt accepted:
 /// what the engine's built-in entry wrote before the move, less the section
-/// header and the trailing blank line the stage adds.
+/// header and the trailing blank line the stage adds, and with what the
+/// downloaded model emits stated.
 #[test]
 fn the_wizard_entry_writes_what_the_built_in_one_did() {
     let choice = crate::wizard_choices()
@@ -230,7 +292,8 @@ fn the_wizard_entry_writes_what_the_built_in_one_did() {
     assert_eq!(
         choice.render_defaults("mode", "smart").toml,
         "mode = \"smart\"\nsilence_timeout_ms = 1500\n\
-         smart_model_path = \"models/smart-turn-v3.2-cpu.onnx\"\nsmart_threshold = 0.5\n\
+         smart_model_path = \"models/smart-turn-v3.2-cpu.onnx\"\n\
+         smart_output = \"probability\"\nsmart_threshold = 0.5\n\
          smart_window_secs = 8\nsmart_min_audio_ms = 250\n"
     );
 }
@@ -372,6 +435,30 @@ async fn a_real_export_distinguishes_partial_and_complete_speech() {
         (0.5..=1.0).contains(&complete),
         "the finished sentence scored {complete}"
     );
+}
+
+/// A model declared to emit something it does not is refused when the
+/// detector is built, with the setting named: the v3 export answers one
+/// value, so `class_logits` cannot be right for it.
+#[test]
+#[ignore = "needs the downloaded model: set VP_SMART_TURN_MODEL"]
+fn a_real_export_declared_wrong_is_refused_at_startup() {
+    use voice_pipes_sdk::turn::TurnDetectorFactory;
+    let Ok(model) = std::env::var("VP_SMART_TURN_MODEL") else {
+        panic!("set VP_SMART_TURN_MODEL to run against a real export")
+    };
+    let refused = SmartTurnFactory.build(
+        &settings(&[
+            ("smart_model_path", serde_json::json!(model)),
+            ("smart_output", serde_json::json!("class_logits")),
+        ]),
+        &voice_pipes_sdk::BuildContext::new(),
+    );
+    let Err(refused) = refused else {
+        panic!("one value was accepted as two class logits")
+    };
+    let message = format!("{refused:#}");
+    assert!(message.contains("smart_output"), "{message}");
 }
 
 /// The model is asked once about each state of the window: the silence

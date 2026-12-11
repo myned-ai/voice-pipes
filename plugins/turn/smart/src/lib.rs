@@ -57,12 +57,75 @@ pub fn factory() -> Box<dyn TurnDetectorFactory> {
     Box::new(SmartTurnFactory)
 }
 
-/// The v3.2 scalar already includes sigmoid. Only out-of-range scores need it.
-fn scalar_probability(score: f32) -> f32 {
-    if (0.0..=1.0).contains(&score) {
-        score
-    } else {
-        1.0 / (1.0 + (-score).exp())
+/// What the model's output tensor holds, as `smart_output` declares it.
+///
+/// The output is not inspected to find out: a value between 0 and 1 could
+/// be a probability or a logit, and the two give different answers. Whoever
+/// picks the model says which it emits, and an output that does not fit
+/// what was declared is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum OutputKind {
+    /// One value, the completion probability: the sigmoid is inside the
+    /// graph. Pipecat's Smart Turn v3 exports.
+    Probability,
+    /// One value, the completion logit: the sigmoid is applied here.
+    Logit,
+    /// Two values, `[incomplete, complete]` logits: a softmax is applied
+    /// here.
+    ClassLogits,
+}
+
+impl OutputKind {
+    const NAMES: &'static [&'static str] = &["probability", "logit", "class_logits"];
+    const DEFAULT: &'static str = "probability";
+
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "probability" => Some(Self::Probability),
+            "logit" => Some(Self::Logit),
+            "class_logits" => Some(Self::ClassLogits),
+            _ => None,
+        }
+    }
+
+    /// The completion probability in `output`, read as this kind. An output
+    /// of another shape, or a declared probability outside `[0, 1]`, is the
+    /// wrong `smart_output` for the model.
+    pub(crate) fn completion_probability(self, output: &[f32]) -> anyhow::Result<f32> {
+        match (self, output) {
+            (Self::Probability, &[p]) if (0.0..=1.0).contains(&p) => Ok(p),
+            (Self::Probability, &[p]) => Err(anyhow::anyhow!(
+                "smart-turn: the model answered {p}, which is not a probability; \
+                 if it emits a logit, set turn_detection.smart_output = \"logit\""
+            )),
+            (Self::Logit, &[logit]) => Ok(1.0 / (1.0 + (-logit).exp())),
+            (Self::ClassLogits, &[incomplete, complete]) => {
+                // Shifted by the larger so neither exponential overflows.
+                let m = incomplete.max(complete);
+                let complete = (complete - m).exp();
+                Ok(complete / ((incomplete - m).exp() + complete))
+            }
+            (kind, other) => Err(anyhow::anyhow!(
+                "smart-turn: the model answered {} value(s), and turn_detection.smart_output \
+                 = \"{}\" expects {}; set smart_output to what the model emits ({})",
+                other.len(),
+                kind.name(),
+                if kind == Self::ClassLogits {
+                    "two"
+                } else {
+                    "one"
+                },
+                Self::NAMES.join(", "),
+            )),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Probability => "probability",
+            Self::Logit => "logit",
+            Self::ClassLogits => "class_logits",
+        }
     }
 }
 
@@ -143,6 +206,7 @@ pub(crate) trait CompletionModel: Send {
 struct OnnxModel {
     session: Session,
     input_name: String,
+    output: OutputKind,
 }
 
 impl CompletionModel for OnnxModel {
@@ -163,17 +227,7 @@ impl CompletionModel for OnnxModel {
             .try_extract_tensor::<f32>()
             .map_err(|e| anyhow::anyhow!("smart-turn extract output: {e}"))?;
 
-        // Two-class exports emit [incomplete, complete] logits.
-        Ok(match *data {
-            [] => 0.0,
-            [score] => scalar_probability(score),
-            [.., a, b] => {
-                let m = a.max(b);
-                let ea = (a - m).exp();
-                let eb = (b - m).exp();
-                eb / (ea + eb)
-            }
-        })
+        self.output.completion_probability(data)
     }
 }
 
@@ -191,7 +245,7 @@ impl CompletionModel for PooledOnnxModel {
     }
 }
 
-type SmartPoolKey = (PathBuf, usize, usize);
+type SmartPoolKey = (PathBuf, usize, usize, OutputKind);
 type SmartPoolCache = Mutex<HashMap<SmartPoolKey, Arc<SessionPool<OnnxModel>>>>;
 
 fn shared_smart_pools() -> &'static SmartPoolCache {
@@ -202,6 +256,7 @@ fn shared_smart_pools() -> &'static SmartPoolCache {
 fn load_single_onnx_model(
     model_path: &Path,
     threads: usize,
+    output: OutputKind,
     run_probe: bool,
 ) -> anyhow::Result<OnnxModel> {
     // CPU only, whatever VP_ORT_EP says: one small inference per pause,
@@ -219,6 +274,7 @@ fn load_single_onnx_model(
     let mut model = OnnxModel {
         session,
         input_name,
+        output,
     };
 
     if run_probe {
@@ -226,14 +282,16 @@ fn load_single_onnx_model(
         // tensor we feed at runtime. An incompatible model (Smart Turn v2, or any
         // non-Whisper export) errors HERE at startup instead of silently failing
         // every inference and degrading to the silence-timeout fallback for a
-        // whole session (the regression this replaces).
+        // whole session (the regression this replaces). So does a model whose
+        // output is not of the shape `smart_output` declares.
         model
             .probability(mel::log_mel_features(&vec![0.0f32; mel::SAMPLE_RATE]))
             .map_err(|e| {
                 anyhow::anyhow!(
-                    "smart-turn model at {} rejected the Whisper log-mel input \
-                     [1, {}, {}] — incompatible model (expected Smart Turn v3, \
-                     e.g. smart-turn-v3.2-cpu.onnx). Inference error: {e}",
+                    "smart-turn model at {} did not answer the Whisper log-mel input \
+                     [1, {}, {}] as configured — incompatible model (expected Smart \
+                     Turn v3, e.g. smart-turn-v3.2-cpu.onnx) or the wrong \
+                     smart_output for it. Inference error: {e}",
                     model_path.display(),
                     mel::N_MELS,
                     mel::N_FRAMES,
@@ -247,15 +305,21 @@ fn get_or_build_smart_pool(
     model_path: &Path,
     pool_size: usize,
     threads: usize,
+    output: OutputKind,
 ) -> anyhow::Result<Arc<SessionPool<OnnxModel>>> {
-    let key = (model_path.to_path_buf(), pool_size, threads);
+    let key = (model_path.to_path_buf(), pool_size, threads, output);
     if let Some(found) = shared_smart_pools().lock().get(&key) {
         return Ok(Arc::clone(found));
     }
 
     let mut models = Vec::with_capacity(pool_size);
     for idx in 0..pool_size {
-        models.push(load_single_onnx_model(model_path, threads, idx == 0)?);
+        models.push(load_single_onnx_model(
+            model_path,
+            threads,
+            output,
+            idx == 0,
+        )?);
     }
     let pool = Arc::new(
         SessionPool::new(models, "Smart Turn sessions")
@@ -326,12 +390,13 @@ impl SmartTurnDetector {
         model_path: &Path,
         pool_size: usize,
         threads: usize,
+        output: OutputKind,
         threshold: f32,
         window_secs: u32,
         min_audio_ms: u64,
         fallback_timeout_ms: u64,
     ) -> anyhow::Result<Self> {
-        let pool = get_or_build_smart_pool(model_path, pool_size, threads)?;
+        let pool = get_or_build_smart_pool(model_path, pool_size, threads, output)?;
         Ok(Self::with_model(
             Box::new(PooledOnnxModel(pool)),
             threshold,
@@ -554,6 +619,7 @@ pub(crate) struct SmartTurnFactory;
 /// The settings Smart Turn reads from `[turn_detection]`.
 const SMART_KEYS: &[&str] = &[
     "smart_model_path",
+    "smart_output",
     "smart_threshold",
     "smart_window_secs",
     "smart_min_audio_ms",
@@ -565,6 +631,7 @@ const SMART_KEYS: &[&str] = &[
 #[derive(Debug)]
 struct SmartSettings {
     model_path: String,
+    output: OutputKind,
     threshold: f32,
     window_secs: u32,
     min_audio_ms: u64,
@@ -599,6 +666,8 @@ impl SmartSettings {
             },
         };
         let mut o = cfg.options();
+        let output = o.one_of("smart_output", OutputKind::NAMES, OutputKind::DEFAULT);
+        let output = OutputKind::named(&output).unwrap_or(OutputKind::Probability);
         let threshold = o.f64_in("smart_threshold", 0.0..=1.0, f64::from(DEFAULT_THRESHOLD));
         #[expect(
             clippy::cast_possible_truncation,
@@ -619,6 +688,7 @@ impl SmartSettings {
         if errors.is_empty() {
             Ok(Self {
                 model_path,
+                output,
                 threshold,
                 window_secs,
                 min_audio_ms,
@@ -657,6 +727,7 @@ impl TurnDetectorFactory for SmartTurnFactory {
             Path::new(&s.model_path),
             s.pool_size,
             s.threads,
+            s.output,
             s.threshold,
             s.window_secs,
             s.min_audio_ms,
@@ -666,6 +737,7 @@ impl TurnDetectorFactory for SmartTurnFactory {
             model = s.model_path,
             pool_size = s.pool_size,
             threads = s.threads,
+            output_kind = s.output.name(),
             threshold = s.threshold,
             window_secs = s.window_secs,
             min_audio_ms = s.min_audio_ms,
@@ -682,6 +754,15 @@ impl TurnDetectorFactory for SmartTurnFactory {
                 "smart_model_path",
                 "Smart model path",
                 "Path to the Smart Turn ONNX model file. Runs on the CPU whatever VP_ORT_EP says.",
+            ),
+            ParamDescriptor::static_enum(
+                "smart_output",
+                "Smart model output",
+                "What the model's output holds: 'probability' (one value, sigmoid inside the model; \
+                 Smart Turn v3 exports, the default), 'logit' (one value, sigmoid applied by the \
+                 plugin) or 'class_logits' ([incomplete, complete], softmax applied by the plugin). \
+                 An output that does not fit is refused at startup.",
+                OutputKind::NAMES,
             ),
             // Read once when the detector is built: shown, changed by a restart.
             ParamDescriptor::mutable_float(

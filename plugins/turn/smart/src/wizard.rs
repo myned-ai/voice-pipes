@@ -22,6 +22,8 @@ pub fn wizard_choices() -> Vec<WizardChoice> {
                 "Smart Turn model path",
                 "models/smart-turn-v3.2-cpu.onnx",
             ),
+            // What the downloaded export emits; see `OutputKind`.
+            WizardField::fixed_literal("smart_output", "\"probability\""),
             WizardField::fixed_literal("smart_threshold", "0.5"),
             WizardField::fixed_literal("smart_window_secs", "8"),
             WizardField::fixed_literal("smart_min_audio_ms", "250"),

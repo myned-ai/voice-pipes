@@ -49,6 +49,7 @@ max_tokens_per_step = 16
 mode               = "smart"
 silence_timeout_ms = 2000
 smart_model_path   = "models/smart-turn-v3.2-cpu.onnx"
+smart_output       = "probability"
 smart_threshold    = 0.5
 smart_window_secs  = 8
 smart_min_audio_ms = 500
