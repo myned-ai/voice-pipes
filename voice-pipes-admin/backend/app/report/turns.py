@@ -437,6 +437,10 @@ def _flatten_turn(
         # its detector took a pause for the end.
         "audio_duration_ms": proj.get("stt_audio_duration_ms"),
     }
+    if proj.get("stt_turn_end_trigger") is not None:
+        # What ended the turn, as the engine recorded it: it says whether
+        # `endpointing_ms` was the configured silence wait.
+        stt_block["turn_end_trigger"] = proj["stt_turn_end_trigger"]
     if proj.get("stt_processing_anchor") == END_OF_SPEECH_ANCHOR:
         stt_block["processing_anchor"] = END_OF_SPEECH_ANCHOR
         stt_block["processing_ms"] = proj["processing_ms"]

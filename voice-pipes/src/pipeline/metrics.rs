@@ -440,31 +440,36 @@ impl ComponentMetricDescriptor {
                     .anchors("last_speech_frame", "turn_commit")
                     .owner("engine")
                     .includes("VAD hangover silence and configured silence_timeout_ms"),
+                MetricFieldDescriptor::new("turn_end_trigger", "Turn end trigger", Raw)
+                    .diagnostic()
+                    .anchors("turn_commit", "turn_commit")
+                    .owner("engine")
+                    .includes("What ended the turn: timeout (the silence timeout ran out, so endpointing_ms is the configured wait) or detector (a provider's end-of-turn signal or a model's judgement came first)"),
                 MetricFieldDescriptor::new("stt_audio_duration_ms", "Audio duration", Ms)
                     .diagnostic()
                     .anchors("turn_start", "turn_commit")
                     .owner("engine")
-                    .includes("Total audio duration consumed by the STT stage"),
+                    .includes("Engine-counted audio handed to the recogniser for the turn, over all of its speech segments. Silence the VAD withheld and padding added to flush the recogniser are not in it"),
                 MetricFieldDescriptor::new("stt_rtfx", "RTFx (audio/wall)", Ratio)
                     .diagnostic()
                     .anchors("turn_start", "final_transcript")
                     .owner("provider")
-                    .includes("Audio duration divided by inference wall time (higher is faster)"),
+                    .includes("Provider-reported audio duration divided by inference wall time, over all of the turn's speech segments (higher is faster). null when a segment did not report"),
                 MetricFieldDescriptor::new("stt_algorithmic_delay_ms", "Algorithmic delay", Ms)
                     .diagnostic()
                     .anchors("audio_chunk_timestamp", "encoder_window_end")
                     .owner("provider")
-                    .includes("Lookahead / chunking delay inherent to model architecture"),
-                MetricFieldDescriptor::new("stt_effective_latency_ms", "Effective latency", Ms)
+                    .includes("Lookahead / chunking delay inherent to model architecture: how long audio waits before a streaming step can decode it. A configuration constant, not a wait measured on the turn"),
+                MetricFieldDescriptor::new("stt_effective_latency_ms", "Effective step latency", Ms)
                     .diagnostic()
-                    .anchors("last_speech_frame", "final_transcript")
-                    .owner("engine")
-                    .includes("What the user waits for: endpointing silence plus processing time"),
+                    .anchors("audio_chunk_timestamp", "step_result")
+                    .owner("provider")
+                    .includes("Per-step streaming latency the provider's configuration implies at this speed: stt_algorithmic_delay_ms x (1 + 1/stt_rtfx). Not what the caller waited on this turn: that is endpointing_ms, with processing_ms inside it"),
                 MetricFieldDescriptor::new("stt_inference_count", "Inference count", Count)
                     .diagnostic()
                     .anchors("turn_start", "turn_commit")
                     .owner("provider")
-                    .includes("Number of encoder passes or streaming inference steps"),
+                    .includes("Number of encoder passes or streaming inference steps, over all of the turn's speech segments. null when a segment did not report"),
                 MetricFieldDescriptor::new("stt_streaming_window_ms", "Streaming window", Ms)
                     .diagnostic()
                     .anchors("window_start", "window_end")

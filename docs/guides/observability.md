@@ -250,9 +250,11 @@ What the verdict will and will not say:
 - **The cause is named, not the stage it surfaced in.** `endpointing_ms`
   is reported by the recogniser but includes the configured
   `silence_timeout_ms`. When that timeout accounts for the overage the
-  finding belongs to **turn detection**; the session's `metadata.json`
-  records `turn_detection { mode, silence_timeout_ms }` so the engine can
-  tell. On a session captured before `processing_ms` was anchored at the
+  finding belongs to **turn detection**. Each turn's STT span records
+  `turn_end_trigger` (`timeout` or `detector`) and the session's
+  `metadata.json` records `turn_detection { mode, silence_timeout_ms }`,
+  so the report can tell in any mode: a turn the timeout ended waited the
+  configured time, and one the detector ended did not. On a session captured before `processing_ms` was anchored at the
   end of speech (no `processing_anchor` on the turn), a batch recogniser's
   stability is judged on `endpointing_ms` as well — there its
   `processing_ms` grows with how long the caller spoke, which is not

@@ -1810,3 +1810,202 @@ async fn two_utterances_dropped_under_one_id_keep_both_recordings() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A recogniser that finalises each speech segment as it ends and reports
+/// the scripted figures for that segment alone: (audio ms, inference ms,
+/// inference count). The last one may also end the turn itself.
+struct PerSegmentStt {
+    segments: Vec<(u64, u64, u32)>,
+    ends_turn: bool,
+}
+
+#[async_trait]
+impl SttProvider for PerSegmentStt {
+    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
+        Err(SttError::NetworkError("batch not used".into()))
+    }
+
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SttError> {
+        let mut segment = 0usize;
+        while let Some(chunk) = audio_rx.recv().await {
+            if !chunk.is_last {
+                continue;
+            }
+            let Some(&(audio_ms, wall_ms, count)) = self.segments.get(segment) else {
+                continue;
+            };
+            let metrics = crate::stt::InferenceMetrics::measured(
+                audio_ms as f64 / 1000.0,
+                std::time::Duration::from_millis(wall_ms),
+                count,
+            )
+            .with_delay_floor_ms(100);
+            let last = segment + 1 == self.segments.len();
+            let _ = tx
+                .send(
+                    TranscriptionResult::new(format!("part {segment}"), true)
+                        .with_segment_index(segment as u32)
+                        .with_is_end_of_turn((self.ends_turn && last).then_some(true))
+                        .with_inference_metrics(Some(metrics)),
+                )
+                .await;
+            segment += 1;
+        }
+        Ok(())
+    }
+
+    fn expected_sample_rate(&self) -> u32 {
+        16000
+    }
+
+    fn name(&self) -> &'static str {
+        "mock-per-segment-stt"
+    }
+
+    fn capabilities(&self) -> std::collections::HashSet<SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// Speaks one segment of `audio_ms` per entry of `stt.segments`, and returns
+/// the turn `detector` commits.
+async fn turn_of_segments(
+    stt: PerSegmentStt,
+    detector: Arc<dyn crate::stt::turn::TurnDetector>,
+) -> Utterance {
+    let spoken: Vec<u64> = stt.segments.iter().map(|s| s.0).collect();
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(16);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let handle = tokio::spawn(stt_task(
+        mic_rx,
+        text_tx,
+        None,
+        Arc::new(stt),
+        detector,
+        None,
+        None,
+        0,
+        None,
+        None,
+    ));
+    for audio_ms in spoken {
+        mic_tx
+            .send(AudioChunk::audio(vec![0i16; audio_ms as usize * 16], 16000))
+            .await
+            .unwrap();
+        mic_tx.send(AudioChunk::sentinel(16000)).await.unwrap();
+    }
+    let utterance = tokio::time::timeout(std::time::Duration::from_secs(5), text_rx.recv())
+        .await
+        .expect("utterance timed out")
+        .expect("utterance channel closed");
+    drop(mic_tx);
+    handle.abort();
+    utterance
+}
+
+/// A turn spoken with pauses reaches the recogniser as several segments,
+/// and each final describes its own segment. The turn reports all of it:
+/// the audio the engine handed over (without the silence appended to flush
+/// the recogniser), and the provider's counts and speed over every segment.
+/// Taken from the last final alone, a 6 s turn read as its last 1 s.
+#[tokio::test]
+async fn a_turn_of_several_segments_reports_all_of_its_audio() {
+    let utt = turn_of_segments(
+        PerSegmentStt {
+            segments: vec![(2000, 100, 3), (3000, 300, 4), (1000, 100, 2)],
+            ends_turn: false,
+        },
+        Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(300)),
+    )
+    .await;
+
+    assert_eq!(utt.text, "part 0 part 1 part 2");
+    assert_eq!(utt.stt_audio, Some(std::time::Duration::from_secs(6)));
+    let m = utt.inference_metrics.expect("the provider reported");
+    assert_eq!(m.audio_duration_ms, Some(6000));
+    assert_eq!(m.inference_count, Some(9));
+    // 6 s of audio over 0.5 s of inference.
+    let rtfx = m.rtfx.expect("every segment reported its speed");
+    assert!((rtfx - 12.0).abs() < 0.01, "rtfx {rtfx}");
+    assert_eq!(m.algorithmic_delay_ms, Some(100));
+    // 100 ms x (1 + 1/12), at the turn's speed and not the last segment's.
+    assert_eq!(m.effective_latency_ms, Some(108));
+}
+
+/// The turn says what ended it, whichever detector is configured: the
+/// silence timeout running out, or the detector's judgement arriving first.
+/// The report needs it to tell a configured wait from a slow recogniser.
+#[tokio::test]
+async fn a_turn_says_whether_the_timeout_or_the_detector_ended_it() {
+    use crate::pipeline::types::TurnEndTrigger;
+    use crate::stt::turn::{LayeredTurnFactory, TurnConfig, TurnDetectorFactory};
+
+    let layered = |timeout_ms: u64| -> Arc<dyn crate::stt::turn::TurnDetector> {
+        let mut cfg = TurnConfig::default();
+        cfg.silence_timeout_ms = timeout_ms;
+        Arc::from(
+            LayeredTurnFactory
+                .build(&cfg, &voice_pipes_sdk::BuildContext::new())
+                .expect("the layered detector builds"),
+        )
+    };
+    let one_segment = |ends_turn| PerSegmentStt {
+        segments: vec![(500, 50, 1)],
+        ends_turn,
+    };
+
+    let timed_out = turn_of_segments(one_segment(false), layered(200)).await;
+    assert_eq!(timed_out.turn_end, Some(TurnEndTrigger::Timeout));
+    assert!(timed_out.endpointing_latency.expect("a spoken turn") >= ms_dur(200));
+
+    // The provider's signal comes long before the 5 s timeout.
+    let signalled = turn_of_segments(one_segment(true), layered(5000)).await;
+    assert_eq!(signalled.turn_end, Some(TurnEndTrigger::Detector));
+    assert!(signalled.endpointing_latency.expect("a spoken turn") < ms_dur(5000));
+}
+
+fn ms_dur(n: u64) -> std::time::Duration {
+    std::time::Duration::from_millis(n)
+}
+
+/// Totals are of whole turns only: a later final of the same segment
+/// replaces the earlier one, and a sum with a segment's part missing is
+/// absent, never the sum of the rest.
+#[test]
+fn segment_metrics_replace_a_resent_segment_and_never_total_a_partial_report() {
+    use crate::pipeline::stt::SegmentMetrics;
+    use crate::stt::InferenceMetrics;
+    let seg = |audio_ms: u64, wall_ms: u64, count: u32| {
+        InferenceMetrics::measured(
+            audio_ms as f64 / 1000.0,
+            std::time::Duration::from_millis(wall_ms),
+            count,
+        )
+    };
+
+    let mut resent = SegmentMetrics::default();
+    resent.record(0, Some(&seg(1000, 100, 1)));
+    resent.record(0, Some(&seg(2000, 200, 2)));
+    resent.record(1, Some(&seg(1000, 100, 1)));
+    let total = resent.take_total().expect("two segments reported");
+    assert_eq!(total.audio_duration_ms, Some(3000));
+    assert_eq!(total.inference_count, Some(3));
+    assert!(resent.take_total().is_none(), "taken, nothing is left");
+
+    let mut partial = SegmentMetrics::default();
+    partial.record(0, Some(&seg(1000, 100, 1)));
+    partial.record(1, Some(&seg(1000, 100, 1).with_inference_count(None)));
+    partial.record(2, None);
+    let total = partial.take_total().expect("two segments reported");
+    assert_eq!(total.inference_count, None);
+    assert_eq!(total.audio_duration_ms, Some(2000));
+
+    assert!(SegmentMetrics::default().take_total().is_none());
+}

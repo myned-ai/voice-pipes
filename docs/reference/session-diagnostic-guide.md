@@ -81,8 +81,9 @@ Audio Reaches Client / Speaker
 |---|---|---|---|---|
 | `endpointing_ms` | `ms` | Engine | Wall time from user's last speech frame to turn commit. Composed of `silence_timeout_ms` + recognizer finalization. | $\le 500$ ms |
 | `processing_ms` | `ms` | Engine | End of speech handed to the recogniser $\to$ final transcript. `null` when the final came first (`processing_missing_reason`). | $\le 800$ ms |
-| `stt_effective_latency_ms` | `ms` | Engine | User-felt STT delay: `endpointing_ms` plus any post-silence decoding wait. | $\le 600$ ms |
-| `stt_audio_duration_ms` | `ms` | Engine | Total audio length captured for the turn. | N/A |
+| `turn_end_trigger` | raw | Engine | What ended the turn: `timeout` (the silence timeout ran out, so `endpointing_ms` is the configured wait) or `detector` (a provider's end-of-turn signal or a model's judgement came first). | N/A |
+| `stt_effective_latency_ms` | `ms` | Provider | Per-step streaming latency the provider's configuration implies: `stt_algorithmic_delay_ms` $\times$ (1 + 1/`stt_rtfx`). A property of the configuration, not a wait measured on the turn; what the caller waited is `endpointing_ms`. | N/A |
+| `stt_audio_duration_ms` | `ms` | Engine | Audio handed to the recogniser for the turn, over all of its speech segments. | N/A |
 | `stt_rtfx` | ratio | Provider | Audio duration $\div$ inference compute time (higher is faster). | $\ge 5.0\times$ |
 
 ### 3.2 Language Model (`llm`)

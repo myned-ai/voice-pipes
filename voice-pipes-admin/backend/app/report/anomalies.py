@@ -69,24 +69,46 @@ _PROXY_TTFB_ANCHOR = "input_transcript_proxy"
 # Owner of an endpointing breach that the configured silence wait explains.
 _TURN_DETECTION = "turn_detection"
 
+# `stt.turn_end_trigger`: what the engine recorded as ending the turn.
+_TRIGGER_TIMEOUT = "timeout"
+_TRIGGER_DETECTOR = "detector"
+
 
 def _endpointing_attribution(
     observed: float,
     target: float,
     silence_timeout_ms,
     turn_detection_mode: str | None = None,
+    turn_end_trigger: str | None = None,
 ) -> tuple[str | None, str]:
     """Who owns an `endpointing_ms` breach, and the sentence that says why.
 
     `endpointing_ms` is the wait between the speaker stopping and the turn
-    committing. In `silence` mode (or legacy captures where mode is unknown),
-    the pipeline waits `silence_timeout_ms` of silence before it will call a
-    turn finished; in `provider` or `smart` mode, `silence_timeout_ms` is a
-    fallback ceiling rather than a fixed floor, so it must not be blamed as a
-    minimum wait.
+    committing. `turn_end_trigger` is the engine's record of what ended the
+    turn, and settles it in any mode: on "timeout" the turn waited out
+    `silence_timeout_ms`, so the wait is the configured one; on "detector" a
+    provider's signal or a model's judgement ended it, and no setting set
+    the wait.
+
+    Captures written before the engine recorded the trigger are judged on the
+    mode: in `silence` mode (or where the mode is unknown too) the pipeline
+    waits `silence_timeout_ms` of silence before it will call a turn
+    finished; in any other mode that timeout is a fallback ceiling rather
+    than a fixed floor, so it is not blamed as a minimum wait.
     """
     default = "VAD endpointing took longer than target (slow turn-taking)"
-    if turn_detection_mode is not None and turn_detection_mode != "silence":
+    if turn_end_trigger == _TRIGGER_DETECTOR:
+        return None, (
+            f"the turn detector ended the turn {float(observed):.0f} ms after the "
+            f"speaker stopped, on its own judgement and not on the silence timeout "
+            f"-- the wait is the detector's (or the recogniser's that feeds it), "
+            f"not a configured one"
+        )
+    if (
+        turn_end_trigger != _TRIGGER_TIMEOUT
+        and turn_detection_mode is not None
+        and turn_detection_mode != "silence"
+    ):
         return None, default
     if (
         not isinstance(silence_timeout_ms, (int, float))
@@ -667,6 +689,7 @@ def _detect_anomalies(
                     targets["endpointing_ms"],
                     stt.get("silence_timeout_ms"),
                     turn_detection_mode=turn_detection_mode,
+                    turn_end_trigger=stt.get("turn_end_trigger"),
                 )
                 add("stt.endpointing_high", stt["endpointing_ms"], targets["endpointing_ms"],
                     why, component=owner)

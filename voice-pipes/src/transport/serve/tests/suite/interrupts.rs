@@ -344,6 +344,8 @@ async fn back_to_back_utterance_cancels_in_flight_turn() {
         confidence: None,
         stt_latency: None,
         stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: crate::pipeline::UtteranceSource::Audio,
         endpointing_latency: None,
         inference_metrics: None,

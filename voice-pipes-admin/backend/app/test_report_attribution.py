@@ -91,6 +91,51 @@ class EndpointingAttributionTests(unittest.TestCase):
                 self.assertIn("slow turn-taking", why)
 
 
+    def test_a_recorded_timeout_owns_the_wait_whatever_the_mode(self):
+        # `layered` with a recogniser that sends no end-of-turn signal waits
+        # out the timeout exactly as `silence` does. The engine recorded that
+        # the timeout ended the turn, so the mode is not guessed at.
+        for mode in ("layered", "provider", "smart", "silence", None):
+            with self.subTest(mode=mode):
+                owner, why = _endpointing_attribution(
+                    1074.0, 500.0, 1000.0, turn_detection_mode=mode, turn_end_trigger="timeout",
+                )
+                self.assertEqual(owner, "turn_detection")
+                self.assertIn("1000 ms of silence", why)
+                self.assertIn("added 74 ms", why)
+
+    def test_a_recorded_timeout_does_not_excuse_a_late_recogniser(self):
+        owner, why = _endpointing_attribution(
+            2300.0, 500.0, 1000.0, turn_detection_mode="layered", turn_end_trigger="timeout",
+        )
+        self.assertIsNone(owner)
+        self.assertIn("1300 ms after", why)
+
+    def test_a_turn_the_detector_ended_is_never_the_timeouts(self):
+        # Even in `silence` mode's arithmetic this would go to the setting;
+        # the engine says the timeout did not end this turn.
+        for mode in ("layered", "provider", "smart", "silence", None):
+            with self.subTest(mode=mode):
+                owner, why = _endpointing_attribution(
+                    744.0, 500.0, 700.0, turn_detection_mode=mode, turn_end_trigger="detector",
+                )
+                self.assertIsNone(owner)
+                self.assertIn("not on the silence timeout", why)
+
+    def test_the_trigger_reaches_the_anomaly_from_the_capture(self):
+        from .captures.reader import project_snapshot_metrics
+
+        snapshot = {"components": [{
+            "name": "stt", "kind": "stt", "latency_ms": 188,
+            "extras": {"processing_ms": 188, "processing_anchor": "end_of_speech",
+                       "endpointing_ms": 1074, "turn_end_trigger": "timeout"},
+        }]}
+        self.assertEqual(project_snapshot_metrics(snapshot)["stt_turn_end_trigger"], "timeout")
+        self.assertIsNone(project_snapshot_metrics({"components": [{
+            "name": "stt", "kind": "stt", "extras": {"endpointing_ms": 1074},
+        }]})["stt_turn_end_trigger"])
+
+
 class VerdictNamesTheRealCauseTests(unittest.TestCase):
     def _verdict(self, turns, model="v2"):
         return _compute_verdict(turns, [], _graded(turns), {"stt": {"model": "parakeet-tdt-v3"}},

@@ -54,6 +54,8 @@ pub(crate) async fn inject_text_utterance(
         confidence: None,
         stt_latency: None,
         stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: crate::pipeline::UtteranceSource::Text,
         endpointing_latency: None,
         inference_metrics: None,

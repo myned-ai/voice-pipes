@@ -29,8 +29,8 @@ pub use metrics::{
 pub use speculative::{SpeculativeCommitResult, SpeculativeSessionManager};
 pub use types::{
     AudioChunk, AudioLedger, AudioLedgerEntry, BargeInSettings, CaptionMeta, PipelineTurn,
-    SharedTurnState, SttLatencyMissing, TurnState, Utterance, UtteranceSource, WordTiming,
-    get_turn_state, new_turn_state, set_turn_state,
+    SharedTurnState, SttLatencyMissing, TurnEndTrigger, TurnState, Utterance, UtteranceSource,
+    WordTiming, get_turn_state, new_turn_state, set_turn_state,
 };
 
 pub use annotate::{

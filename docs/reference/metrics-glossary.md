@@ -28,11 +28,12 @@ this page is the short version.
 | `processing_anchor` | `raw` | `engine` | `end_of_speech_sent` → `end_of_speech_sent` | Start anchor of processing_ms: end_of_speech. Absent on captures written when it started at the turn's first audio |
 | `processing_missing_reason` | `raw` | `engine` | `final_transcript` → `final_transcript` | Why processing_ms is null on a spoken turn (final_preceded_commit: the recogniser finalised before the engine signalled the end of speech) |
 | `endpointing_ms` | `ms` | `engine` | `last_speech_frame` → `turn_commit` | VAD hangover silence and configured silence_timeout_ms |
-| `stt_audio_duration_ms` | `ms` | `engine` | `turn_start` → `turn_commit` | Total audio duration consumed by the STT stage |
-| `stt_rtfx` | `ratio` | `provider` | `turn_start` → `final_transcript` | Audio duration divided by inference wall time (higher is faster) |
-| `stt_algorithmic_delay_ms` | `ms` | `provider` | `audio_chunk_timestamp` → `encoder_window_end` | Lookahead / chunking delay inherent to model architecture |
-| `stt_effective_latency_ms` | `ms` | `engine` | `last_speech_frame` → `final_transcript` | What the user waits for: endpointing silence plus processing time |
-| `stt_inference_count` | `count` | `provider` | `turn_start` → `turn_commit` | Number of encoder passes or streaming inference steps |
+| `turn_end_trigger` | `raw` | `engine` | `turn_commit` → `turn_commit` | What ended the turn: timeout (the silence timeout ran out, so endpointing_ms is the configured wait) or detector (a provider's end-of-turn signal or a model's judgement came first) |
+| `stt_audio_duration_ms` | `ms` | `engine` | `turn_start` → `turn_commit` | Engine-counted audio handed to the recogniser for the turn, over all of its speech segments. Silence the VAD withheld and padding added to flush the recogniser are not in it |
+| `stt_rtfx` | `ratio` | `provider` | `turn_start` → `final_transcript` | Provider-reported audio duration divided by inference wall time, over all of the turn's speech segments (higher is faster). null when a segment did not report |
+| `stt_algorithmic_delay_ms` | `ms` | `provider` | `audio_chunk_timestamp` → `encoder_window_end` | Lookahead / chunking delay inherent to model architecture: how long audio waits before a streaming step can decode it. A configuration constant, not a wait measured on the turn |
+| `stt_effective_latency_ms` | `ms` | `provider` | `audio_chunk_timestamp` → `step_result` | Per-step streaming latency the provider's configuration implies at this speed: stt_algorithmic_delay_ms x (1 + 1/stt_rtfx). Not what the caller waited on this turn: that is endpointing_ms, with processing_ms inside it |
+| `stt_inference_count` | `count` | `provider` | `turn_start` → `turn_commit` | Number of encoder passes or streaming inference steps, over all of the turn's speech segments. null when a segment did not report |
 | `stt_streaming_window_ms` | `ms` | `provider` | `window_start` → `window_end` | Buffered audio chunk length fed to streaming inference |
 
 ## Language Model (`kind: "llm"`)

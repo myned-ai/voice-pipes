@@ -551,6 +551,42 @@ impl SttLatencyMissing {
     }
 }
 
+/// What ended a spoken turn.
+///
+/// The names are read by the admin's reports: add one, never respell one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndTrigger {
+    /// The silence timeout ran out (`TurnDecision::ForcedComplete`): the
+    /// wait before the commit is the configured one.
+    Timeout,
+    /// The detector judged the turn finished before any timeout
+    /// (`TurnDecision::LikelyComplete`): a provider's end-of-turn signal or
+    /// a model's prediction.
+    Detector,
+}
+
+impl TurnEndTrigger {
+    /// The trigger a completing `decision` stands for; `None` for one that
+    /// does not end a turn.
+    pub fn of(decision: voice_pipes_sdk::turn::TurnDecision) -> Option<Self> {
+        use voice_pipes_sdk::turn::TurnDecision;
+        match decision {
+            TurnDecision::ForcedComplete => Some(Self::Timeout),
+            TurnDecision::LikelyComplete => Some(Self::Detector),
+            _ => None,
+        }
+    }
+
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Detector => "detector",
+        }
+    }
+}
+
 /// Transcription result passed from STT to LLM.
 #[derive(Debug, Clone, Default)]
 pub struct Utterance {
@@ -564,12 +600,20 @@ pub struct Utterance {
     pub stt_latency: Option<std::time::Duration>,
     /// Why `stt_latency` is `None` on a turn that was spoken.
     pub stt_latency_missing: Option<SttLatencyMissing>,
+    /// How much audio the recogniser was handed for this turn, across all
+    /// of its speech segments. Counted by the engine, the same way for
+    /// every provider. `None` for a turn that was not spoken.
+    pub stt_audio: Option<std::time::Duration>,
+    /// What ended the turn: the silence timeout or the detector's own
+    /// judgement. `None` for a turn that was not spoken.
+    pub turn_end: Option<TurnEndTrigger>,
     /// Where this utterance came from.
     pub source: UtteranceSource,
     /// Time from last speech audio frame to turn-commit decision (VAD silence wait).
     pub endpointing_latency: Option<std::time::Duration>,
-    /// Streaming-inference metrics reported by the STT provider on the
-    /// final result (`RTFx`, algorithmic delay, inference count, ...).
+    /// Streaming-inference metrics reported by the STT provider on its
+    /// finals (`RTFx`, algorithmic delay, inference count, ...), totalled
+    /// over the turn's speech segments.
     /// `None` for text input and providers that don't report.
     pub inference_metrics: Option<crate::stt::InferenceMetrics>,
     /// Monotonic instant when the turn was committed (`stt_task` turn commit,

@@ -64,6 +64,20 @@
         "owner": "engine"
       },
       {
+        "key": "turn_end_trigger",
+        "label": "Turn end trigger",
+        "unit": "raw",
+        "health": {
+          "role": "diagnostic",
+          "direction": "lower_is_better",
+          "on_critical_path": false
+        },
+        "start_anchor": "turn_commit",
+        "end_anchor": "turn_commit",
+        "includes": "What ended the turn: timeout (the silence timeout ran out, so endpointing_ms is the configured wait) or detector (a provider's end-of-turn signal or a model's judgement came first)",
+        "owner": "engine"
+      },
+      {
         "key": "stt_audio_duration_ms",
         "label": "Audio duration",
         "unit": "ms",
@@ -74,7 +88,7 @@
         },
         "start_anchor": "turn_start",
         "end_anchor": "turn_commit",
-        "includes": "Total audio duration consumed by the STT stage",
+        "includes": "Engine-counted audio handed to the recogniser for the turn, over all of its speech segments. Silence the VAD withheld and padding added to flush the recogniser are not in it",
         "owner": "engine"
       },
       {
@@ -88,7 +102,7 @@
         },
         "start_anchor": "turn_start",
         "end_anchor": "final_transcript",
-        "includes": "Audio duration divided by inference wall time (higher is faster)",
+        "includes": "Provider-reported audio duration divided by inference wall time, over all of the turn's speech segments (higher is faster). null when a segment did not report",
         "owner": "provider"
       },
       {
@@ -102,22 +116,22 @@
         },
         "start_anchor": "audio_chunk_timestamp",
         "end_anchor": "encoder_window_end",
-        "includes": "Lookahead / chunking delay inherent to model architecture",
+        "includes": "Lookahead / chunking delay inherent to model architecture: how long audio waits before a streaming step can decode it. A configuration constant, not a wait measured on the turn",
         "owner": "provider"
       },
       {
         "key": "stt_effective_latency_ms",
-        "label": "Effective latency",
+        "label": "Effective step latency",
         "unit": "ms",
         "health": {
           "role": "diagnostic",
           "direction": "lower_is_better",
           "on_critical_path": false
         },
-        "start_anchor": "last_speech_frame",
-        "end_anchor": "final_transcript",
-        "includes": "What the user waits for: endpointing silence plus processing time",
-        "owner": "engine"
+        "start_anchor": "audio_chunk_timestamp",
+        "end_anchor": "step_result",
+        "includes": "Per-step streaming latency the provider's configuration implies at this speed: stt_algorithmic_delay_ms x (1 + 1/stt_rtfx). Not what the caller waited on this turn: that is endpointing_ms, with processing_ms inside it",
+        "owner": "provider"
       },
       {
         "key": "stt_inference_count",
@@ -130,7 +144,7 @@
         },
         "start_anchor": "turn_start",
         "end_anchor": "turn_commit",
-        "includes": "Number of encoder passes or streaming inference steps",
+        "includes": "Number of encoder passes or streaming inference steps, over all of the turn's speech segments. null when a segment did not report",
         "owner": "provider"
       },
       {

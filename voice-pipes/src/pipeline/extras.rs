@@ -41,12 +41,20 @@ pub struct SttExtras {
     /// Last speech frame -> turn-commit decision (VAD silence wait, ms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpointing_ms: Option<u64>,
+    /// What ended the turn: the silence timeout, or the detector's own
+    /// judgement (see [`TurnEndTrigger`](super::types::TurnEndTrigger)).
+    /// It says whether `endpointing_ms` was a configured wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_end_trigger: Option<super::types::TurnEndTrigger>,
 
     // ── Streaming-inference metrics (Microsoft on-device streaming ASR
-    //    paper, arXiv:2604.14493v2  3.2). Populated by providers that
-    //    report `TranscriptionResult::inference_metrics` on the final
-    //    result; absent for providers (e.g. cloud ASR) that don't.
-    /// Total audio duration fed to the provider for this utterance (ms).
+    //    paper, arXiv:2604.14493v2  3.2). Apart from the audio duration,
+    //    populated by providers that report
+    //    `TranscriptionResult::inference_metrics` on their finals, and
+    //    totalled over the turn's speech segments; absent for providers
+    //    (e.g. cloud ASR) that don't.
+    /// Audio the recogniser was handed for this turn, over all of its
+    /// speech segments (ms). Counted by the engine for every provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_audio_duration_ms: Option<u64>,
     /// Real-time factor: `audio_secs` / `inference_wall_secs` (higher = faster).
@@ -58,6 +66,8 @@ pub struct SttExtras {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_algorithmic_delay_ms: Option<u64>,
     /// Effective per-step latency: `algorithmic_delay` x (1 + 1/RTFx) (ms).
+    /// A property of the provider's streaming configuration at this
+    /// speed, not a wait measured on this turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_effective_latency_ms: Option<u64>,
     /// Number of encoder/decoder invocations across the utterance -- catches

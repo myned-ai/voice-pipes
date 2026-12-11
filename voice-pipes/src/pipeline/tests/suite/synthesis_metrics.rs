@@ -128,6 +128,8 @@ async fn run_turn_cancelled_after(
         confidence: None,
         stt_latency: None,
         stt_latency_missing: None,
+        stt_audio: None,
+        turn_end: None,
         source: UtteranceSource::default(),
         endpointing_latency: None,
         inference_metrics: None,

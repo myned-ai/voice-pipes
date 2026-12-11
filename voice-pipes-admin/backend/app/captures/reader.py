@@ -242,6 +242,9 @@ def project_snapshot_metrics(snap: dict | None) -> dict:
         # critical-path-latency model uses it to bound STT's on-path share.
         "stt_rtfx": None,
         "stt_audio_duration_ms": None,
+        # What ended the turn: "timeout" | "detector". Absent on captures
+        # written before the engine recorded it.
+        "stt_turn_end_trigger": None,
         # Who opened the turn: "user" (default; absent on old captures) or
         # "agent" (out-of-turn speech — idle prompts, filler follow-ups).
         # Agent turns have no user-utterance anchor: they carry no STT
@@ -297,6 +300,8 @@ def project_snapshot_metrics(snap: dict | None) -> dict:
         out["stt_processing_anchor"] = ex.get("processing_anchor")
         out["stt_processing_missing_reason"] = ex.get("processing_missing_reason")
         out["endpointing_ms"] = _num(ex.get("endpointing_ms"))
+        trigger = ex.get("turn_end_trigger")
+        out["stt_turn_end_trigger"] = trigger if isinstance(trigger, str) and trigger else None
         out["stt_rtfx"] = _num(ex.get("stt_rtfx"))
         out["stt_audio_duration_ms"] = _num(ex.get("stt_audio_duration_ms"))
     llm = _comp("llm")

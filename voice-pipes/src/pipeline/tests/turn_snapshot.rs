@@ -106,6 +106,31 @@ fn a_spoken_turn_carries_its_recognition_time_and_anchor() {
     assert_eq!(snapshot.stt_latency_ms(), Some(140));
 }
 
+/// The recognition span carries the engine's count of the turn's audio and
+/// what ended the turn; the provider's own audio figure does not stand in
+/// for the count.
+#[test]
+fn the_recognition_span_carries_the_turns_audio_and_what_ended_it() {
+    use crate::pipeline::types::TurnEndTrigger;
+    let utterance = Utterance {
+        stt_audio: Some(ms(9_150)),
+        turn_end: Some(TurnEndTrigger::Timeout),
+        inference_metrics: Some(crate::stt::InferenceMetrics::measured(3.38, ms(170), 4)),
+        ..spoken()
+    };
+    let snapshot = assemble(whole_turn(&utterance, Instant::now()));
+    let stt = span(&snapshot, "stt");
+    assert_eq!(stt.extras["stt_audio_duration_ms"], 9_150);
+    assert_eq!(stt.extras["turn_end_trigger"], "timeout");
+    assert_eq!(stt.extras["stt_inference_count"], 4);
+
+    // Not known is absent, never a zero or a guess.
+    let snapshot = assemble(whole_turn(&spoken(), Instant::now()));
+    let stt = span(&snapshot, "stt");
+    assert!(stt.extras.get("stt_audio_duration_ms").is_none());
+    assert!(stt.extras.get("turn_end_trigger").is_none());
+}
+
 /// A final that came before the end of speech has no recognition time: the
 /// snapshot says why and reports no number, on the span or in its extras.
 #[test]
@@ -113,6 +138,8 @@ fn a_missing_recognition_time_is_absent_with_its_reason_never_zero() {
     let utterance = Utterance {
         stt_latency: None,
         stt_latency_missing: Some(SttLatencyMissing::FinalPrecededCommit),
+        stt_audio: None,
+        turn_end: None,
         ..spoken()
     };
     let snapshot = assemble(whole_turn(&utterance, Instant::now()));
