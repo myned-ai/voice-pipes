@@ -4,6 +4,9 @@
 # lock file, and none of it ships. Run from `voice-pipes/`:
 #
 #   cargo +nightly fuzz run ws_codec
+#
+# CI runs every target nightly (.github/workflows/fuzz.yml); a new target
+# goes in that workflow's matrix as well as in a [[bin]] below.
 [package]
 name = "voice-pipes-fuzz"
 version = "0.0.0"

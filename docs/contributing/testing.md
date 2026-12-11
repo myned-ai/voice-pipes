@@ -104,6 +104,13 @@ Other workflows:
   `tts_benchmark_smoke` suite, the transport codec tests,
   `scripts/benchmark-boundary-check.ps1` (the core stays benchmark-free), and
   vitest and eslint on the TTS benchmark panel components (Node 22).
+- `fuzz.yml`: `cargo fuzz` on the targets in `voice-pipes/fuzz` (today
+  `ws_codec`, the decoder of client WebSocket frames). Ten minutes every night
+  on `main`, starting from the corpus earlier runs built; two minutes on a
+  change to the decoder, a target or the workflow; any length by hand. A
+  crash, hang or runaway allocation fails the job and uploads the input that
+  caused it. Locally: `cargo +nightly fuzz run ws_codec` from `voice-pipes/`
+  (needs `cargo install cargo-fuzz`). It is not a release gate.
 - `docs.yml`, on a push to `main`: builds the mdBook and the SDK rustdoc and
   deploys them to GitHub Pages. It is not a gate.
 - `release.yml`, `publish.yml` and `images.yml` run on a version tag and first

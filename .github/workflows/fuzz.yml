@@ -1,0 +1,115 @@
+name: fuzz
+
+# Fuzzes the decoders that read what a client sends, with `cargo fuzz`
+# (libFuzzer, nightly toolchain). The targets are in `voice-pipes/fuzz`.
+#
+#   - Every night: ten minutes per target, starting from the corpus the
+#     previous runs built up, so coverage accumulates instead of restarting.
+#   - On a change to a fuzzed decoder, a target or this file: two minutes,
+#     enough to catch a panic the change introduced.
+#   - By hand: as long as asked.
+#
+# A crash, a hang or runaway memory fails the job, and the input that did it
+# is uploaded as the `fuzz-artifacts-<target>` artifact. To reproduce it:
+#   cd voice-pipes && cargo +nightly fuzz run <target> <downloaded file>
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: 'Minutes to fuzz each target'
+        required: false
+        default: '10'
+  push:
+    paths:
+      - 'voice-pipes/fuzz/**'
+      - 'voice-pipes/src/transport/ws/**'
+      - 'voice-pipes/src/transport/wire.rs'
+      - '.github/workflows/fuzz.yml'
+  pull_request:
+    paths:
+      - 'voice-pipes/fuzz/**'
+      - 'voice-pipes/src/transport/ws/**'
+      - 'voice-pipes/src/transport/wire.rs'
+      - '.github/workflows/fuzz.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: cargo fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # One entry per file in voice-pipes/fuzz/fuzz_targets.
+        target: [ws_codec]
+    defaults:
+      run:
+        working-directory: voice-pipes
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: ALSA headers (the engine's default features include `audio-device`, which builds cpal)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: nightly
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          # The fuzz crate is its own workspace with its own target directory.
+          workspaces: voice-pipes/fuzz -> target
+      - name: cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: corpus from earlier runs
+        # Saved under a new key every run and restored from the latest, so
+        # each run starts where the last one stopped.
+        uses: actions/cache@v4
+        with:
+          path: voice-pipes/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
+      - name: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          EVENT: ${{ github.event_name }}
+          ASKED_MINUTES: ${{ inputs.minutes }}
+        run: |
+          case "$EVENT" in
+            schedule) minutes=10 ;;
+            workflow_dispatch) minutes="${ASKED_MINUTES:-10}" ;;
+            *) minutes=2 ;;
+          esac
+          case "$minutes" in
+            ''|*[!0-9]*) echo "minutes must be a whole number, got '$minutes'" >&2; exit 2 ;;
+          esac
+          echo "fuzzing $TARGET for $minutes minute(s)"
+          # -max_len: a client frame is small; larger inputs only slow the search.
+          # -timeout: an input that takes this long is a hang.
+          cargo +nightly fuzz run "$TARGET" -- \
+            -max_total_time=$((minutes * 60)) \
+            -max_len=4096 \
+            -timeout=10 \
+            -rss_limit_mb=2048
+      - name: keep the corpus small
+        # Drops inputs that add no coverage, so the cached corpus does not
+        # grow without bound.
+        if: success()
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo +nightly fuzz cmin "$TARGET"
+      - name: upload the failing input
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: voice-pipes/fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
