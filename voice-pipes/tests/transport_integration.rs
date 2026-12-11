@@ -633,3 +633,208 @@ async fn back_to_back_utterances() {
     drop(client);
     let _ = timeout(TEST_TIMEOUT, handle).await;
 }
+
+// ── The order of what a session says ────────────────────────
+//
+// What the client is told, and in which order, when a turn is cut short or
+// the session ends under it. Each trace is the whole control sequence from
+// the turn's start, so a change to the session loop that reorders, drops or
+// repeats a message fails here.
+
+/// The control messages in `messages` as short tokens, in order, with
+/// immediate repeats folded. Audio and chat messages are left out: how many
+/// there are depends on chunking and timing.
+fn control_tokens(messages: &[ServerMessage]) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for message in messages {
+        let ServerMessage::Control(control) = message else {
+            continue;
+        };
+        let token = match control {
+            ServerControl::StateChanged { state } => format!("state:{state:?}").to_lowercase(),
+            ServerControl::ClearAudio { reason, .. } => format!("clear_audio:{reason}"),
+            ServerControl::TurnMetrics { snapshot } => {
+                format!("turn_metrics:interrupted={}", snapshot.interrupted)
+            }
+            ServerControl::Closing { reason } => format!("closing:{reason}"),
+            ServerControl::Error { code, .. } => format!("error:{code}"),
+            _ => continue,
+        };
+        if tokens.last() != Some(&token) {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+/// Read until `pred` matches and return everything read, the match included.
+async fn read_through<F>(
+    client: &voice_pipes::transport::direct::DirectTransport,
+    pred: F,
+) -> Vec<ServerMessage>
+where
+    F: FnMut(&ServerMessage) -> bool,
+{
+    let (last, mut all) = recv_until(client, pred).await;
+    all.push(last);
+    all
+}
+
+fn is_state(message: &ServerMessage, wanted: PipelineState) -> bool {
+    matches!(
+        message,
+        ServerMessage::Control(ServerControl::StateChanged { state }) if *state == wanted
+    )
+}
+
+/// A session whose synthesiser holds every turn open until `release`.
+fn held_session() -> (Arc<TransportState>, Arc<tokio::sync::Notify>) {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let state = test_state_with_tts(
+        heard("A reply that is still being spoken."),
+        fixed_tts().gated(Arc::clone(&release)).named("gated-tts"),
+    );
+    (state, release)
+}
+
+/// Say one utterance and wait until the session is working on it.
+async fn start_a_turn(
+    client: &voice_pipes::transport::direct::DirectTransport,
+) -> Vec<ServerMessage> {
+    send_audio(client, vec![1000; 1600], false).await;
+    send_audio(client, vec![], true).await;
+    read_through(client, |m| is_state(m, PipelineState::Processing)).await
+}
+
+/// A turn the client cancels: the client is told to drop its audio first,
+/// then given the turn's metrics, marked interrupted, and the session
+/// drains and listens again.
+#[tokio::test]
+async fn a_cancelled_turn_is_cleared_measured_and_drained_in_that_order() {
+    let (state, release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), state));
+    handshake(&client).await;
+
+    let mut seen = start_a_turn(&client).await;
+    client
+        .send_client(ClientMessage::Control(ClientControl::Cancel))
+        .await
+        .unwrap();
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Draining)).await);
+    let utterance_id = pick_server_utterance_id(0, &seen).unwrap_or(1);
+    client
+        .send_client(ClientMessage::Control(ClientControl::PlaybackComplete {
+            utterance_id,
+        }))
+        .await
+        .unwrap();
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Listening)).await);
+
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:listening",
+            "state:processing",
+            "clear_audio:client_cancel",
+            "turn_metrics:interrupted=true",
+            "state:draining",
+            "state:listening",
+        ]
+    );
+
+    release.notify_waiters();
+    drop(client);
+    let _ = timeout(TEST_TIMEOUT, handle).await;
+}
+
+/// A second utterance while the first turn is still being answered: the
+/// first is cut short and reported interrupted, and the second runs whole.
+#[tokio::test]
+async fn a_new_utterance_supersedes_the_turn_in_flight() {
+    let (state, release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), state));
+    handshake(&client).await;
+
+    let mut seen = start_a_turn(&client).await;
+    send_audio(&client, vec![1000; 1600], false).await;
+    send_audio(&client, vec![], true).await;
+    // The first turn ends, interrupted, while its synthesiser is still
+    // held: nothing but the new utterance can have ended it.
+    seen.extend(
+        read_through(&client, |m| {
+            matches!(m, ServerMessage::Control(ServerControl::TurnMetrics { .. }))
+        })
+        .await,
+    );
+    // Now let the second turn speak.
+    let releaser = {
+        let release = Arc::clone(&release);
+        tokio::spawn(async move {
+            loop {
+                release.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Draining)).await);
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:listening",
+            "state:processing",
+            "turn_metrics:interrupted=true",
+            "state:speaking",
+            "turn_metrics:interrupted=false",
+            "state:draining",
+        ]
+    );
+
+    releaser.abort();
+    drop(client);
+    let _ = timeout(TEST_TIMEOUT, handle).await;
+}
+
+/// The worker shuts down while a turn is being answered: the client is
+/// told why, and the session ends without waiting for the turn.
+#[tokio::test]
+async fn a_shutdown_mid_turn_closes_the_session_with_its_reason() {
+    let (state, release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), Arc::clone(&state)));
+    handshake(&client).await;
+
+    let _ = start_a_turn(&client).await;
+    state.shutdown.cancel();
+    let seen = read_through(&client, |m| {
+        matches!(m, ServerMessage::Control(ServerControl::Closing { .. }))
+    })
+    .await;
+    assert_eq!(control_tokens(&seen), ["closing:worker_shutdown"]);
+    timeout(TEST_TIMEOUT, handle)
+        .await
+        .expect("the session ends on shutdown though the turn is held open")
+        .expect("the session task does not panic");
+    assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
+    release.notify_waiters();
+}
+
+/// The client goes away while a turn is being answered: the session ends
+/// and gives its slot back, though the synthesiser never finishes.
+#[tokio::test]
+async fn a_client_that_leaves_mid_turn_frees_its_session() {
+    let (state, _release) = held_session();
+    let (client, server) = channel_pair();
+    let handle = tokio::spawn(run_session(Box::new(server), Arc::clone(&state)));
+    handshake(&client).await;
+
+    let _ = start_a_turn(&client).await;
+    assert_eq!(state.active_sessions.load(Ordering::Relaxed), 1);
+    drop(client);
+    timeout(TEST_TIMEOUT, handle)
+        .await
+        .expect("the session ends when its client leaves mid-turn")
+        .expect("the session task does not panic");
+    assert_eq!(state.active_sessions.load(Ordering::Relaxed), 0);
+}

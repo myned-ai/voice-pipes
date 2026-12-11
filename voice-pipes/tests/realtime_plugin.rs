@@ -31,7 +31,9 @@ use voice_pipes::sdk::{BuildContext, ConfigError};
 use voice_pipes::transport::direct::{DirectTransport, channel_pair};
 use voice_pipes::transport::serve::{TransportState, run_session};
 use voice_pipes::transport::session_store::{SessionStore, SessionStoreConfig};
-use voice_pipes::transport::{ClientControl, ClientMessage, ServerControl, ServerMessage};
+use voice_pipes::transport::{
+    ClientControl, ClientMessage, PipelineState, ServerControl, ServerMessage,
+};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(60);
 const RATE: u32 = 16_000;
@@ -129,6 +131,7 @@ impl RealtimeProtocol for LoopbackProtocol {
                 token: Secret::new(text("token")),
             }],
             Some("go_away") => vec![RealtimeEvent::GoingAway { time_left: None }],
+            Some("speech_started") => vec![RealtimeEvent::InputSpeechStarted],
             _ => Vec::new(),
         }
     }
@@ -391,8 +394,15 @@ async fn next_message(client: &DirectTransport) -> ServerMessage {
 /// Open a session on `config` and wait until it listens: audio sent while
 /// the provider connection opens is dropped.
 async fn open_session(config: PipelineConfig) -> (DirectTransport, tokio::task::JoinHandle<()>) {
+    open_session_on(state(config)).await
+}
+
+/// [`open_session`] on a state the test keeps a hold of.
+async fn open_session_on(
+    state: Arc<TransportState>,
+) -> (DirectTransport, tokio::task::JoinHandle<()>) {
     let (client, server) = channel_pair();
-    let session = tokio::spawn(run_session(Box::new(server), state(config)));
+    let session = tokio::spawn(run_session(Box::new(server), state));
     client
         .send_client(ClientMessage::Control(ClientControl::Configure(
             voice_pipes::transport::SessionConfig {
@@ -682,4 +692,229 @@ async fn a_refused_resumption_starts_a_fresh_session() {
         "{errors:?}"
     );
     session.abort();
+}
+
+// ── The order of what a session says ────────────────────────
+//
+// What the client is told, and in which order, over a whole turn and when
+// one is cut short or the session ends under it. Each trace is the whole
+// control sequence from the caller's speech on, so a change to the session
+// loop that reorders, drops or repeats a message fails here.
+
+/// The control messages in `messages` as short tokens, in order, with
+/// immediate repeats folded. Audio and chat messages are left out: how many
+/// there are depends on chunking and timing.
+fn control_tokens(messages: &[ServerMessage]) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    for message in messages {
+        let ServerMessage::Control(control) = message else {
+            continue;
+        };
+        let token = match control {
+            ServerControl::StateChanged { state } => format!("state:{state:?}").to_lowercase(),
+            ServerControl::ClearAudio { reason, .. } => format!("clear_audio:{reason}"),
+            ServerControl::TurnMetrics { snapshot } => {
+                format!("turn_metrics:interrupted={}", snapshot.interrupted)
+            }
+            ServerControl::Closing { reason } => format!("closing:{reason}"),
+            ServerControl::Error { code, .. } => format!("error:{code}"),
+            _ => continue,
+        };
+        if tokens.last() != Some(&token) {
+            tokens.push(token);
+        }
+    }
+    tokens
+}
+
+/// Read until `wanted` matches and return everything read, the match
+/// included.
+async fn read_through(
+    client: &DirectTransport,
+    wanted: impl Fn(&ServerMessage) -> bool,
+) -> Vec<ServerMessage> {
+    let mut seen = Vec::new();
+    loop {
+        let message = next_message(client).await;
+        let done = wanted(&message);
+        seen.push(message);
+        if done {
+            return seen;
+        }
+    }
+}
+
+fn is_state(message: &ServerMessage, wanted: PipelineState) -> bool {
+    matches!(
+        message,
+        ServerMessage::Control(ServerControl::StateChanged { state }) if *state == wanted
+    )
+}
+
+/// The vendor hears the caller and answers with one whole spoken reply.
+fn one_spoken_turn(_conn: usize, frame: &serde_json::Value, first_audio: bool) -> Vec<Reply> {
+    if frame["type"] == "session" {
+        return vec![Reply::Send(serde_json::json!({ "type": "ready" }))];
+    }
+    if !first_audio {
+        return Vec::new();
+    }
+    let mut replies = vec![Reply::Send(
+        serde_json::json!({ "type": "transcript", "text": "what time is it" }),
+    )];
+    replies.extend(spoken_reply());
+    replies
+}
+
+/// The vendor starts a spoken reply and does not finish it.
+fn a_reply_left_open(_conn: usize, frame: &serde_json::Value, first_audio: bool) -> Vec<Reply> {
+    if frame["type"] == "session" {
+        return vec![Reply::Send(serde_json::json!({ "type": "ready" }))];
+    }
+    if !first_audio {
+        return Vec::new();
+    }
+    let audio = encode_pcm16_b64(&vec![1_000_i16; 3_200]);
+    vec![
+        Reply::Send(serde_json::json!({ "type": "transcript", "text": "tell me a story" })),
+        Reply::Send(serde_json::json!({ "type": "started" })),
+        Reply::Send(serde_json::json!({ "type": "audio", "data": audio })),
+    ]
+}
+
+/// The vendor starts a spoken reply and then hears the caller talk over it.
+fn a_reply_talked_over(conn: usize, frame: &serde_json::Value, first_audio: bool) -> Vec<Reply> {
+    let mut replies = a_reply_left_open(conn, frame, first_audio);
+    if first_audio {
+        replies.push(Reply::Send(serde_json::json!({ "type": "speech_started" })));
+    }
+    replies
+}
+
+/// Open a session at a vendor answering by `script`, have the caller speak,
+/// and return once the reply's first audio has reached the client, with what
+/// was read on the way.
+async fn session_mid_reply(
+    script: Script,
+) -> (
+    Arc<TransportState>,
+    DirectTransport,
+    tokio::task::JoinHandle<()>,
+    Recorded,
+    Vec<ServerMessage>,
+) {
+    register();
+    let (url, recorded) = start_vendor(script).await;
+    let state = state(config(&url));
+    let (client, session) = open_session_on(Arc::clone(&state)).await;
+    speak_after_handshake(&client, &recorded).await;
+    let seen = read_through(
+        &client,
+        |m| matches!(m, ServerMessage::Audio(chunk) if !chunk.samples.is_empty()),
+    )
+    .await;
+    (state, client, session, recorded, seen)
+}
+
+/// A whole spoken turn: the session speaks, reports the turn, and listens
+/// again once the vendor says the reply is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spoken_turn_is_spoken_reported_and_listened_after() {
+    let (_state, client, session, _recorded, mut seen) = session_mid_reply(one_spoken_turn).await;
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Listening)).await);
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:speaking",
+            "turn_metrics:interrupted=false",
+            "state:listening",
+        ]
+    );
+    session.abort();
+}
+
+/// The client cancels a reply that is still coming: the client is told to
+/// drop its audio, the turn is reported interrupted, the session listens
+/// again, and the vendor is told to stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_reply_is_cleared_and_reported_and_the_vendor_told() {
+    let (_state, client, session, recorded, mut seen) = session_mid_reply(a_reply_left_open).await;
+    client
+        .send_client(ClientMessage::Control(ClientControl::Cancel))
+        .await
+        .expect("cancel");
+    seen.extend(read_through(&client, |m| is_state(m, PipelineState::Listening)).await);
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:speaking",
+            "clear_audio:client_cancel",
+            "turn_metrics:interrupted=true",
+            "state:listening",
+        ]
+    );
+    let frames = wait_for_frame(&recorded, |f| f["type"] == "cancel").await;
+    assert!(frames.iter().any(|f| f["type"] == "cancel"), "{frames:?}");
+    session.abort();
+}
+
+/// The caller talks over a reply: the client is told to drop its audio, the
+/// turn is reported interrupted, and the session takes up the new speech.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_the_caller_talks_over_is_cleared_and_reported() {
+    register();
+    let (url, recorded) = start_vendor(a_reply_talked_over).await;
+    let (client, session) = open_session(config(&url)).await;
+    speak_after_handshake(&client, &recorded).await;
+    // Not through the reply's audio: the interruption may silence it before
+    // it is sent on.
+    let seen = read_through(&client, |m| is_state(m, PipelineState::Processing)).await;
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:speaking",
+            "clear_audio:server_vad",
+            "turn_metrics:interrupted=true",
+            "state:processing",
+        ]
+    );
+    session.abort();
+}
+
+/// The worker shuts down while a reply is coming: the client is told why,
+/// and the session ends and gives its slot back without waiting for the
+/// vendor to finish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_mid_reply_closes_the_session_with_its_reason() {
+    let (state, client, session, _recorded, mut seen) = session_mid_reply(a_reply_left_open).await;
+    state.shutdown.cancel();
+    seen.extend(
+        read_through(&client, |m| {
+            matches!(m, ServerMessage::Control(ServerControl::Closing { .. }))
+        })
+        .await,
+    );
+    assert_eq!(
+        control_tokens(&seen),
+        ["state:speaking", "closing:worker_shutdown"]
+    );
+    timeout(TEST_TIMEOUT, session)
+        .await
+        .expect("the session ends on shutdown though the reply is open")
+        .expect("the session task does not panic");
+    assert_eq!(state.active_sessions.load(Ordering::SeqCst), 0);
+}
+
+/// The client goes away while a reply is coming: the session ends and
+/// gives its slot back, though the vendor never finishes the reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_leaves_mid_reply_frees_its_session() {
+    let (state, client, session, _recorded, _seen) = session_mid_reply(a_reply_left_open).await;
+    assert_eq!(state.active_sessions.load(Ordering::SeqCst), 1);
+    drop(client);
+    timeout(TEST_TIMEOUT, session)
+        .await
+        .expect("the session ends when its client leaves mid-reply")
+        .expect("the session task does not panic");
+    assert_eq!(state.active_sessions.load(Ordering::SeqCst), 0);
 }
