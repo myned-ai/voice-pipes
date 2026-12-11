@@ -75,6 +75,29 @@ Each item names the place, the fix and the test. ✅ marks an item done on this 
 | 4.8 | Narrow the public surface to `pub(crate)` where nothing outside uses it; move `commands/` and the wizard to `voice-pipes-cli` (separate change, touches the CLI and bench). **First step done:** the 200 `pub` items in 24 files that no path from the crate root reaches (the compiler's `unreachable_pub`, hand-written code only) are `pub(crate)`. **Open:** items that are reachable and that nothing outside uses, which needs a decision on what the library's API is; and the move of `commands/` and the wizard |
 | 4.9 ✅ | Doc comments attached to the wrong items (`pipeline/vad.rs`, `tts.rs`, `stt.rs`) |
 
+### 5.1 Plan for 4.1 and the items waiting on it
+
+**Branch:** `refactor/session-structs`. 4.1 moves code and changes no behaviour; the items after it change behaviour and each gets its own pull request.
+
+Rules for the two 4.1 pull requests:
+
+- The session tests are not edited. They drive whole sessions through `run_session` (`transport/serve/tests/suite`, `tests/transport_integration.rs`, `tests/realtime_plugin.rs`) and must pass as they are.
+- A loop arm that no test drove gets a test first, written against the old loop: `tests/suite/loop_arms.rs` (link, timing and playback reports; direct synthesis; a refused audio injection; summary before `Closing`).
+- The order of the `select!` arms and its `biased;` stay as they are. No `.await` moves from an arm's body into the future the `select!` polls, so nothing becomes cancellable that was not.
+- Side effects during setup keep their order (quality reporter, setup drain, text processors, agent binding, annotators, audio pipeline, TTS session, drain hand-back, `Listening`, warm-ups).
+- Each new function is under the 100-line rule, and `run_session_inner` / `run_realtime_session_inner` leave `LONG_FUNCTIONS`.
+
+| Task | What changes | How it is checked |
+|---|---|---|
+| **4.1a Classic runner** | `ClassicSession` owns what `run_session_inner` held in about 55 locals. `open()` builds it in the stages setup already has; `run()` is the `select!` with one `self.on_*()` per arm; `close()` is the teardown. `ClassicSessionContext` stays as the borrowed view the handlers are written on and is built by one method instead of the macro, so handlers and the test bed are untouched | The unedited session tests; `loop_arms.rs`; clippy in the three configurations; `workspace_rules`; the benchmarks of 5.1 show no change per frame |
+| **4.1b Realtime runner** | The same for `RealtimeSession` (35 uses of the macro). Second pull request | The unedited realtime tests and `tests/realtime_plugin.rs`; a test first for any arm found undriven |
+| **4.1c One struct** | Fold `ClassicSessionContext` into `ClassicSession` so handlers are methods on the session, and the test bed builds a session. Only after 4.1a and 4.1b have been in `main` without regressions, because it is the step that edits tests | Test bed changed in a commit of its own, before the handlers move |
+| **4.2 `TurnPhase`** | One enum for what the flags encode together (`current_cancel.is_some()`, `metrics_emitted`, `eou_sent`, `going_away`, `kick_pending`). First a table of every combination the flags reach today and the phase each maps to; a combination that cannot be named is a finding | A test per transition; a property test that drives random event orders and asserts the session never holds two turns |
+| **4.4 rest** | Mic-capture flush and post-terminal drain as shared helpers, called from the `on_*` methods of both sessions | Existing tests for both paths; one test per helper |
+| **4.5 rest** | `run()` returns `Result<SessionEnd, SessionError>` (`thiserror`) instead of a tuple with `anyhow::Error`; the caller matches on why a session ended | Tests that each ending (client closed, shutdown, missing provider, setup failure, drain panic) yields its variant |
+| **5.5 rest** | The context is no longer rebuilt for every frame: four `Arc`/`Option` clones per inbound audio frame go away with the macro. Measured before and after with the 5.1 benchmarks; kept only if it shows | Benchmark numbers in this table |
+| **5.6 rest** | The 500 ms `collect_metrics` wait leaves the loop: the turn's ending becomes a phase of 4.2 that the loop passes through while it keeps carrying audio, barge-ins and pings, and history truncation runs when the metrics arrive or the grace ends. Depends on 4.2 | A test with a turn whose metrics never arrive: a ping sent during the grace is answered within 50 ms |
+
 ## 6. Phase 5 — Performance
 
 | # | Item |
