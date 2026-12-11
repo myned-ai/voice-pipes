@@ -56,9 +56,13 @@ pub fn factory() -> Box<dyn TurnDetectorFactory> {
     Box::new(SmartTurnFactory)
 }
 
-/// Numerically-stable logistic sigmoid for the single completion logit.
-fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+/// The v3.2 scalar already includes sigmoid. Only out-of-range scores need it.
+fn scalar_probability(score: f32) -> f32 {
+    if (0.0..=1.0).contains(&score) {
+        score
+    } else {
+        1.0 / (1.0 + (-score).exp())
+    }
 }
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
@@ -158,12 +162,10 @@ impl CompletionModel for OnnxModel {
             .try_extract_tensor::<f32>()
             .map_err(|e| anyhow::anyhow!("smart-turn extract output: {e}"))?;
 
-        // Smart Turn v3 emits a single completion LOGIT -> sigmoid. (Older
-        // two-class exports emit [incomplete, complete] logits -> softmax over
-        // the last two.)
+        // Two-class exports emit [incomplete, complete] logits.
         Ok(match *data {
             [] => 0.0,
-            [logit] => sigmoid(logit),
+            [score] => scalar_probability(score),
             [.., a, b] => {
                 let m = a.max(b);
                 let ea = (a - m).exp();

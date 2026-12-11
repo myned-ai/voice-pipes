@@ -8,6 +8,10 @@ migration note.
 
 ## [Unreleased]
 
+### Fixed
+
+- Smart Turn v3.2 uses the model's completion probability directly, so a mid-sentence pause can score below the default 0.5 threshold.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

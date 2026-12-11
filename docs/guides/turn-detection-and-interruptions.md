@@ -35,8 +35,9 @@ difference is worth understanding before you pick between them.
 ### Smart Turn
 
 `mode = "smart"` runs Pipecat's Smart Turn model (about 9 MB ONNX, CPU) on a
-rolling window of the user's speech and commits the turn when it predicts
-completion. The silence timeout becomes the hard fallback, so set it high.
+rolling window of the user's speech. It left-pads short clips to eight seconds,
+normalises the window, and commits when the model's completion probability
+reaches `smart_threshold`. The silence timeout becomes the hard fallback, so set it high.
 
 ```toml
 [turn_detection]

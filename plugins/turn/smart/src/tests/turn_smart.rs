@@ -20,6 +20,15 @@ fn flag() -> Arc<AtomicBool> {
 const LONG_PAUSE: Duration = Duration::from_millis(400);
 
 #[test]
+fn scalar_outputs_preserve_probabilities_and_convert_out_of_range_logits() {
+    for p in [0.0, 0.2, 0.5, 1.0] {
+        assert_eq!(super::scalar_probability(p), p);
+    }
+    assert!((super::scalar_probability(-2.0) - 0.119_203).abs() < 1e-6);
+    assert!((super::scalar_probability(2.0) - 0.880_797).abs() < 1e-6);
+}
+
+#[test]
 fn a_real_pause_with_speech_runs_the_model() {
     let in_flight = flag();
     let claim = claim_inference(
@@ -294,13 +303,10 @@ fn pool_size_and_threads_out_of_range_are_reported() {
     );
 }
 
-/// Load a real export through the factory and ask it about one second of
-/// audio after a pause: the session loads, inference runs, and the answer
-/// is a probability. Skipped unless `VP_SMART_TURN_MODEL` points at a file,
-/// since the model is downloaded separately.
+/// Compare the same spoken sentence partway through and after its final word.
 #[tokio::test]
 #[ignore = "needs the downloaded model: set VP_SMART_TURN_MODEL"]
-async fn a_real_export_loads_and_answers_with_a_probability() {
+async fn a_real_export_distinguishes_partial_and_complete_speech() {
     use voice_pipes_sdk::turn::TurnDetectorFactory;
     let Ok(model) = std::env::var("VP_SMART_TURN_MODEL") else {
         panic!("set VP_SMART_TURN_MODEL to run against a real export")
@@ -311,22 +317,26 @@ async fn a_real_export_loads_and_answers_with_a_probability() {
             &voice_pipes_sdk::BuildContext::new(),
         )
         .expect("the export loads");
-    // A 220 Hz tone stands in for a second of voiced audio.
-    let tone: Vec<i16> = (0..16_000)
-        .map(|i| {
-            let t = f64::from(i) / 16_000.0;
-            #[expect(clippy::cast_possible_truncation, reason = "bounded by the amplitude")]
-            let s = ((t * 220.0 * std::f64::consts::TAU).sin() * 8_000.0) as i16;
-            s
-        })
-        .collect();
-    detector.feed_audio(&tone, 16_000);
-    let result = voice_pipes_sdk::TranscriptionResult::new("hello there", true);
-    let signal = detector.evaluate(&result, Duration::from_millis(600)).await;
-    let p = signal
+    let wav = std::fs::read("../../../voice-pipes/fixtures/mid-sentence-pause.wav").unwrap();
+    let pcm = voice_pipes_sdk::audio::WavStripper::requiring_header()
+        .feed(&wav)
+        .unwrap();
+    let mut framer = voice_pipes_sdk::audio::PcmFramer::new(16_000, 320);
+    let (prefix, rest) = framer.push(&pcm).split_at(24_000); // 1.5 s into the sentence
+    detector.feed_audio(prefix, 16_000);
+    let partial = detector
+        .evaluate(&result("I was thinking"), LONG_PAUSE)
+        .await
         .confidence
-        .expect("the model ran and reported a probability");
-    assert!((0.0..=1.0).contains(&p), "{p}");
+        .unwrap();
+    detector.feed_audio(rest, 16_000);
+    let complete = detector
+        .evaluate(&result("try the other one"), LONG_PAUSE)
+        .await
+        .confidence
+        .unwrap();
+    eprintln!("partial {partial:.4}, complete {complete:.4}");
+    assert!((0.0..0.5).contains(&partial) && (0.5..=1.0).contains(&complete));
 }
 
 // ── The detector over a stub model ───────────────────────────

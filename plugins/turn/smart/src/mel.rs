@@ -6,7 +6,8 @@
 //! `WhisperFeatureExtractor` (`feature_size=80`, `n_fft=400`, hop=160, `chunk_length=8`)
 //! so the features match what the model was trained on:
 //!
-//!   1. right-pad / tail-truncate audio to 128000 samples (8 s)
+//!   1. keep the latest 128000 samples (8 s), left-padding shorter clips with zeros
+//!      and normalising the window by subtracting its mean and dividing by sqrt(variance + 1e-7)
 //!   2. reflect-pad by `n_fft/2` (center=True), periodic Hann window
 //!   3. power spectrum |rfft|^2 over 400-sample frames, hop 160
 //!   4. slaney-normalized mel filterbank (80 mels, 0–8000 Hz)
@@ -62,17 +63,30 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| Tables {
 
 /// Compute Whisper log-mel `input_features` for Smart Turn v3.
 ///
-/// `samples` is 16 kHz mono f32 in `[-1, 1]`; it's right-padded (or tail-
-/// truncated, keeping the most recent audio) to 8 s before extraction. Returns a
+/// `samples` is 16 kHz mono f32 in `[-1, 1]`. The most recent 8 s are
+/// left-padded and normalised before extraction. Returns a
 /// flat `N_MELS * N_FRAMES` buffer in row-major `[mel][frame]` order — i.e. the
 /// `[1, 80, 800]` tensor payload.
 pub fn log_mel_features(samples: &[f32]) -> Vec<f32> {
-    // 1. Fixed 8 s window: recent audio at the front, zero-padded to length
-    //    (WhisperFeatureExtractor padding="max_length"). Keep the tail if longer.
     let (_, src) = samples.split_at(samples.len().saturating_sub(WINDOW_SAMPLES));
-    let mut window_buf = vec![0.0f32; WINDOW_SAMPLES];
-    for (dst, s) in window_buf.iter_mut().zip(src) {
-        *dst = *s;
+    let mut window_buf = Vec::with_capacity(WINDOW_SAMPLES);
+    window_buf.resize(WINDOW_SAMPLES - src.len(), 0.0);
+    window_buf.extend_from_slice(src);
+
+    let mean = window_buf.iter().copied().map(f64::from).sum::<f64>() / WINDOW_SAMPLES as f64;
+    let variance = window_buf
+        .iter()
+        .map(|&s| (f64::from(s) - mean).powi(2))
+        .sum::<f64>()
+        / WINDOW_SAMPLES as f64;
+    let std_dev = (variance + 1e-7).sqrt();
+    for sample in &mut window_buf {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the spectrogram takes f32 samples"
+        )]
+        let normalised = ((f64::from(*sample) - mean) / std_dev) as f32;
+        *sample = normalised;
     }
 
     // 2. center reflect-pad, then the periodic-Hann power spectra.
