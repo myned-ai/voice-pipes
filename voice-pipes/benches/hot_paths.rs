@@ -155,6 +155,51 @@ fn bench_ws_codec(c: &mut Criterion) {
     group.finish();
 }
 
+/// One frame of a speech-to-speech session's audio, each way, as the
+/// engine handles it around a provider's JSON-over-WebSocket protocol.
+///
+/// Up: a coalesced 20 ms microphone frame at 24 kHz becomes base64, then
+/// the provider's append envelope, then the text sent. Down: a 200 ms
+/// audio delta is parsed out of its envelope and decoded to samples. The
+/// envelopes are the shape `OpenAI` Realtime uses; other providers differ
+/// in field names only.
+fn bench_realtime(c: &mut Criterion) {
+    use voice_pipes::sdk::s2s::codec::{decode_pcm16_b64, encode_pcm16_b64};
+
+    const RATE: u32 = 24_000;
+    let up = tone(RATE as usize / 50, RATE);
+    let down = tone(RATE as usize / 5, RATE);
+    let delta = serde_json::json!({
+        "type": "response.output_audio.delta",
+        "response_id": "resp_0123456789abcdef",
+        "item_id": "item_0123456789abcdef",
+        "output_index": 0,
+        "content_index": 0,
+        "delta": encode_pcm16_b64(&down),
+    })
+    .to_string();
+
+    let mut group = c.benchmark_group("realtime");
+    group.throughput(Throughput::Elements(up.len() as u64));
+    group.bench_function("uplink/base64_only/20ms", |b| {
+        b.iter(|| encode_pcm16_b64(black_box(&up)));
+    });
+    group.bench_function("uplink/frame_to_text/20ms", |b| {
+        b.iter(|| {
+            let b64 = encode_pcm16_b64(black_box(&up));
+            serde_json::json!({ "type": "input_audio_buffer.append", "audio": b64 }).to_string()
+        });
+    });
+    group.throughput(Throughput::Elements(down.len() as u64));
+    group.bench_function("downlink/text_to_samples/200ms", |b| {
+        b.iter(|| {
+            let v: serde_json::Value = serde_json::from_str(black_box(&delta)).unwrap();
+            decode_pcm16_b64(v["delta"].as_str().unwrap(), RATE).unwrap()
+        });
+    });
+    group.finish();
+}
+
 /// What the pacer costs per message when it has nothing to hold back: the
 /// burst window is longer than the audio, so every frame goes straight
 /// through and what is left is its bookkeeping and the extra channel hop.
@@ -382,6 +427,7 @@ criterion_group!(
     bench_g711,
     bench_wire,
     bench_ws_codec,
+    bench_realtime,
     bench_pacer,
     bench_tts_turn
 );
