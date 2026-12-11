@@ -117,3 +117,30 @@ fn descriptors_carry_health_semantics() {
         .unwrap();
     assert_eq!(ratio.health.as_ref().unwrap().budget, Some(0.8));
 }
+
+/// Piper's shape: 22.05 kHz audio in chunks that do not end on a whole
+/// millisecond. The total is the audio's length, not each chunk rounded
+/// down and added up (which read 1,318 ms for 1,323 ms of speech).
+#[test]
+fn output_audio_is_the_real_length_when_chunks_end_mid_millisecond() {
+    let mut o = OutputThroughput::default();
+    // 29 chunks of 1,000 samples + one of 183 = 29,183 samples = 1,323.49 ms.
+    for _ in 0..29 {
+        o.on_source_frames(1000, 22_050);
+    }
+    o.on_source_frames(183, 22_050);
+    o.on_emit();
+    assert_eq!(o.audio_ms(), 29_183 * 1000 / 22_050);
+    assert_eq!(o.audio_ms(), 1323);
+    let c = o.finish().expect("audio was received");
+    assert_eq!(c.extras["audio_output_ms"], 1323);
+}
+
+#[test]
+fn output_frames_without_audio_or_rate_count_nothing() {
+    let mut o = OutputThroughput::default();
+    o.on_source_frames(0, 22_050);
+    o.on_source_frames(480, 0);
+    assert!(o.finish().is_none());
+    assert!(o.first_source_instant().is_none());
+}

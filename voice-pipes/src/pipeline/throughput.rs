@@ -49,6 +49,10 @@ pub struct OutputThroughput {
     first_emit: Option<Instant>,
     last_emit: Option<Instant>,
     audio_ms: u64,
+    /// What [`on_source_frames`](Self::on_source_frames) has not yet turned
+    /// into a whole millisecond: `frames x 1000 mod rate`, at `carry_rate`.
+    carry: u64,
+    carry_rate: u32,
 }
 
 impl OutputThroughput {
@@ -62,6 +66,28 @@ impl OutputThroughput {
         self.first_source.get_or_insert(now);
         self.last_source = Some(now);
         self.audio_ms += chunk_audio_ms;
+    }
+
+    /// A chunk of `frames` sample frames at `sample_rate` was received
+    /// (pre-chain). Use this where the chunk's length is known in samples:
+    /// the part of a millisecond a chunk ends on is carried to the next one,
+    /// so the total is the audio's real length and not the sum of each
+    /// chunk rounded down (22.05 kHz audio in 1,024-sample chunks would
+    /// otherwise lose 0.44 ms a chunk, 1 % of the turn).
+    pub fn on_source_frames(&mut self, frames: u64, sample_rate: u32) {
+        if frames == 0 || sample_rate == 0 {
+            return;
+        }
+        if self.carry_rate != sample_rate {
+            self.carry = 0;
+            self.carry_rate = sample_rate;
+        }
+        let now = Instant::now();
+        self.first_source.get_or_insert(now);
+        self.last_source = Some(now);
+        let scaled = self.carry + frames.saturating_mul(1000);
+        self.audio_ms += scaled / u64::from(sample_rate);
+        self.carry = scaled % u64::from(sample_rate);
     }
 
     /// A chunk with audio was handed to the transport (post-chain).

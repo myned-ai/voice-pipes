@@ -538,3 +538,51 @@ async fn a_client_cancel_silences_before_it_cancels_the_synthesiser() {
     assert!(suppressed, "audio was still going out while the cancel ran");
     assert!(cleared, "the client had not been told to flush yet");
 }
+
+/// The TTS task closes every fragment with a chunk of no samples that
+/// repeats the fragment's caption. That chunk is not sent to the client, so
+/// it raises no `caption_emitted`: one event per caption the client got.
+#[tokio::test]
+async fn a_caption_is_reported_once_for_the_chunk_that_carries_it_to_the_client() {
+    use crate::pipeline::events::PipelineEvent;
+    let caption = || crate::pipeline::CaptionMeta {
+        text: "Hello there.".into(),
+        fragment_idx: 0,
+        is_final: true,
+        total_fragment_duration_ms: None,
+        word_timings: None,
+        spoken_text: None,
+        tts_directives: Vec::new(),
+        stripped_directives: Vec::new(),
+    };
+    let mut bed = AgentTestBed::new(vec![]);
+    bed.fake_turn(3, TurnState::Processing);
+    let mut events = bed.pe_tx.subscribe();
+
+    let opening = crate::pipeline::AudioChunk::audio(vec![100i16; 320], 16_000)
+        .with_caption(Some(caption()))
+        .with_utterance_id(3);
+    let closing = crate::pipeline::AudioChunk::audio(vec![], 16_000)
+        .with_caption(Some(caption()))
+        .with_utterance_id(3);
+    {
+        let mut ctx = classic_ctx!(bed);
+        ctx.handle_audio_output(opening, &None, &bed.state).await;
+        ctx.handle_audio_output(closing, &None, &bed.state).await;
+    };
+
+    let mut captions = 0;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, PipelineEvent::CaptionEmitted { .. }) {
+            captions += 1;
+        }
+    }
+    assert_eq!(captions, 1);
+    let mut audio_sent = 0;
+    while let Ok(msg) = bed.out_rx.try_recv() {
+        if matches!(msg, ServerMessage::Audio(_)) {
+            audio_sent += 1;
+        }
+    }
+    assert_eq!(audio_sent, 1, "the closing chunk is not sent to the client");
+}

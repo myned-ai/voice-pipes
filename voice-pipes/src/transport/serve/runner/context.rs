@@ -1424,16 +1424,20 @@ impl ClassicSessionContext<'_> {
 
         self.tracker.record_ttfb(!c.samples.is_empty());
 
-        if let Some(ref caption) = c.caption {
-            let _ = self.pe_tx.send(PipelineEvent::CaptionEmitted {
-                utterance_id: self.tracker.current_utterance_id,
-                fragment_idx: caption.fragment_idx,
-                text: caption.text.clone(),
-            });
-        }
-
         let is_end = c.is_end_of_utterance;
         if !c.samples.is_empty() || is_end {
+            // The event says a caption went to the client, so it is raised
+            // only for a chunk that does. The TTS task also closes each
+            // fragment with a chunk of no samples that repeats the caption;
+            // that one stops here, and counting it reported every caption
+            // twice.
+            if let Some(ref caption) = c.caption {
+                let _ = self.pe_tx.send(PipelineEvent::CaptionEmitted {
+                    utterance_id: self.tracker.current_utterance_id,
+                    fragment_idx: caption.fragment_idx,
+                    text: caption.text.clone(),
+                });
+            }
             // Tee for off-path annotators: the chunk has already been through
             // the inline chain, so annotators see mutated samples. Never blocks.
             self.annotators.offer(&c);

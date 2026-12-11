@@ -141,7 +141,8 @@ impl RealtimeSessionContext<'_> {
             (samples.len() as u64 * 1000) / u64::from(sample_rate)
         };
         // Pre-chain arrival stamp for `source_rtf` (the provider's own pace).
-        turn.output.on_source(duration_ms);
+        turn.output
+            .on_source_frames(samples.len() as u64, sample_rate);
         *self.session_audio_emitted_ms = self.session_audio_emitted_ms.saturating_add(duration_ms);
         // Word-exact alignment: extend
         // the turn's aligned-word ledger and build this chunk's caption
