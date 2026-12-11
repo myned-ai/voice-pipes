@@ -1408,26 +1408,32 @@ export class VoicePipesSessionCore {
         const totalFragmentMs = msg.meta.total_fragment_duration_ms ?? 0;
         const anchorMs = preEnqueueMs;
         if (msg.meta?.caption) {
+          const isMetadataOnlyDurationUpdate = this.webrtcMonitor
+            ? isWebRtcMetaUpdate && totalFragmentMs > 0
+            : msg.samples.length === 0 && totalFragmentMs > 0;
           // Server-authoritative word timings (realtime alignment):
           // the first such caption evicts any estimate-seeded table
           // for this utterance so exact and estimated fragments never
-          // mix.
+          // mix. An update that closes a fragment is not one of those:
+          // it corrects the fragment it closes and leaves the rest.
           if (
+            !isMetadataOnlyDurationUpdate &&
             (msg.meta.caption.word_timings?.length ?? 0) > 0 &&
             !this.authoritativeTimingUtts.has(msg.meta.utteranceId)
           ) {
             this.tables.delete(msg.meta.utteranceId);
             this.authoritativeTimingUtts.add(msg.meta.utteranceId);
           }
-          const isMetadataOnlyDurationUpdate = this.webrtcMonitor
-            ? isWebRtcMetaUpdate && totalFragmentMs > 0
-            : msg.samples.length === 0 && totalFragmentMs > 0;
           if (isMetadataOnlyDurationUpdate) {
             // This is a metadata-only chunk sent at the end of synthesis.
-            // Do not record the caption text again to avoid duplication,
-            // just update the duration.
+            // Do not record the caption text again to avoid duplication:
+            // take the fragment's measured word timings when it has them,
+            // and its measured length otherwise.
             const table = this.tables.get(msg.meta.utteranceId);
-            if (table) {
+            const measured = msg.meta.caption.word_timings ?? [];
+            if (table && measured.length > 0 && captionText.trim().length > 0) {
+              table.replaceLastFragmentTimings(measured, totalFragmentMs);
+            } else if (table) {
               table.updateLastFragmentDuration(totalFragmentMs);
             }
           } else {

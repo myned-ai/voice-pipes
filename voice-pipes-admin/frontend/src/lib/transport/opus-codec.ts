@@ -125,7 +125,7 @@ export class BrowserOpusDecoder<TMeta> {
   private readonly onDecoded: (pcm16: Int16Array, meta: TMeta) => void;
   private readonly onError: (err: Error) => void;
   private readonly metaQueue: TMeta[] = [];
-  private readonly pendingEou: { remainingBefore: number; meta: TMeta }[] = [];
+  private readonly pendingEou: { remainingBefore: number; meta: TMeta; endOfUtterance: boolean }[] = [];
   private timestampUs = 0;
   private closed = false;
 
@@ -185,15 +185,20 @@ export class BrowserOpusDecoder<TMeta> {
     this.decoder = dec;
   }
 
-  decode(packet: Uint8Array, meta: TMeta): void {
+  /** `endOfUtterance` matters only for an empty packet: the server sends
+   *  one at the end of an utterance and one after a caption update that has
+   *  no audio. Only the first ends the audio stream, so only it resets the
+   *  resampler; a reset between two fragments of one utterance would put a
+   *  seam in the audio. */
+  decode(packet: Uint8Array, meta: TMeta, endOfUtterance = true): void {
     if (this.closed || !this.decoder || this.decoder.state !== "configured") return;
     if (packet.byteLength === 0) {
-      // Empty EOU sentinel: deliver strictly after all previously queued Opus
+      // Empty frame: deliver strictly after all previously queued Opus
       // packets have finished decoding.
       if (this.metaQueue.length === 0) {
         this.onDecoded(new Int16Array(0), meta);
       } else {
-        this.pendingEou.push({ remainingBefore: this.metaQueue.length, meta });
+        this.pendingEou.push({ remainingBefore: this.metaQueue.length, meta, endOfUtterance });
       }
       return;
     }
@@ -214,7 +219,7 @@ export class BrowserOpusDecoder<TMeta> {
     }
     while (this.pendingEou.length > 0 && this.pendingEou[0].remainingBefore <= 0) {
       const next = this.pendingEou.shift()!;
-      this.resampler?.reset();
+      if (next.endOfUtterance) this.resampler?.reset();
       this.onDecoded(new Int16Array(0), next.meta);
     }
   }

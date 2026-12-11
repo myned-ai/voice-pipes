@@ -1424,39 +1424,49 @@ impl ClassicSessionContext<'_> {
 
         self.tracker.record_ttfb(!c.samples.is_empty());
 
-        let is_end = c.is_end_of_utterance;
-        if !c.samples.is_empty() || is_end {
-            // The event says a caption went to the client, so it is raised
-            // only for a chunk that does. The TTS task also closes each
-            // fragment with a chunk of no samples that repeats the caption;
-            // that one stops here, and counting it reported every caption
-            // twice.
-            if let Some(ref caption) = c.caption {
-                let _ = self.pe_tx.send(PipelineEvent::CaptionEmitted {
-                    utterance_id: self.tracker.current_utterance_id,
-                    fragment_idx: caption.fragment_idx,
-                    text: caption.text.clone(),
-                });
-            }
-            // Tee for off-path annotators: the chunk has already been through
-            // the inline chain, so annotators see mutated samples. Never blocks.
-            self.annotators.offer(&c);
-            // Same tee for the turn detector's agent channel: a detector that
-            // predicts from both sides needs what the client will hear. The
-            // built-in rule detectors ignore it.
-            if let Some(detector) = self.turn_detector {
-                detector.feed_agent_audio(&c.samples, c.sample_rate);
-            }
-            if let Some(recorder) = self.session_recorder {
-                recorder.record(
-                    crate::audit::SessionAudioSide::Agent,
-                    &c.samples,
-                    c.sample_rate,
-                    c.channels,
-                );
-            }
-            let _ = self.out_tx.send(ServerMessage::Audio(c)).await;
+        // One event per caption. The TTS task closes each fragment with a
+        // chunk of no samples that repeats the caption with what was not
+        // known when the fragment opened (its length, and word timings that
+        // came after the first audio). That is an update to a caption the
+        // client already has, not a second caption.
+        if let Some(ref caption) = c.caption
+            && !c.updates_a_sent_caption()
+        {
+            let _ = self.pe_tx.send(PipelineEvent::CaptionEmitted {
+                utterance_id: self.tracker.current_utterance_id,
+                fragment_idx: caption.fragment_idx,
+                text: caption.text.clone(),
+            });
         }
+
+        let is_end = c.is_end_of_utterance;
+        if c.samples.is_empty() && !is_end {
+            // Nothing to play. A caption still goes to the client: without
+            // it a fragment's final length and late word timings never
+            // arrive. Anything else without samples is dropped as before.
+            if c.caption.is_some() {
+                let _ = self.out_tx.send(ServerMessage::Audio(c)).await;
+            }
+            return;
+        }
+        // Tee for off-path annotators: the chunk has already been through
+        // the inline chain, so annotators see mutated samples. Never blocks.
+        self.annotators.offer(&c);
+        // Same tee for the turn detector's agent channel: a detector that
+        // predicts from both sides needs what the client will hear. The
+        // built-in rule detectors ignore it.
+        if let Some(detector) = self.turn_detector {
+            detector.feed_agent_audio(&c.samples, c.sample_rate);
+        }
+        if let Some(recorder) = self.session_recorder {
+            recorder.record(
+                crate::audit::SessionAudioSide::Agent,
+                &c.samples,
+                c.sample_rate,
+                c.channels,
+            );
+        }
+        let _ = self.out_tx.send(ServerMessage::Audio(c)).await;
 
         if is_end {
             self.finalize_audio_output(client_config, state).await;

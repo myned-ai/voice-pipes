@@ -186,6 +186,20 @@ impl AudioChunk {
         self
     }
 
+    /// Whether this chunk is the update that closes a fragment: no samples,
+    /// and a caption that carries the fragment's measured length. The
+    /// caption itself went out with the fragment's first audio. A fragment
+    /// that produced no audio sends its only caption the same way but
+    /// without a length, and is not an update.
+    #[must_use]
+    pub fn updates_a_sent_caption(&self) -> bool {
+        self.samples.is_empty()
+            && self
+                .caption
+                .as_ref()
+                .is_some_and(|c| c.total_fragment_duration_ms.is_some())
+    }
+
     /// The caption this chunk opens.
     #[must_use]
     pub fn with_caption(mut self, caption: Option<CaptionMeta>) -> Self {

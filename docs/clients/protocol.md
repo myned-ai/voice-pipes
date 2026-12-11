@@ -788,6 +788,8 @@ of each TTS fragment.
 `total_fragment_duration_ms` is optional; present if the backend precalculated the entire fragment duration before starting audio transfer.
 `word_timings` is always present (set to `null` when unavailable) whenever a caption is attached, and populated with word-level alignment when the TTS provider supplies it (e.g. ElevenLabs with timestamps enabled).
 
+**Fragment update.** In a classic (STT, LLM, TTS) session each fragment is closed by a second `audio_meta` with the same `utterance_id`, `fragment_idx` and `text`, followed by a binary audio frame with **no samples**. It carries what was not known when the fragment opened: `total_fragment_duration_ms`, the fragment's measured length, and the complete `word_timings` when the provider timed words after the first audio. Treat it as an update to the caption already shown, not as a new caption: an `audio_meta` with a caption whose audio frame is empty, is not the end of the utterance, and has `total_fragment_duration_ms` set. A fragment that produced no audio sends its one caption the same way without `total_fragment_duration_ms`. Every `audio_meta` is followed by exactly one binary frame, in PCM and in Opus, so a client may pair them in order.
+
 ---
 
 ## 5. Internal pipeline events (`PipelineEvent`)
@@ -817,7 +819,7 @@ They are **not** sent to the client directly. They are consumed by:
 | `barge_in_resolved` | `utterance_id`, `trigger`, `played_ms?`, `retained_text`, `barge_in_rtt_ms?` | Resolved barge-in record, emitted once per interrupted turn after history truncation; supersedes `interrupted` |
 | `history_modified` | `modification` (see below) | Conversation history truncated after interruption |
 | `client_timing` | `utterance_id`, `timing_event`, `client_timestamp_ms` | Client-reported timing forwarded into the pipeline event bus |
-| `caption_emitted` | `utterance_id`, `fragment_idx`, `text` | Caption text emitted for an audio segment |
+| `caption_emitted` | `utterance_id`, `fragment_idx`, `text` | Caption text emitted for an audio segment, once per fragment (the fragment update is not a second caption) |
 | `pipeline_error` | `utterance_id?`, `component`, `message` | A pipeline component reported an error |
 | `turn_metrics_ready` | `utterance_id`, `metrics` (`TurnMetricsSnapshot`) | Per-turn latency breakdown, surfaced after the turn completes |
 

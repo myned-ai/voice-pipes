@@ -78,6 +78,7 @@ where
     use voice_pipes::transport::wire::BinaryHeader;
 
     let mut response_parts: Vec<String> = Vec::new();
+    let mut captions_seen = CaptionsSeen::default();
     let mut turn_metrics: Option<voice_pipes::pipeline::TurnMetricsSnapshot> = None;
     // A pipeline turn is only fully demarcated when we have seen BOTH
     // the `turn_metrics` control envelope (LLM/TTS book-keeping flushed)
@@ -152,7 +153,9 @@ where
                         if let Some(full) = env.payload.get("full_text").and_then(|v| v.as_str()) {
                             response_parts.clear();
                             response_parts.push(full.to_string());
-                        } else if let Some(t) = env.payload.get("text").and_then(|v| v.as_str()) {
+                        } else if let Some(t) = env.payload.get("text").and_then(|v| v.as_str())
+                            && !captions_seen.is_repeat(&env.payload)
+                        {
                             response_parts.push(t.to_string());
                         }
                     }
@@ -331,6 +334,7 @@ where
 
     let mut stt_parts: Vec<String> = Vec::new();
     let mut response_parts: Vec<String> = Vec::new();
+    let mut captions_seen = CaptionsSeen::default();
     let mut turn_metrics: Option<voice_pipes::pipeline::TurnMetricsSnapshot> = None;
     let mut agent_snapshots: Vec<voice_pipes::pipeline::TurnMetricsSnapshot> = Vec::new();
     let mut injection_done = is_text_only;
@@ -430,6 +434,7 @@ where
                                 response_parts.clear();
                                 response_parts.push(full.to_string());
                             } else if let Some(t) = env.payload.get("text").and_then(|v| v.as_str())
+                                && !captions_seen.is_repeat(&env.payload)
                             {
                                 response_parts.push(t.to_string());
                             }
@@ -764,6 +769,29 @@ where
         } else {
             Some(parts.join(""))
         },
+    }
+}
+
+/// Which fragment's caption was taken last.
+///
+/// A classic session sends a fragment's caption twice: with its first audio,
+/// and again as the update that closes it (same `utterance_id` and
+/// `fragment_idx`, the measured length and word timings added). The text is
+/// counted once.
+#[derive(Default)]
+struct CaptionsSeen {
+    last: Option<(u64, u64)>,
+}
+
+impl CaptionsSeen {
+    /// Whether this `audio_meta` payload repeats the fragment seen last.
+    /// A payload without a fragment index is never a repeat.
+    fn is_repeat(&mut self, payload: &serde_json::Value) -> bool {
+        let id = |key: &str| payload.get(key).and_then(serde_json::Value::as_u64);
+        let Some(fragment) = id("utterance_id").zip(id("fragment_idx")) else {
+            return false;
+        };
+        self.last.replace(fragment) == Some(fragment)
     }
 }
 

@@ -439,3 +439,31 @@ fn stale_observer_stamp_is_dropped_at_finish() {
 }
 
 // ── audio gate and response bookkeeping across interrupts ──
+
+/// The session's audio position is the audio sent, not each delta rounded
+/// down to a millisecond and added up: 30 deltas of 1,000 samples at
+/// 22.05 kHz are 1,360 ms, where the rounded sum read 1,350.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sessions_audio_position_does_not_lose_the_part_millisecond_of_each_delta() {
+    let server = MockServer::start(vec![]).await;
+    let proto: Box<dyn RealtimeProtocol> = Box::new(MockRealtimeProtocol::new(server.url()));
+    let mut client = RealtimeClient::connect(proto, 16_000)
+        .await
+        .expect("connect");
+    let (out_tx, _out_rx) = mpsc::channel(100);
+    let (pe_tx, _pe_rx) = broadcast::channel(100);
+    let suppress = SuppressGate::new(Arc::new(AtomicBool::new(false)));
+    let mut s = CtxState::new();
+    {
+        let mut ctx = agent_test_ctx!(s, client, out_tx, pe_tx, suppress);
+        for _ in 0..30 {
+            ctx.handle_provider_audio_delta(vec![1000; 1000], 22_050, None)
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(s.session_audio_ms, 30_000 * 1000 / 22_050);
+    assert_eq!(s.session_audio_ms, 1360);
+    let turn = s.current_turn.as_ref().expect("the turn the audio opened");
+    assert_eq!(turn.audio_emitted_ms(), s.session_audio_ms);
+}

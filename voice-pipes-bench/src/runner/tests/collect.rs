@@ -241,3 +241,15 @@ async fn followup_collection_stops_on_stream_end() {
     assert_eq!(followups.seen, 0);
     assert!(followups.text.is_none());
 }
+
+/// The update that closes a fragment repeats its caption; the text counts once.
+#[test]
+fn a_fragments_closing_update_is_not_a_second_caption() {
+    let caption = |fragment: u64| serde_json::json!({"utterance_id": 1, "fragment_idx": fragment, "text": "Hi."});
+    let mut seen = CaptionsSeen::default();
+    assert!(!seen.is_repeat(&caption(0)));
+    assert!(seen.is_repeat(&caption(0)), "the closing update");
+    assert!(!seen.is_repeat(&caption(1)));
+    assert!(!seen.is_repeat(&serde_json::json!({"utterance_id": 1})));
+    assert!(!seen.is_repeat(&serde_json::json!({"utterance_id": 2, "fragment_idx": 1})));
+}

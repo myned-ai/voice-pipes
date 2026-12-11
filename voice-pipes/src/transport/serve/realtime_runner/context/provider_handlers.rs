@@ -143,7 +143,7 @@ impl RealtimeSessionContext<'_> {
         // Pre-chain arrival stamp for `source_rtf` (the provider's own pace).
         turn.output
             .on_source_frames(samples.len() as u64, sample_rate);
-        *self.session_audio_emitted_ms = self.session_audio_emitted_ms.saturating_add(duration_ms);
+        let turn_audio_before_ms = turn.audio_emitted_ms();
         // Word-exact alignment: extend
         // the turn's aligned-word ledger and build this chunk's caption
         // BEFORE the samples are counted, so offsets anchor at the
@@ -173,6 +173,13 @@ impl RealtimeSessionContext<'_> {
         }
         turn.audio_samples = turn.audio_samples.saturating_add(samples.len() as u64);
         turn.output_sample_rate = Some(sample_rate);
+        // The session's audio position moves by what the turn's own count
+        // moved, so the two cannot drift apart: adding each chunk's length
+        // rounded down to a millisecond would lose up to 1 ms a chunk for
+        // the whole session.
+        *self.session_audio_emitted_ms = self
+            .session_audio_emitted_ms
+            .saturating_add(turn.audio_emitted_ms().saturating_sub(turn_audio_before_ms));
         // The model is audibly speaking again: transcripts are real spoken
         // content from here on — release anything withheld and disarm the
         // post-function-call phantom guard.

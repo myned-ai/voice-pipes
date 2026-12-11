@@ -202,6 +202,27 @@ export class WordTimingTable {
     this.stretchLastFragmentTo(newEndMs);
   }
 
+  /** Replace the most recently appended fragment's words with the timings
+   *  the server measured, keeping the fragment where it starts.  Used when
+   *  the update that closes a fragment carries word timings the opening
+   *  caption did not have (a provider that times its words after the first
+   *  audio), so the estimate made when the fragment opened gives way to the
+   *  real thing.  `durationMs` is the fragment's measured length; the
+   *  fragment ends there or at its last word, whichever is later. */
+  replaceLastFragmentTimings(serverTimings: WordTiming[], durationMs: number): void {
+    if (this.lastFragmentStartMs == null) return;
+    if (this.lastFragmentFirstWordIdx < 0) return;
+    if (serverTimings.length === 0) return;
+    const start = this.lastFragmentStartMs;
+    this.timings.length = this.lastFragmentFirstWordIdx;
+    let span = durationMs > 0 ? durationMs : 0;
+    for (const t of serverTimings) {
+      this.timings.push({ word: t.word, start_ms: t.start_ms + start, end_ms: t.end_ms + start });
+      if (t.end_ms > span) span = t.end_ms;
+    }
+    this.totalDurationMs = start + span;
+  }
+
   /** Convenience: build fragment timings from a `CaptionMeta` and append.
    *
    *  `fragmentDurationMs` from the caller is the duration of the *first audio

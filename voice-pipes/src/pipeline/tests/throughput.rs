@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Duration;
 
 #[test]
 fn output_rtf_and_overhead_math() {
@@ -143,4 +142,18 @@ fn output_frames_without_audio_or_rate_count_nothing() {
     o.on_source_frames(480, 0);
     assert!(o.finish().is_none());
     assert!(o.first_source_instant().is_none());
+}
+
+/// 1,024 samples at 22.05 kHz is 46.44 ms. A processor that takes 46 ms a
+/// chunk keeps up (ratio 0.99); with each chunk rounded down to 46 ms it read
+/// as exactly on budget.
+#[test]
+fn chain_budget_is_taken_against_the_chunks_real_length() {
+    let mut s = ChainStats::default();
+    let chunk = Duration::from_nanos(1024 * 1_000_000_000 / 22_050);
+    for _ in 0..20 {
+        assert!(s.record_audio("grpc", 46, chunk, CallOutcome::Ok).is_none());
+    }
+    let comps = s.components();
+    assert_eq!(comps[0].extras["budget_ratio"], 0.99);
 }

@@ -540,10 +540,11 @@ async fn a_client_cancel_silences_before_it_cancels_the_synthesiser() {
 }
 
 /// The TTS task closes every fragment with a chunk of no samples that
-/// repeats the fragment's caption. That chunk is not sent to the client, so
-/// it raises no `caption_emitted`: one event per caption the client got.
+/// repeats the fragment's caption with its measured length and any word
+/// timings that came after the first audio. The client gets it, as an
+/// update; it is not a second caption, so it raises no `caption_emitted`.
 #[tokio::test]
-async fn a_caption_is_reported_once_for_the_chunk_that_carries_it_to_the_client() {
+async fn a_fragments_closing_caption_reaches_the_client_and_is_reported_once() {
     use crate::pipeline::events::PipelineEvent;
     let caption = || crate::pipeline::CaptionMeta {
         text: "Hello there.".into(),
@@ -563,12 +564,23 @@ async fn a_caption_is_reported_once_for_the_chunk_that_carries_it_to_the_client(
         .with_caption(Some(caption()))
         .with_utterance_id(3);
     let closing = crate::pipeline::AudioChunk::audio(vec![], 16_000)
-        .with_caption(Some(caption()))
+        .with_caption(Some(crate::pipeline::CaptionMeta {
+            total_fragment_duration_ms: Some(20),
+            word_timings: Some(vec![crate::pipeline::WordTiming {
+                word: "Hello".into(),
+                offset_ms: 0,
+                duration_ms: 10,
+            }]),
+            ..caption()
+        }))
         .with_utterance_id(3);
+    // A chunk with neither samples nor a caption is still dropped.
+    let empty = crate::pipeline::AudioChunk::audio(vec![], 16_000).with_utterance_id(3);
     {
         let mut ctx = classic_ctx!(bed);
         ctx.handle_audio_output(opening, &None, &bed.state).await;
         ctx.handle_audio_output(closing, &None, &bed.state).await;
+        ctx.handle_audio_output(empty, &None, &bed.state).await;
     };
 
     let mut captions = 0;
@@ -578,11 +590,20 @@ async fn a_caption_is_reported_once_for_the_chunk_that_carries_it_to_the_client(
         }
     }
     assert_eq!(captions, 1);
-    let mut audio_sent = 0;
+    let mut sent = Vec::new();
     while let Ok(msg) = bed.out_rx.try_recv() {
-        if matches!(msg, ServerMessage::Audio(_)) {
-            audio_sent += 1;
+        if let ServerMessage::Audio(chunk) = msg {
+            sent.push(chunk);
         }
     }
-    assert_eq!(audio_sent, 1, "the closing chunk is not sent to the client");
+    assert_eq!(sent.len(), 2, "the opening chunk and the closing update");
+    let update = sent[1].caption.as_ref().expect("the update's caption");
+    assert!(sent[1].samples.is_empty());
+    assert_eq!(update.total_fragment_duration_ms, Some(20));
+    assert_eq!(update.word_timings.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        get_turn_state(&bed.turn_state),
+        TurnState::Speaking,
+        "the update moves no state"
+    );
 }
