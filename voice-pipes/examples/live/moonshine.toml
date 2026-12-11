@@ -27,7 +27,8 @@ smart_model_path = "models/smart-turn-v3.2-cpu.onnx"
 smart_threshold = 0.5
 smart_window_secs = 8
 smart_min_audio_ms = 500
-silence_timeout_ms = 600
+# The hard fallback for a turn the model keeps open: high, so the model decides.
+silence_timeout_ms = 1500
 
 
 [barge_in]

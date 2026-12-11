@@ -303,7 +303,9 @@ fn pool_size_and_threads_out_of_range_are_reported() {
     );
 }
 
-/// Compare the same spoken sentence partway through and after its final word.
+/// The same spoken sentence, asked about the way a session asks: during a
+/// pause, with the room's silence after the words. Partway through it is
+/// unfinished; after its last word it is complete.
 #[tokio::test]
 #[ignore = "needs the downloaded model: set VP_SMART_TURN_MODEL"]
 async fn a_real_export_distinguishes_partial_and_complete_speech() {
@@ -317,26 +319,94 @@ async fn a_real_export_distinguishes_partial_and_complete_speech() {
             &voice_pipes_sdk::BuildContext::new(),
         )
         .expect("the export loads");
-    let wav = std::fs::read("../../../voice-pipes/fixtures/mid-sentence-pause.wav").unwrap();
-    let pcm = voice_pipes_sdk::audio::WavStripper::requiring_header()
-        .feed(&wav)
-        .unwrap();
-    let mut framer = voice_pipes_sdk::audio::PcmFramer::new(16_000, 320);
-    let (prefix, rest) = framer.push(&pcm).split_at(24_000); // 1.5 s into the sentence
-    detector.feed_audio(prefix, 16_000);
+    let fixture = |name: &str| -> Vec<i16> {
+        let path = format!("../../../voice-pipes/fixtures/{name}.wav");
+        let wav = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let pcm = voice_pipes_sdk::audio::WavStripper::requiring_header()
+            .feed(&wav)
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect()
+    };
+    // "I was thinking that we could, | maybe, try the other one."
+    let sentence = fixture("mid-sentence-pause");
+    let (unfinished, rest) = sentence.split_at(24_000);
+    let (rest, _digital_silence) = rest.split_at(24_000);
+    // What the voice activity detector forwards after speech stops.
+    let pause = Duration::from_millis(350);
+    let room: Vec<i16> = fixture("room-tone-only")
+        .into_iter()
+        .take(350 * 16)
+        .collect();
+
+    detector.feed_audio(unfinished, 16_000);
+    detector.feed_audio(&room, 16_000);
     let partial = detector
-        .evaluate(&result("I was thinking"), LONG_PAUSE)
+        .evaluate(&result("I was thinking that we could"), pause)
         .await
         .confidence
-        .unwrap();
+        .expect("the model ran on the unfinished sentence");
+
+    detector.turn_ended();
+    detector.feed_audio(unfinished, 16_000);
     detector.feed_audio(rest, 16_000);
+    detector.feed_audio(&room, 16_000);
     let complete = detector
-        .evaluate(&result("try the other one"), LONG_PAUSE)
+        .evaluate(
+            &result("I was thinking that we could maybe try the other one"),
+            pause,
+        )
         .await
         .confidence
-        .unwrap();
+        .expect("the model ran on the whole sentence");
+
     eprintln!("partial {partial:.4}, complete {complete:.4}");
-    assert!((0.0..0.5).contains(&partial) && (0.5..=1.0).contains(&complete));
+    assert!(
+        (0.0..0.5).contains(&partial),
+        "the unfinished sentence scored {partial}"
+    );
+    assert!(
+        (0.5..=1.0).contains(&complete),
+        "the finished sentence scored {complete}"
+    );
+}
+
+/// The model is asked once about each state of the window: the silence
+/// timer re-evaluates every 100 ms, and once audio stops arriving the
+/// answer cannot change.
+#[tokio::test]
+async fn an_unchanged_window_is_not_put_to_the_model_twice() {
+    use voice_pipes_sdk::turn::TurnDetector;
+    let (detector, calls) = stub_detector(0, 0.3);
+    let speech = vec![8_000i16; 16_000];
+    detector.feed_audio(&speech, 16_000);
+
+    let first = detector.evaluate(&result("so I"), LONG_PAUSE).await;
+    let again = detector
+        .evaluate(&result("so I"), LONG_PAUSE + Duration::from_millis(100))
+        .await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "one answer, asked for once"
+    );
+    assert_eq!(first.confidence, Some(0.3));
+    assert_eq!(again.confidence, Some(0.3), "the answer is still reported");
+
+    // More audio is a new question.
+    detector.feed_audio(&speech, 16_000);
+    detector.evaluate(&result("so I was"), LONG_PAUSE).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // So is the next turn, even with the same audio.
+    detector.turn_ended();
+    detector.feed_audio(&speech, 16_000);
+    detector.feed_audio(&speech, 16_000);
+    detector.evaluate(&result("so I was"), LONG_PAUSE).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
 // ── The detector over a stub model ───────────────────────────

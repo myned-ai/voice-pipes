@@ -29,6 +29,7 @@ runbook for gateway-level debugging is in
 | Every session grades `fair` on a pipeline that is slow on purpose | The built-in targets describe a general conversational agent | Set the pipeline's own [`[grading]`](configuration.md#grading-optional-advanced) rules; the verdict will say it was graded against them |
 | Agent keeps talking after you interrupt | Barge-in not firing, or the client's playback buffer is deep | `[barge_in] speech_threshold` / `min_chunks`; the client must honour `clear_audio` and send `playback_report` |
 | Interruptions fire on their own with speakers | Echo reaching the microphone | Use headphones, or keep echo gating on (`live` / `interactive` default) |
+| `mode = "smart"` never ends a turn | No `[vad]` section, or `passthrough` VAD: every chunk counts as speech, so the pause Smart Turn waits for never starts | Add `[vad] mode = "silero"` (or `energy` / `auto`) |
 | No utterances at all with a cloud STT | `silence` turn detection with `passthrough` VAD has no silence to time | Use `mode = "provider"` or `"layered"` |
 | Choppy playback after the first words | Audio leaves the worker slower than it plays | `output.emit_rtf` and `audio_post:*` budget ratios in the metrics; a sub-real-time TTS (VibeVoice) or an inline post-processor that cannot keep up |
 

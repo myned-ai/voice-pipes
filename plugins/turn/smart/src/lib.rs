@@ -47,6 +47,7 @@ use voice_pipes_sdk::turn::{TurnConfig, TurnDetector, TurnDetectorFactory, TurnS
 use voice_pipes_sdk::{ConfigError, TranscriptionResult};
 
 mod mel;
+mod silence;
 mod wizard;
 
 pub use wizard::wizard_choices;
@@ -277,7 +278,9 @@ fn get_or_build_smart_pool(
 /// audio while an inference runs, and must not wait for it.
 pub(crate) struct SmartTurnDetector {
     model: Arc<Mutex<Box<dyn CompletionModel>>>,
-    ring: Arc<Mutex<VecDeque<f32>>>,
+    ring: Arc<Mutex<Window>>,
+    /// What the model last said, and about which audio.
+    last_answer: Arc<Mutex<Option<Answer>>>,
     threshold: f32,
     window_samples: usize,
     min_audio_samples: usize,
@@ -285,6 +288,24 @@ pub(crate) struct SmartTurnDetector {
     /// Set while one inference is running, so overlapping `evaluate` calls
     /// skip instead of queueing another model run behind it.
     inference_in_flight: Arc<AtomicBool>,
+}
+
+/// The current turn's audio, and how many times it has changed.
+#[derive(Debug, Default)]
+struct Window {
+    samples: VecDeque<f32>,
+    /// Counts every change to `samples`, so an answer can be matched to
+    /// the audio it was about.
+    revision: u64,
+}
+
+/// The model's answer about one state of the window.
+#[derive(Debug, Clone, Copy)]
+struct Answer {
+    revision: u64,
+    /// How much of the window the model was shown.
+    shown: usize,
+    probability: f32,
 }
 
 impl std::fmt::Debug for SmartTurnDetector {
@@ -331,7 +352,11 @@ impl SmartTurnDetector {
         let window_samples = (TARGET_SAMPLE_RATE as usize) * window_secs as usize;
         Self {
             model: Arc::new(Mutex::new(model)),
-            ring: Arc::new(Mutex::new(VecDeque::with_capacity(window_samples))),
+            ring: Arc::new(Mutex::new(Window {
+                samples: VecDeque::with_capacity(window_samples),
+                revision: 0,
+            })),
+            last_answer: Arc::new(Mutex::new(None)),
             threshold,
             window_samples,
             min_audio_samples: ((TARGET_SAMPLE_RATE as u64) * min_audio_ms / 1000) as usize,
@@ -371,38 +396,63 @@ impl SmartTurnDetector {
 
         let mut ring = self.ring.lock();
         let cap = self.window_samples;
+        ring.revision += 1;
         for s in resampled {
-            if ring.len() == cap {
-                ring.pop_front();
+            if ring.samples.len() == cap {
+                ring.samples.pop_front();
             }
-            ring.push_back(s);
+            ring.samples.push_back(s);
         }
     }
 
     /// Samples held for the current turn.
     #[cfg(test)]
     pub(crate) fn buffered_samples(&self) -> usize {
-        self.ring.lock().len()
+        self.ring.lock().samples.len()
     }
 }
 
-/// Run the model on a snapshot of the ring. `None` when the turn has less
-/// audio than the model needs: there is no probability to report.
+/// The model's probability for a snapshot of the window, cut to at most
+/// [`silence::MAX_TRAILING_SILENCE`] after the last speech. `None` when the
+/// turn has less audio than the model needs: there is no probability to
+/// report.
+///
+/// The model is asked once about each state of the window. `evaluate` runs
+/// on every tick of the silence timer, and once the voice activity detector
+/// has stopped forwarding audio the window no longer changes: the answer
+/// would be the same, at the price of another inference.
 fn run_inference(
     model: &Mutex<Box<dyn CompletionModel>>,
-    ring: &Mutex<VecDeque<f32>>,
+    ring: &Mutex<Window>,
+    last_answer: &Mutex<Option<Answer>>,
     min_audio_samples: usize,
+    pause: Duration,
 ) -> anyhow::Result<Option<f32>> {
-    let samples: Vec<f32> = {
+    let (mut samples, revision): (Vec<f32>, u64) = {
         let ring = ring.lock();
-        if ring.len() < min_audio_samples {
+        if ring.samples.len() < min_audio_samples {
             return Ok(None);
         }
-        ring.iter().copied().collect()
+        (ring.samples.iter().copied().collect(), ring.revision)
     };
+    let shown =
+        silence::len_with_trailing_silence_capped(&samples, pause, silence::MAX_TRAILING_SILENCE);
+    samples.truncate(shown);
+    if let Some(answer) = *last_answer.lock()
+        && answer.revision == revision
+        && answer.shown == shown
+    {
+        return Ok(Some(answer.probability));
+    }
     // Only the model is locked while it runs; audio keeps arriving.
     let features = mel::log_mel_features(&samples);
-    model.lock().probability(features).map(Some)
+    let probability = model.lock().probability(features)?;
+    *last_answer.lock() = Some(Answer {
+        revision,
+        shown,
+        probability,
+    });
+    Ok(Some(probability))
 }
 
 #[async_trait]
@@ -433,12 +483,20 @@ impl TurnDetector for SmartTurnDetector {
         // tasks during the ~tens-of-ms CPU call.
         let model = Arc::clone(&self.model);
         let ring = Arc::clone(&self.ring);
+        let last_answer = Arc::clone(&self.last_answer);
         let min_audio_samples = self.min_audio_samples;
-        let probability =
-            tokio::task::spawn_blocking(move || run_inference(&model, &ring, min_audio_samples))
-                .await
-                .map_err(|e| anyhow::anyhow!("smart-turn join: {e}"))
-                .and_then(|r| r);
+        let probability = tokio::task::spawn_blocking(move || {
+            run_inference(
+                &model,
+                &ring,
+                &last_answer,
+                min_audio_samples,
+                silence_duration,
+            )
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("smart-turn join: {e}"))
+        .and_then(|r| r);
 
         match probability {
             // Too little audio to ask the model: no opinion, as for a skip.
@@ -477,7 +535,9 @@ impl TurnDetector for SmartTurnDetector {
     /// The window holds one turn's audio: the next turn is judged on its
     /// own speech, not the tail of the last one.
     fn turn_ended(&self) {
-        self.ring.lock().clear();
+        let mut ring = self.ring.lock();
+        ring.samples.clear();
+        ring.revision += 1;
     }
 
     fn name(&self) -> &'static str {
