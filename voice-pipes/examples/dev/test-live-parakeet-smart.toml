@@ -46,6 +46,7 @@ inference_step_ms = 1000.0
 mode               = "smart"
 silence_timeout_ms = 1500  # was 1200; gives more time for trailing words
 smart_model_path   = "models/smart-turn-v3.2-cpu.onnx"
+smart_output       = "probability"
 smart_threshold    = 0.5
 smart_window_secs  = 8
 smart_min_audio_ms = 800   # was 500; require more real audio before inference

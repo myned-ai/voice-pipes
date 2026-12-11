@@ -235,6 +235,7 @@ mode = "layered"               # "silence" | "provider" | "layered" | "smart" | 
 silence_timeout_ms = 700       # primary in silence mode, fallback in the others
 # smart mode only:
 # smart_model_path = "models/smart-turn-v3.2-cpu.onnx"
+# smart_output = "probability"   # what the model emits: "probability" | "logit" | "class_logits"
 # smart_threshold = 0.5
 # smart_window_secs = 8
 # smart_min_audio_ms = 500

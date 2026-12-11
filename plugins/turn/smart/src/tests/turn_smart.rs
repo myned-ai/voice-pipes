@@ -19,6 +19,76 @@ fn flag() -> Arc<AtomicBool> {
 
 const LONG_PAUSE: Duration = Duration::from_millis(400);
 
+/// The output is read as `smart_output` declares it, never guessed from
+/// its value: the same number is a different answer as a probability and as
+/// a logit.
+#[test]
+fn the_output_is_read_as_declared() {
+    use super::OutputKind::{ClassLogits, Logit, Probability};
+    let read = |kind: super::OutputKind, output: &[f32]| kind.completion_probability(output);
+
+    for p in [0.0, 0.2, 0.5, 1.0] {
+        assert_eq!(read(Probability, &[p]).unwrap(), p);
+    }
+    // 0.2 as a logit is not 0.2.
+    assert!((read(Logit, &[0.2]).unwrap() - 0.549_834).abs() < 1e-6);
+    assert!((read(Logit, &[-2.0]).unwrap() - 0.119_203).abs() < 1e-6);
+    assert!((read(Logit, &[2.0]).unwrap() - 0.880_797).abs() < 1e-6);
+    // [incomplete, complete]: the softmax of the second.
+    assert!((read(ClassLogits, &[0.0, 2.0]).unwrap() - 0.880_797).abs() < 1e-6);
+    assert!((read(ClassLogits, &[900.0, 900.0]).unwrap() - 0.5).abs() < 1e-6);
+}
+
+/// An output that does not fit the declaration is refused, with the setting
+/// to change: a declared probability outside `[0, 1]` is a logit, and the
+/// number of values says which of one-value and two-value was meant.
+#[test]
+fn an_output_that_does_not_fit_the_declaration_is_refused() {
+    use super::OutputKind::{ClassLogits, Logit, Probability};
+    for out_of_range in [-0.01, 1.01, 2.0, -2.0, f32::NAN] {
+        let e = Probability
+            .completion_probability(&[out_of_range])
+            .expect_err("not a probability");
+        assert!(e.to_string().contains("smart_output = \"logit\""), "{e}");
+    }
+    for (kind, output) in [
+        (Probability, &[0.1f32, 0.9][..]),
+        (Logit, &[0.1, 0.9][..]),
+        (ClassLogits, &[0.9][..]),
+        (Probability, &[][..]),
+        (ClassLogits, &[0.1, 0.2, 0.7][..]),
+    ] {
+        let e = kind
+            .completion_probability(output)
+            .expect_err("the wrong number of values");
+        assert!(e.to_string().contains("smart_output"), "{e}");
+    }
+}
+
+/// `smart_output` takes one of its three names and defaults to the Smart
+/// Turn v3 exports' probability.
+#[test]
+fn smart_output_is_one_of_three_names() {
+    use voice_pipes_sdk::turn::TurnDetectorFactory;
+    let errors =
+        SmartTurnFactory.validate(&settings(&[("smart_output", serde_json::json!("sigmoid"))]));
+    assert!(
+        errors.iter().any(|e| e.field == "turn_detection.smart_output"
+            && e.message.contains("class_logits")),
+        "{errors:?}"
+    );
+    for name in ["probability", "logit", "class_logits"] {
+        let errors =
+            SmartTurnFactory.validate(&settings(&[("smart_output", serde_json::json!(name))]));
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.field == "turn_detection.smart_output"),
+            "{name}: {errors:?}"
+        );
+    }
+}
+
 #[test]
 fn a_real_pause_with_speech_runs_the_model() {
     let in_flight = flag();
@@ -211,7 +281,8 @@ fn the_wizard_entry_writes_settings_the_factory_reads() {
 
 /// The TOML the wizard writes for this entry with every prompt accepted:
 /// what the engine's built-in entry wrote before the move, less the section
-/// header and the trailing blank line the stage adds.
+/// header and the trailing blank line the stage adds, and with what the
+/// downloaded model emits stated.
 #[test]
 fn the_wizard_entry_writes_what_the_built_in_one_did() {
     let choice = crate::wizard_choices()
@@ -221,7 +292,8 @@ fn the_wizard_entry_writes_what_the_built_in_one_did() {
     assert_eq!(
         choice.render_defaults("mode", "smart").toml,
         "mode = \"smart\"\nsilence_timeout_ms = 1500\n\
-         smart_model_path = \"models/smart-turn-v3.2-cpu.onnx\"\nsmart_threshold = 0.5\n\
+         smart_model_path = \"models/smart-turn-v3.2-cpu.onnx\"\n\
+         smart_output = \"probability\"\nsmart_threshold = 0.5\n\
          smart_window_secs = 8\nsmart_min_audio_ms = 250\n"
     );
 }
@@ -294,13 +366,12 @@ fn pool_size_and_threads_out_of_range_are_reported() {
     );
 }
 
-/// Load a real export through the factory and ask it about one second of
-/// audio after a pause: the session loads, inference runs, and the answer
-/// is a probability. Skipped unless `VP_SMART_TURN_MODEL` points at a file,
-/// since the model is downloaded separately.
+/// The same spoken sentence, asked about the way a session asks: during a
+/// pause, with the room's silence after the words. Partway through it is
+/// unfinished; after its last word it is complete.
 #[tokio::test]
 #[ignore = "needs the downloaded model: set VP_SMART_TURN_MODEL"]
-async fn a_real_export_loads_and_answers_with_a_probability() {
+async fn a_real_export_distinguishes_partial_and_complete_speech() {
     use voice_pipes_sdk::turn::TurnDetectorFactory;
     let Ok(model) = std::env::var("VP_SMART_TURN_MODEL") else {
         panic!("set VP_SMART_TURN_MODEL to run against a real export")
@@ -311,22 +382,118 @@ async fn a_real_export_loads_and_answers_with_a_probability() {
             &voice_pipes_sdk::BuildContext::new(),
         )
         .expect("the export loads");
-    // A 220 Hz tone stands in for a second of voiced audio.
-    let tone: Vec<i16> = (0..16_000)
-        .map(|i| {
-            let t = f64::from(i) / 16_000.0;
-            #[expect(clippy::cast_possible_truncation, reason = "bounded by the amplitude")]
-            let s = ((t * 220.0 * std::f64::consts::TAU).sin() * 8_000.0) as i16;
-            s
-        })
+    let fixture = |name: &str| -> Vec<i16> {
+        let path = format!("../../../voice-pipes/fixtures/{name}.wav");
+        let wav = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let pcm = voice_pipes_sdk::audio::WavStripper::requiring_header()
+            .feed(&wav)
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        pcm.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect()
+    };
+    // "I was thinking that we could, | maybe, try the other one."
+    let sentence = fixture("mid-sentence-pause");
+    let (unfinished, rest) = sentence.split_at(24_000);
+    let (rest, _digital_silence) = rest.split_at(24_000);
+    // What the voice activity detector forwards after speech stops.
+    let pause = Duration::from_millis(350);
+    let room: Vec<i16> = fixture("room-tone-only")
+        .into_iter()
+        .take(350 * 16)
         .collect();
-    detector.feed_audio(&tone, 16_000);
-    let result = voice_pipes_sdk::TranscriptionResult::new("hello there", true);
-    let signal = detector.evaluate(&result, Duration::from_millis(600)).await;
-    let p = signal
+
+    detector.feed_audio(unfinished, 16_000);
+    detector.feed_audio(&room, 16_000);
+    let partial = detector
+        .evaluate(&result("I was thinking that we could"), pause)
+        .await
         .confidence
-        .expect("the model ran and reported a probability");
-    assert!((0.0..=1.0).contains(&p), "{p}");
+        .expect("the model ran on the unfinished sentence");
+
+    detector.turn_ended();
+    detector.feed_audio(unfinished, 16_000);
+    detector.feed_audio(rest, 16_000);
+    detector.feed_audio(&room, 16_000);
+    let complete = detector
+        .evaluate(
+            &result("I was thinking that we could maybe try the other one"),
+            pause,
+        )
+        .await
+        .confidence
+        .expect("the model ran on the whole sentence");
+
+    eprintln!("partial {partial:.4}, complete {complete:.4}");
+    assert!(
+        (0.0..0.5).contains(&partial),
+        "the unfinished sentence scored {partial}"
+    );
+    assert!(
+        (0.5..=1.0).contains(&complete),
+        "the finished sentence scored {complete}"
+    );
+}
+
+/// A model declared to emit something it does not is refused when the
+/// detector is built, with the setting named: the v3 export answers one
+/// value, so `class_logits` cannot be right for it.
+#[test]
+#[ignore = "needs the downloaded model: set VP_SMART_TURN_MODEL"]
+fn a_real_export_declared_wrong_is_refused_at_startup() {
+    use voice_pipes_sdk::turn::TurnDetectorFactory;
+    let Ok(model) = std::env::var("VP_SMART_TURN_MODEL") else {
+        panic!("set VP_SMART_TURN_MODEL to run against a real export")
+    };
+    let refused = SmartTurnFactory.build(
+        &settings(&[
+            ("smart_model_path", serde_json::json!(model)),
+            ("smart_output", serde_json::json!("class_logits")),
+        ]),
+        &voice_pipes_sdk::BuildContext::new(),
+    );
+    let Err(refused) = refused else {
+        panic!("one value was accepted as two class logits")
+    };
+    let message = format!("{refused:#}");
+    assert!(message.contains("smart_output"), "{message}");
+}
+
+/// The model is asked once about each state of the window: the silence
+/// timer re-evaluates every 100 ms, and once audio stops arriving the
+/// answer cannot change.
+#[tokio::test]
+async fn an_unchanged_window_is_not_put_to_the_model_twice() {
+    use voice_pipes_sdk::turn::TurnDetector;
+    let (detector, calls) = stub_detector(0, 0.3);
+    let speech = vec![8_000i16; 16_000];
+    detector.feed_audio(&speech, 16_000);
+
+    let first = detector.evaluate(&result("so I"), LONG_PAUSE).await;
+    let again = detector
+        .evaluate(&result("so I"), LONG_PAUSE + Duration::from_millis(100))
+        .await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "one answer, asked for once"
+    );
+    assert_eq!(first.confidence, Some(0.3));
+    assert_eq!(again.confidence, Some(0.3), "the answer is still reported");
+
+    // More audio is a new question.
+    detector.feed_audio(&speech, 16_000);
+    detector.evaluate(&result("so I was"), LONG_PAUSE).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // So is the next turn, even with the same audio.
+    detector.turn_ended();
+    detector.feed_audio(&speech, 16_000);
+    detector.feed_audio(&speech, 16_000);
+    detector.evaluate(&result("so I was"), LONG_PAUSE).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
 // ── The detector over a stub model ───────────────────────────

@@ -35,14 +35,45 @@ difference is worth understanding before you pick between them.
 ### Smart Turn
 
 `mode = "smart"` runs Pipecat's Smart Turn model (about 9 MB ONNX, CPU) on a
-rolling window of the user's speech and commits the turn when it predicts
-completion. The silence timeout becomes the hard fallback, so set it high.
+rolling window of the user's speech. It left-pads short clips to eight seconds,
+normalises the window, and commits when the model's completion probability
+reaches `smart_threshold`. The silence timeout becomes the hard fallback, so
+set it high: with a low one the timeout commits the turns the model was
+holding open, and the model decides nothing.
+
+The model is asked during a pause (250 ms or more since the last speech), and
+is shown at most 200 ms of the silence after the last word. It was trained on
+clips that end as the speaker does, and reads a longer silence as the turn
+being over: on its published test set, unfinished turns scored as complete
+rise from 13% with 200 ms of trailing silence to 16% at 350 ms and 23% at one
+second. It is asked once per state of the window, not on every tick of the
+silence timer.
+
+`smart_output` says what the model's output tensor holds, because the
+numbers alone cannot: a value between 0 and 1 could be a probability or a
+logit.
+
+| `smart_output` | The model emits | The plugin applies |
+|---|---|---|
+| `probability` (default) | one value, sigmoid inside the model: Pipecat's Smart Turn v3 exports | nothing |
+| `logit` | one value, the raw logit | sigmoid |
+| `class_logits` | two values, `[incomplete, complete]` | softmax |
+
+An output that does not fit the declaration (two values where one was
+declared, or a "probability" outside 0 to 1) stops the worker at startup with
+the setting to change.
+
+Smart Turn needs a voice activity detector that reports silence (`silero`,
+`energy`, or `auto`). With `mode = "passthrough"`, or with no `[vad]` section
+at all, every chunk counts as speech: the pause never starts, the model is
+never asked, and turns end only if the client itself stops sending audio.
 
 ```toml
 [turn_detection]
 mode = "smart"
 silence_timeout_ms = 2000
 smart_model_path = "models/smart-turn-v3.2-cpu.onnx"
+smart_output = "probability"   # what the model emits (see below)
 smart_threshold = 0.5          # completion probability cut-off
 smart_window_secs = 8          # the model was trained on 8 s windows
 smart_min_audio_ms = 500       # do not run inference before this much speech

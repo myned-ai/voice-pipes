@@ -47,6 +47,7 @@ use voice_pipes_sdk::turn::{TurnConfig, TurnDetector, TurnDetectorFactory, TurnS
 use voice_pipes_sdk::{ConfigError, TranscriptionResult};
 
 mod mel;
+mod silence;
 mod wizard;
 
 pub use wizard::wizard_choices;
@@ -56,9 +57,76 @@ pub fn factory() -> Box<dyn TurnDetectorFactory> {
     Box::new(SmartTurnFactory)
 }
 
-/// Numerically-stable logistic sigmoid for the single completion logit.
-fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+/// What the model's output tensor holds, as `smart_output` declares it.
+///
+/// The output is not inspected to find out: a value between 0 and 1 could
+/// be a probability or a logit, and the two give different answers. Whoever
+/// picks the model says which it emits, and an output that does not fit
+/// what was declared is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum OutputKind {
+    /// One value, the completion probability: the sigmoid is inside the
+    /// graph. Pipecat's Smart Turn v3 exports.
+    Probability,
+    /// One value, the completion logit: the sigmoid is applied here.
+    Logit,
+    /// Two values, `[incomplete, complete]` logits: a softmax is applied
+    /// here.
+    ClassLogits,
+}
+
+impl OutputKind {
+    const NAMES: &'static [&'static str] = &["probability", "logit", "class_logits"];
+    const DEFAULT: &'static str = "probability";
+
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "probability" => Some(Self::Probability),
+            "logit" => Some(Self::Logit),
+            "class_logits" => Some(Self::ClassLogits),
+            _ => None,
+        }
+    }
+
+    /// The completion probability in `output`, read as this kind. An output
+    /// of another shape, or a declared probability outside `[0, 1]`, is the
+    /// wrong `smart_output` for the model.
+    pub(crate) fn completion_probability(self, output: &[f32]) -> anyhow::Result<f32> {
+        match (self, output) {
+            (Self::Probability, &[p]) if (0.0..=1.0).contains(&p) => Ok(p),
+            (Self::Probability, &[p]) => Err(anyhow::anyhow!(
+                "smart-turn: the model answered {p}, which is not a probability; \
+                 if it emits a logit, set turn_detection.smart_output = \"logit\""
+            )),
+            (Self::Logit, &[logit]) => Ok(1.0 / (1.0 + (-logit).exp())),
+            (Self::ClassLogits, &[incomplete, complete]) => {
+                // Shifted by the larger so neither exponential overflows.
+                let m = incomplete.max(complete);
+                let complete = (complete - m).exp();
+                Ok(complete / ((incomplete - m).exp() + complete))
+            }
+            (kind, other) => Err(anyhow::anyhow!(
+                "smart-turn: the model answered {} value(s), and turn_detection.smart_output \
+                 = \"{}\" expects {}; set smart_output to what the model emits ({})",
+                other.len(),
+                kind.name(),
+                if kind == Self::ClassLogits {
+                    "two"
+                } else {
+                    "one"
+                },
+                Self::NAMES.join(", "),
+            )),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Probability => "probability",
+            Self::Logit => "logit",
+            Self::ClassLogits => "class_logits",
+        }
+    }
 }
 
 const TARGET_SAMPLE_RATE: u32 = 16_000;
@@ -138,6 +206,7 @@ pub(crate) trait CompletionModel: Send {
 struct OnnxModel {
     session: Session,
     input_name: String,
+    output: OutputKind,
 }
 
 impl CompletionModel for OnnxModel {
@@ -158,19 +227,7 @@ impl CompletionModel for OnnxModel {
             .try_extract_tensor::<f32>()
             .map_err(|e| anyhow::anyhow!("smart-turn extract output: {e}"))?;
 
-        // Smart Turn v3 emits a single completion LOGIT -> sigmoid. (Older
-        // two-class exports emit [incomplete, complete] logits -> softmax over
-        // the last two.)
-        Ok(match *data {
-            [] => 0.0,
-            [logit] => sigmoid(logit),
-            [.., a, b] => {
-                let m = a.max(b);
-                let ea = (a - m).exp();
-                let eb = (b - m).exp();
-                eb / (ea + eb)
-            }
-        })
+        self.output.completion_probability(data)
     }
 }
 
@@ -188,7 +245,7 @@ impl CompletionModel for PooledOnnxModel {
     }
 }
 
-type SmartPoolKey = (PathBuf, usize, usize);
+type SmartPoolKey = (PathBuf, usize, usize, OutputKind);
 type SmartPoolCache = Mutex<HashMap<SmartPoolKey, Arc<SessionPool<OnnxModel>>>>;
 
 fn shared_smart_pools() -> &'static SmartPoolCache {
@@ -199,6 +256,7 @@ fn shared_smart_pools() -> &'static SmartPoolCache {
 fn load_single_onnx_model(
     model_path: &Path,
     threads: usize,
+    output: OutputKind,
     run_probe: bool,
 ) -> anyhow::Result<OnnxModel> {
     // CPU only, whatever VP_ORT_EP says: one small inference per pause,
@@ -216,6 +274,7 @@ fn load_single_onnx_model(
     let mut model = OnnxModel {
         session,
         input_name,
+        output,
     };
 
     if run_probe {
@@ -223,14 +282,16 @@ fn load_single_onnx_model(
         // tensor we feed at runtime. An incompatible model (Smart Turn v2, or any
         // non-Whisper export) errors HERE at startup instead of silently failing
         // every inference and degrading to the silence-timeout fallback for a
-        // whole session (the regression this replaces).
+        // whole session (the regression this replaces). So does a model whose
+        // output is not of the shape `smart_output` declares.
         model
             .probability(mel::log_mel_features(&vec![0.0f32; mel::SAMPLE_RATE]))
             .map_err(|e| {
                 anyhow::anyhow!(
-                    "smart-turn model at {} rejected the Whisper log-mel input \
-                     [1, {}, {}] — incompatible model (expected Smart Turn v3, \
-                     e.g. smart-turn-v3.2-cpu.onnx). Inference error: {e}",
+                    "smart-turn model at {} did not answer the Whisper log-mel input \
+                     [1, {}, {}] as configured — incompatible model (expected Smart \
+                     Turn v3, e.g. smart-turn-v3.2-cpu.onnx) or the wrong \
+                     smart_output for it. Inference error: {e}",
                     model_path.display(),
                     mel::N_MELS,
                     mel::N_FRAMES,
@@ -244,15 +305,21 @@ fn get_or_build_smart_pool(
     model_path: &Path,
     pool_size: usize,
     threads: usize,
+    output: OutputKind,
 ) -> anyhow::Result<Arc<SessionPool<OnnxModel>>> {
-    let key = (model_path.to_path_buf(), pool_size, threads);
+    let key = (model_path.to_path_buf(), pool_size, threads, output);
     if let Some(found) = shared_smart_pools().lock().get(&key) {
         return Ok(Arc::clone(found));
     }
 
     let mut models = Vec::with_capacity(pool_size);
     for idx in 0..pool_size {
-        models.push(load_single_onnx_model(model_path, threads, idx == 0)?);
+        models.push(load_single_onnx_model(
+            model_path,
+            threads,
+            output,
+            idx == 0,
+        )?);
     }
     let pool = Arc::new(
         SessionPool::new(models, "Smart Turn sessions")
@@ -275,7 +342,9 @@ fn get_or_build_smart_pool(
 /// audio while an inference runs, and must not wait for it.
 pub(crate) struct SmartTurnDetector {
     model: Arc<Mutex<Box<dyn CompletionModel>>>,
-    ring: Arc<Mutex<VecDeque<f32>>>,
+    ring: Arc<Mutex<Window>>,
+    /// What the model last said, and about which audio.
+    last_answer: Arc<Mutex<Option<Answer>>>,
     threshold: f32,
     window_samples: usize,
     min_audio_samples: usize,
@@ -283,6 +352,24 @@ pub(crate) struct SmartTurnDetector {
     /// Set while one inference is running, so overlapping `evaluate` calls
     /// skip instead of queueing another model run behind it.
     inference_in_flight: Arc<AtomicBool>,
+}
+
+/// The current turn's audio, and how many times it has changed.
+#[derive(Debug, Default)]
+struct Window {
+    samples: VecDeque<f32>,
+    /// Counts every change to `samples`, so an answer can be matched to
+    /// the audio it was about.
+    revision: u64,
+}
+
+/// The model's answer about one state of the window.
+#[derive(Debug, Clone, Copy)]
+struct Answer {
+    revision: u64,
+    /// How much of the window the model was shown.
+    shown: usize,
+    probability: f32,
 }
 
 impl std::fmt::Debug for SmartTurnDetector {
@@ -303,12 +390,13 @@ impl SmartTurnDetector {
         model_path: &Path,
         pool_size: usize,
         threads: usize,
+        output: OutputKind,
         threshold: f32,
         window_secs: u32,
         min_audio_ms: u64,
         fallback_timeout_ms: u64,
     ) -> anyhow::Result<Self> {
-        let pool = get_or_build_smart_pool(model_path, pool_size, threads)?;
+        let pool = get_or_build_smart_pool(model_path, pool_size, threads, output)?;
         Ok(Self::with_model(
             Box::new(PooledOnnxModel(pool)),
             threshold,
@@ -329,7 +417,11 @@ impl SmartTurnDetector {
         let window_samples = (TARGET_SAMPLE_RATE as usize) * window_secs as usize;
         Self {
             model: Arc::new(Mutex::new(model)),
-            ring: Arc::new(Mutex::new(VecDeque::with_capacity(window_samples))),
+            ring: Arc::new(Mutex::new(Window {
+                samples: VecDeque::with_capacity(window_samples),
+                revision: 0,
+            })),
+            last_answer: Arc::new(Mutex::new(None)),
             threshold,
             window_samples,
             min_audio_samples: ((TARGET_SAMPLE_RATE as u64) * min_audio_ms / 1000) as usize,
@@ -369,38 +461,63 @@ impl SmartTurnDetector {
 
         let mut ring = self.ring.lock();
         let cap = self.window_samples;
+        ring.revision += 1;
         for s in resampled {
-            if ring.len() == cap {
-                ring.pop_front();
+            if ring.samples.len() == cap {
+                ring.samples.pop_front();
             }
-            ring.push_back(s);
+            ring.samples.push_back(s);
         }
     }
 
     /// Samples held for the current turn.
     #[cfg(test)]
     pub(crate) fn buffered_samples(&self) -> usize {
-        self.ring.lock().len()
+        self.ring.lock().samples.len()
     }
 }
 
-/// Run the model on a snapshot of the ring. `None` when the turn has less
-/// audio than the model needs: there is no probability to report.
+/// The model's probability for a snapshot of the window, cut to at most
+/// [`silence::MAX_TRAILING_SILENCE`] after the last speech. `None` when the
+/// turn has less audio than the model needs: there is no probability to
+/// report.
+///
+/// The model is asked once about each state of the window. `evaluate` runs
+/// on every tick of the silence timer, and once the voice activity detector
+/// has stopped forwarding audio the window no longer changes: the answer
+/// would be the same, at the price of another inference.
 fn run_inference(
     model: &Mutex<Box<dyn CompletionModel>>,
-    ring: &Mutex<VecDeque<f32>>,
+    ring: &Mutex<Window>,
+    last_answer: &Mutex<Option<Answer>>,
     min_audio_samples: usize,
+    pause: Duration,
 ) -> anyhow::Result<Option<f32>> {
-    let samples: Vec<f32> = {
+    let (mut samples, revision): (Vec<f32>, u64) = {
         let ring = ring.lock();
-        if ring.len() < min_audio_samples {
+        if ring.samples.len() < min_audio_samples {
             return Ok(None);
         }
-        ring.iter().copied().collect()
+        (ring.samples.iter().copied().collect(), ring.revision)
     };
+    let shown =
+        silence::len_with_trailing_silence_capped(&samples, pause, silence::MAX_TRAILING_SILENCE);
+    samples.truncate(shown);
+    if let Some(answer) = *last_answer.lock()
+        && answer.revision == revision
+        && answer.shown == shown
+    {
+        return Ok(Some(answer.probability));
+    }
     // Only the model is locked while it runs; audio keeps arriving.
     let features = mel::log_mel_features(&samples);
-    model.lock().probability(features).map(Some)
+    let probability = model.lock().probability(features)?;
+    *last_answer.lock() = Some(Answer {
+        revision,
+        shown,
+        probability,
+    });
+    Ok(Some(probability))
 }
 
 #[async_trait]
@@ -431,12 +548,20 @@ impl TurnDetector for SmartTurnDetector {
         // tasks during the ~tens-of-ms CPU call.
         let model = Arc::clone(&self.model);
         let ring = Arc::clone(&self.ring);
+        let last_answer = Arc::clone(&self.last_answer);
         let min_audio_samples = self.min_audio_samples;
-        let probability =
-            tokio::task::spawn_blocking(move || run_inference(&model, &ring, min_audio_samples))
-                .await
-                .map_err(|e| anyhow::anyhow!("smart-turn join: {e}"))
-                .and_then(|r| r);
+        let probability = tokio::task::spawn_blocking(move || {
+            run_inference(
+                &model,
+                &ring,
+                &last_answer,
+                min_audio_samples,
+                silence_duration,
+            )
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("smart-turn join: {e}"))
+        .and_then(|r| r);
 
         match probability {
             // Too little audio to ask the model: no opinion, as for a skip.
@@ -475,7 +600,9 @@ impl TurnDetector for SmartTurnDetector {
     /// The window holds one turn's audio: the next turn is judged on its
     /// own speech, not the tail of the last one.
     fn turn_ended(&self) {
-        self.ring.lock().clear();
+        let mut ring = self.ring.lock();
+        ring.samples.clear();
+        ring.revision += 1;
     }
 
     fn name(&self) -> &'static str {
@@ -492,6 +619,7 @@ pub(crate) struct SmartTurnFactory;
 /// The settings Smart Turn reads from `[turn_detection]`.
 const SMART_KEYS: &[&str] = &[
     "smart_model_path",
+    "smart_output",
     "smart_threshold",
     "smart_window_secs",
     "smart_min_audio_ms",
@@ -503,6 +631,7 @@ const SMART_KEYS: &[&str] = &[
 #[derive(Debug)]
 struct SmartSettings {
     model_path: String,
+    output: OutputKind,
     threshold: f32,
     window_secs: u32,
     min_audio_ms: u64,
@@ -537,6 +666,8 @@ impl SmartSettings {
             },
         };
         let mut o = cfg.options();
+        let output = o.one_of("smart_output", OutputKind::NAMES, OutputKind::DEFAULT);
+        let output = OutputKind::named(&output).unwrap_or(OutputKind::Probability);
         let threshold = o.f64_in("smart_threshold", 0.0..=1.0, f64::from(DEFAULT_THRESHOLD));
         #[expect(
             clippy::cast_possible_truncation,
@@ -557,6 +688,7 @@ impl SmartSettings {
         if errors.is_empty() {
             Ok(Self {
                 model_path,
+                output,
                 threshold,
                 window_secs,
                 min_audio_ms,
@@ -595,6 +727,7 @@ impl TurnDetectorFactory for SmartTurnFactory {
             Path::new(&s.model_path),
             s.pool_size,
             s.threads,
+            s.output,
             s.threshold,
             s.window_secs,
             s.min_audio_ms,
@@ -604,6 +737,7 @@ impl TurnDetectorFactory for SmartTurnFactory {
             model = s.model_path,
             pool_size = s.pool_size,
             threads = s.threads,
+            output_kind = s.output.name(),
             threshold = s.threshold,
             window_secs = s.window_secs,
             min_audio_ms = s.min_audio_ms,
@@ -620,6 +754,15 @@ impl TurnDetectorFactory for SmartTurnFactory {
                 "smart_model_path",
                 "Smart model path",
                 "Path to the Smart Turn ONNX model file. Runs on the CPU whatever VP_ORT_EP says.",
+            ),
+            ParamDescriptor::static_enum(
+                "smart_output",
+                "Smart model output",
+                "What the model's output holds: 'probability' (one value, sigmoid inside the model; \
+                 Smart Turn v3 exports, the default), 'logit' (one value, sigmoid applied by the \
+                 plugin) or 'class_logits' ([incomplete, complete], softmax applied by the plugin). \
+                 An output that does not fit is refused at startup.",
+                OutputKind::NAMES,
             ),
             // Read once when the detector is built: shown, changed by a restart.
             ParamDescriptor::mutable_float(

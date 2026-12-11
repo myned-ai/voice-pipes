@@ -16,8 +16,7 @@ fn deterministic_audio() -> Vec<f32> {
 
 #[test]
 fn matches_whisper_feature_extractor_reference() {
-    // Reference from transformers.WhisperFeatureExtractor(feature_size=80,
-    // hop_length=160, chunk_length=8, n_fft=400) on `deterministic_audio()`.
+    // Pipecat v1.18.0 compute_whisper_log_mel_features with do_normalize=True.
     // If this fails, the mel front-end diverged from what the model expects
     // and Smart Turn predictions will be garbage — do NOT loosen blindly.
     let feat = log_mel_features(&deterministic_audio());
@@ -25,13 +24,13 @@ fn matches_whisper_feature_extractor_reference() {
     let at = |m: usize, fr: usize| feat[m * N_FRAMES + fr];
     // (mel_bin, frame) -> expected
     let refs = [
-        (0usize, 0usize, 1.13891f32),
-        (0, 1, 0.58272),
-        (1, 0, 1.17223),
-        (10, 100, 1.10591),
-        (40, 400, -0.69809),
-        (79, 799, -0.56641),
-        (79, 700, -0.69809),
+        (0usize, 0usize, 1.42763f32),
+        (0, 1, 0.87144),
+        (1, 0, 1.46095),
+        (10, 100, 1.39463),
+        (40, 400, -0.40936),
+        (79, 799, -0.27769),
+        (79, 700, -0.40936),
     ];
     for (m, fr, want) in refs {
         let got = at(m, fr);
@@ -40,19 +39,20 @@ fn matches_whisper_feature_extractor_reference() {
             "mel[{m}][{fr}] = {got:.5}, expected {want:.5} (Whisper reference)"
         );
     }
-    // Global stats (reference: min -0.69809, max 1.30191, mean -0.28318).
     let min = feat.iter().copied().fold(f32::INFINITY, f32::min);
     let max = feat.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mean = feat.iter().sum::<f32>() / feat.len() as f32;
-    assert!((min - -0.69809).abs() < 0.02, "min {min:.5}");
-    assert!((max - 1.30191).abs() < 0.02, "max {max:.5}");
-    assert!((mean - -0.28318).abs() < 0.02, "mean {mean:.5}");
+    assert!((min - -0.40936).abs() < 0.02, "min {min:.5}");
+    assert!((max - 1.59064).abs() < 0.02, "max {max:.5}");
+    assert!((mean - 0.00555).abs() < 0.02, "mean {mean:.5}");
 }
 
 #[test]
-fn short_input_is_right_padded_not_crash() {
-    // Half a second of audio must still produce a full [80,800] feature map.
+fn short_input_is_left_padded_before_normalisation() {
+    // Reference values for a DC step in the last half second of the window.
     let feat = log_mel_features(&vec![0.01f32; SAMPLE_RATE / 2]);
     assert_eq!(feat.len(), N_MELS * N_FRAMES);
     assert!(feat.iter().all(|v| v.is_finite()));
+    assert!((feat[0] - 1.30303).abs() < 0.02);
+    assert!((feat[N_FRAMES - 1] - 1.89107).abs() < 0.02);
 }
