@@ -44,6 +44,13 @@ const RATE: u32 = 16_000;
 /// its kind in `type`.
 struct LoopbackProtocol {
     url: String,
+    /// What the vendor takes beyond audio, off unless the config's options
+    /// ask for it: typed text and context messages (`text = true`), a
+    /// request to respond (`kick = true`), and responses that end by going
+    /// quiet for `idle_ms`.
+    text: bool,
+    kick: bool,
+    idle_ms: Option<u64>,
 }
 
 impl RealtimeProtocol for LoopbackProtocol {
@@ -68,10 +75,26 @@ impl RealtimeProtocol for LoopbackProtocol {
         serde_json::json!({ "type": "audio", "data": b64_pcm })
     }
     fn build_response_create(&self, _m: Modalities) -> Option<serde_json::Value> {
-        None
+        self.kick.then(|| serde_json::json!({ "type": "kick" }))
     }
-    fn build_text_message(&self, _text: &str) -> Option<serde_json::Value> {
-        None
+    fn build_text_message(&self, text: &str) -> Option<serde_json::Value> {
+        self.text
+            .then(|| serde_json::json!({ "type": "text", "text": text }))
+    }
+    fn build_context_message(
+        &self,
+        text: &str,
+        respond: bool,
+        _m: Modalities,
+    ) -> Vec<serde_json::Value> {
+        if self.text {
+            vec![serde_json::json!({ "type": "context", "text": text, "respond": respond })]
+        } else {
+            Vec::new()
+        }
+    }
+    fn inferred_completion_idle_ms(&self) -> Option<u64> {
+        self.idle_ms
     }
     fn build_cancel(&self) -> Option<serde_json::Value> {
         Some(serde_json::json!({ "type": "cancel" }))
@@ -162,8 +185,16 @@ impl RealtimeFactory for LoopbackFactory {
             .get("url")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("no vendor url in the options"))?;
+        let flag =
+            |name: &str| cfg.options.get(name).and_then(serde_json::Value::as_bool) == Some(true);
         Ok(Box::new(LoopbackProtocol {
             url: url.to_string(),
+            text: flag("text"),
+            kick: flag("kick"),
+            idle_ms: cfg
+                .options
+                .get("idle_ms")
+                .and_then(serde_json::Value::as_u64),
         }))
     }
 }
@@ -1069,4 +1100,161 @@ async fn a_vendor_that_cannot_be_reached_ends_the_session_with_an_error() {
         .expect("the session ends when the provider cannot be reached")
         .expect("the session task does not panic");
     assert_eq!(state.active_sessions.load(Ordering::SeqCst), 0);
+}
+
+// ── What the loop does when a response ends ─────────────────
+
+/// [`config`] with one more line in the provider's options.
+fn config_with(url: &str, option: &str) -> PipelineConfig {
+    toml::from_str(&format!(
+        "[realtime_provider]\nprovider = \"loop\"\n[realtime_provider.options]\nurl = \"{url}\"\n{option}\n"
+    ))
+    .expect("config")
+}
+
+/// A session on `config` that has heard the caller and is playing the
+/// vendor's reply.
+async fn mid_reply_on(
+    config: PipelineConfig,
+    recorded: &Recorded,
+) -> (DirectTransport, tokio::task::JoinHandle<()>) {
+    let (client, session) = open_session(config).await;
+    speak_after_handshake(&client, recorded).await;
+    let _ = read_through(
+        &client,
+        |m| matches!(m, ServerMessage::Audio(chunk) if !chunk.samples.is_empty()),
+    )
+    .await;
+    (client, session)
+}
+
+/// The vendor starts a spoken reply and ends it when the session sends it
+/// typed text.
+fn a_reply_open_until_text(
+    conn: usize,
+    frame: &serde_json::Value,
+    first_audio: bool,
+) -> Vec<Reply> {
+    if frame["type"] == "text" {
+        return vec![Reply::Send(serde_json::json!({ "type": "done" }))];
+    }
+    a_reply_left_open(conn, frame, first_audio)
+}
+
+/// Speech asked of the agent while a reply is coming waits for the reply
+/// to end and is then put to the vendor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn speech_queued_behind_a_reply_is_spoken_when_the_reply_ends() {
+    register();
+    let (url, recorded) = start_vendor(a_reply_open_until_text).await;
+    let (client, session) = mid_reply_on(config_with(&url, "text = true"), &recorded).await;
+
+    send_control(
+        &client,
+        ClientControl::Say {
+            text: "The kettle is on.".into(),
+            interrupt: false,
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let early: Vec<_> = recorded
+        .lock()
+        .iter()
+        .filter(|f| f["type"] == "context")
+        .cloned()
+        .collect();
+    assert!(early.is_empty(), "spoken over the reply: {early:?}");
+
+    client
+        .send_client(ClientMessage::Message(
+            voice_pipes::transport::PipelineMessage::text(
+                "that is all",
+                voice_pipes::transport::MessageRole::User,
+            ),
+        ))
+        .await
+        .expect("text");
+    let frames = wait_for_frame(&recorded, |f| f["type"] == "context").await;
+    let said: Vec<_> = frames.iter().filter(|f| f["type"] == "context").collect();
+    assert_eq!(said.len(), 1, "{frames:?}");
+    assert_eq!(said[0]["respond"], true);
+    assert!(
+        said[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("The kettle is on."),
+        "{said:?}"
+    );
+    session.abort();
+}
+
+/// The vendor calls the slow server-side tool inside a reply, and ends the
+/// reply when the tool's result reaches it.
+fn a_tool_call_inside_a_reply(
+    conn: usize,
+    frame: &serde_json::Value,
+    first_audio: bool,
+) -> Vec<Reply> {
+    if frame["type"] == "tool_result" {
+        return vec![Reply::Send(serde_json::json!({ "type": "done" }))];
+    }
+    let mut replies = a_reply_left_open(conn, frame, first_audio);
+    if first_audio {
+        replies.push(Reply::Send(serde_json::json!({
+            "type": "tool_call",
+            "call_id": "c1",
+            "name": "lookup",
+            "arguments": "{}",
+        })));
+    }
+    replies
+}
+
+/// A tool result that arrives while a reply is coming is sent at once, and
+/// the request to respond to it is held until the reply has ended: the
+/// vendor is asked once, after the result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_request_to_answer_a_tool_result_waits_for_the_reply_to_end() {
+    register();
+    let (url, recorded) = start_vendor(a_tool_call_inside_a_reply).await;
+    let (_client, session) = mid_reply_on(config_with(&url, "kick = true"), &recorded).await;
+
+    let frames = wait_for_frame(&recorded, |f| f["type"] == "kick").await;
+    let order: Vec<&str> = frames
+        .iter()
+        .filter_map(|f| f["type"].as_str())
+        .filter(|t| *t == "tool_result" || *t == "kick")
+        .collect();
+    assert_eq!(order, ["tool_result", "kick"], "{frames:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let kicks = recorded
+        .lock()
+        .iter()
+        .filter(|f| f["type"] == "kick")
+        .count();
+    assert_eq!(kicks, 1, "the vendor was asked to respond more than once");
+    session.abort();
+}
+
+/// A vendor whose replies end by going quiet: the session treats the reply
+/// as over once nothing has come for the idle window, reports the turn and
+/// listens again, though the vendor never says the reply is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_that_goes_quiet_is_ended_after_the_idle_window() {
+    register();
+    let (url, recorded) = start_vendor(a_reply_left_open).await;
+    let (client, session) = open_session(config_with(&url, "idle_ms = 150")).await;
+    speak_after_handshake(&client, &recorded).await;
+
+    let seen = read_through(&client, |m| is_state(m, PipelineState::Listening)).await;
+    assert_eq!(
+        control_tokens(&seen),
+        [
+            "state:speaking",
+            "turn_metrics:interrupted=false",
+            "state:listening",
+        ]
+    );
+    session.abort();
 }
