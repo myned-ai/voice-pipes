@@ -99,6 +99,8 @@ describe("VoicePipesSessionCore — client VAD timing reports and E2E anchor", (
 
   async function connectWithMic(opts: PlaybackOptions = BASE_OPTS) {
     await core.connect("ws://test:8800/ws", "websocket", undefined, opts);
+    // The server's `session_ready`: a microphone start waits for it.
+    core["sessionReady"].markReady();
     await core.startMic();
   }
 
