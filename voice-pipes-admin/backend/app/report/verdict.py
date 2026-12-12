@@ -607,17 +607,30 @@ def _compute_verdict(
                 # A setting, not a component that ran slowly: say what it is
                 # set to and what that costs, so nobody goes looking for a
                 # slow recogniser.
-                p50 = _kind_p50(warn_anoms, "stt.endpointing_high")
-                floors = [
-                    a.get("silence_timeout_ms") for a in warn_anoms
-                    if isinstance(a.get("silence_timeout_ms"), (int, float))
+                # Only the turns the timeout ended: with a detector that
+                # judges the end of a turn, most turns never wait for it,
+                # and neither the count nor the median may borrow from the
+                # turns the detector ended on its own.
+                timed_out = [
+                    a for a in warn_anoms
+                    if a.get("kind") == "stt.endpointing_high"
+                    and isinstance(a.get("silence_timeout_ms"), (int, float))
                 ]
-                floor = f"{floors[0]:.0f} ms" if floors else "its configured timeout"
+                p50 = _kind_p50(timed_out, "stt.endpointing_high")
+                floor = (
+                    f"{timed_out[0]['silence_timeout_ms']:.0f} ms" if timed_out
+                    else "its configured timeout"
+                )
+                held = len({a.get("utt") for a in timed_out})
+                which = (
+                    "each turn" if not timed_out or held >= n_turns
+                    else f"{held} of {n_turns} turn(s)"
+                )
                 verb = (
-                    f"holds each turn for {floor} of silence before committing "
-                    f"(endpointing p50 {p50:.0f} ms) — a setting, not a slow component"
+                    f"holds {which} for {floor} of silence before committing "
+                    f"(endpointing p50 {p50:.0f} ms on those) — a setting, not a slow component"
                     if p50 is not None else
-                    f"holds each turn for {floor} of silence before committing — "
+                    f"holds {which} for {floor} of silence before committing — "
                     f"a setting, not a slow component"
                 )
             else:
