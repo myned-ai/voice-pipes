@@ -2861,20 +2861,16 @@ fn has_a_body(m: &syn::ItemMod) -> bool {
     })
 }
 
-/// The crates the rule holds for so far. The bench, gym, gateway, CLI and
-/// plugin crates still carry inline test modules.
-const TESTS_IN_FILES: &[&str] = &["voice-pipes", "voice-pipes-sdk"];
-
 /// Tests live in their own files (`#[path = "tests/<name>.rs"] mod tests;`),
 /// so a source file reads as the code it ships and a test file as the
 /// behaviour it pins. A module written out below the code it tests grows
-/// until the file is mostly test.
+/// until the file is mostly test. Holds for every workspace member.
 #[test]
 fn tests_live_in_their_own_files() {
     let mut problems = Vec::new();
-    for member in TESTS_IN_FILES {
+    for member in members() {
         let mut files = Vec::new();
-        rust_files(&member_dir(member).join("src"), &mut files);
+        rust_files(&member_dir(&member).join("src"), &mut files);
         for path in files.iter().filter(|f| !is_test_file(f)) {
             for name in inline_test_modules(&parse(&read(path), path)) {
                 problems.push(format!(
