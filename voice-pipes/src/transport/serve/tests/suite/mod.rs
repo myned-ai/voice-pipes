@@ -1,6 +1,7 @@
 mod agent;
 mod client_tools;
 mod common;
+mod endings;
 mod golden;
 mod interrupts;
 mod loop_arms;

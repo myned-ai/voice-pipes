@@ -41,13 +41,12 @@ use crate::transport::serve::turn::TurnTracker;
 
 /// The session's id, when the handshake got that far, and the tags to file
 /// the session under or why it could not run.
-pub(super) type SessionOutcome = (Option<String>, Result<Vec<String>, anyhow::Error>);
+use crate::transport::serve::outcome::{SessionEnd, SessionError, SessionOutcome};
 
 /// Whether the loop goes round again.
-type Flow = ControlFlow<()>;
+type Flow = ControlFlow<SessionEnd>;
 
 const GO_ON: Flow = ControlFlow::Continue(());
-const END: Flow = ControlFlow::Break(());
 
 type SharedTtsSession = Arc<tokio::sync::Mutex<Option<Box<dyn TtsSession>>>>;
 
@@ -395,12 +394,12 @@ async fn refuse_session(
         }))
         .await;
     let session_id = link.flush_and_stop().await;
-    (
-        Some(session_id),
-        Err(anyhow::anyhow!(
-            "session mode \"{}\" requires {phrase}",
-            negotiated.mode.as_wire_str()
-        )),
+    SessionOutcome::failed(
+        session_id,
+        SessionError::MissingProvider {
+            mode: negotiated.mode.as_wire_str(),
+            needs: phrase,
+        },
     )
 }
 
@@ -645,7 +644,9 @@ impl<'s> ClassicSession<'s> {
             &pe_tx,
         ) {
             Ok(ap) => ap,
-            Err(e) => return Err((Some(link.session_id), Err(e))),
+            Err(e) => {
+                return SessionOutcome::fail(link.session_id, SessionError::Setup(e));
+            }
         };
 
         let mut turns = Turns::new(state, &link, &negotiated, tts_root.as_ref());
@@ -667,10 +668,10 @@ impl<'s> ClassicSession<'s> {
                     "setup drain task panicked; closing session"
                 );
                 let session_id = link.flush_and_stop().await;
-                return Err((
-                    Some(session_id),
-                    Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
-                ));
+                return SessionOutcome::fail(
+                    session_id,
+                    SessionError::SetupDrainPanicked(join_err.to_string()),
+                );
             }
         };
 
@@ -758,7 +759,7 @@ impl<'s> ClassicSession<'s> {
     }
 
     /// The orchestration loop: one arm per event source, in priority order.
-    pub(super) async fn run(&mut self) {
+    pub(super) async fn run(&mut self) -> SessionEnd {
         loop {
             self.arm_idle();
             let idle_deadline = self.idle.deadline;
@@ -790,8 +791,8 @@ impl<'s> ClassicSession<'s> {
                 }
                 () = sleep_until_or_never(idle_deadline) => self.on_idle_deadline(),
             };
-            if flow.is_break() {
-                break;
+            if let ControlFlow::Break(end) = flow {
+                return end;
             }
         }
     }
@@ -838,7 +839,7 @@ impl<'s> ClassicSession<'s> {
     // ── Worker shutting down ────────────────────────────────
     fn on_shutdown(&self) -> Flow {
         info!(session_id = %self.link.session_id, "worker shutting down; ending the session");
-        END
+        ControlFlow::Break(SessionEnd::WorkerShutdown)
     }
 
     // ── Configured opening greeting (`[agent] greeting`) ────
@@ -865,7 +866,7 @@ impl<'s> ClassicSession<'s> {
         match msg {
             Some(ClientMessage::Audio(chunk)) => {
                 if !self.ctx().handle_audio(chunk, session_mode).await {
-                    return END;
+                    return ControlFlow::Break(SessionEnd::PipelineClosed);
                 }
             }
             Some(ClientMessage::Control(control)) => self.on_client_control(control).await,
@@ -875,12 +876,12 @@ impl<'s> ClassicSession<'s> {
                     .handle_pipeline_message(pipeline_msg, refs.text_utt_tx)
                     .await
                 {
-                    return END;
+                    return ControlFlow::Break(SessionEnd::PipelineClosed);
                 }
             }
             None => {
                 debug!(session_id = %self.link.session_id, "transport closed");
-                return END;
+                return ControlFlow::Break(SessionEnd::ClientClosed);
             }
         }
         GO_ON
@@ -1056,7 +1057,7 @@ impl<'s> ClassicSession<'s> {
     // ── New utterance from STT ──────────────────────────────
     async fn on_utterance(&mut self, utterance: Option<Utterance>) -> Flow {
         let Some(utterance) = utterance else {
-            return END;
+            return ControlFlow::Break(SessionEnd::PipelineClosed);
         };
         // User activity: a fresh silence stretch gets a fresh idle-prompt
         // budget.
@@ -1110,7 +1111,7 @@ impl<'s> ClassicSession<'s> {
     // ── Pipeline audio output (TTS -> client) ───────────────
     async fn on_audio_output(&mut self, chunk: Option<AudioChunk>) -> Flow {
         let Some(chunk) = chunk else {
-            return END;
+            return ControlFlow::Break(SessionEnd::PipelineClosed);
         };
         let (mut ctx, refs) = self.split();
         ctx.handle_audio_output(chunk, refs.client_config, refs.state)
@@ -1123,7 +1124,7 @@ impl<'s> ClassicSession<'s> {
         // The session holds a sender, so None only at teardown.
         let Some(event) = event else {
             debug!(session_id = %self.link.session_id, "agent channel closed");
-            return END;
+            return ControlFlow::Break(SessionEnd::PipelineClosed);
         };
         self.agent_event(event).await;
         GO_ON
@@ -1191,7 +1192,7 @@ impl<'s> ClassicSession<'s> {
     /// End the session: record a turn cut short, tell the client the
     /// totals and that the session is closing, and wait for what must be
     /// complete when the session is.
-    pub(super) async fn close(mut self) -> SessionOutcome {
+    pub(super) async fn close(mut self, end: SessionEnd) -> SessionOutcome {
         // If a turn was in-flight, write a terminated summary so the UI
         // can distinguish it from completed turns.
         if self.turns.tracker.utterance_start.is_some()
@@ -1263,14 +1264,12 @@ impl<'s> ClassicSession<'s> {
             recorder.finish().await;
         }
 
-        (
-            Some(self.link.session_id.clone()),
-            Ok(self
-                .link
-                .client_config
-                .take()
-                .map(|c| c.tags)
-                .unwrap_or_default()),
-        )
+        let tags = self
+            .link
+            .client_config
+            .take()
+            .map(|c| c.tags)
+            .unwrap_or_default();
+        SessionOutcome::ended(self.link.session_id.clone(), end, tags)
     }
 }

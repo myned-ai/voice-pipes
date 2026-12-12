@@ -42,7 +42,7 @@ use super::turn::{
 
 /// The session's id, when the handshake got that far, and the tags to file
 /// the session under or why it ended in error.
-pub(super) type SessionOutcome = (Option<String>, Result<Vec<String>, anyhow::Error>);
+use crate::transport::serve::outcome::{SessionEnd, SessionError, SessionOutcome};
 
 type Options = HashMap<String, serde_json::Value>;
 type PersistTurn = Box<dyn Fn(TurnMetricsSnapshot, Option<String>) + Send + Sync>;
@@ -55,8 +55,8 @@ enum Step {
     Settle,
     /// Go round again without that check.
     Again,
-    /// Leave the loop.
-    End,
+    /// Leave the loop, for this reason.
+    End(SessionEnd),
 }
 
 /// Closes spaced closer than this window count as one escalating streak
@@ -762,14 +762,18 @@ impl<'s> RealtimeSession<'s> {
         // unless config is mutated mid-flight (which the runtime does not
         // support today).
         let Some(rt_cfg) = provider_config(state) else {
-            let err = anyhow::anyhow!("realtime runner reached without [realtime_provider] config");
             drop(link.out_tx);
             link.pump_cancel.cancel();
-            return Err((Some(link.session_id), Err(err)));
+            return SessionOutcome::fail(link.session_id, SessionError::RealtimeNotConfigured);
         };
         let mut client = match connect(&link, &rt_cfg, proto).await {
             Ok(client) => client,
-            Err(e) => return Err((Some(link.flush_and_stop().await), Err(e))),
+            Err(e) => {
+                return SessionOutcome::fail(
+                    link.flush_and_stop().await,
+                    SessionError::ProviderConnect(e),
+                );
+            }
         };
 
         let client_opts = allowed_client_options(&link, &rt_cfg);
@@ -801,7 +805,7 @@ impl<'s> RealtimeSession<'s> {
             let _ = client.close().await;
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), link.pump_handle).await;
             link.pump_cancel.cancel();
-            return Err((Some(link.session_id), Err(e)));
+            return SessionOutcome::fail(link.session_id, SessionError::ProviderConfigure(e));
         }
 
         // Reclaim the inbound receiver before saying `Listening`. Until this
@@ -820,10 +824,10 @@ impl<'s> RealtimeSession<'s> {
                 );
                 let _ = client.close().await;
                 let session_id = link.flush_and_stop().await;
-                return Err((
-                    Some(session_id),
-                    Err(anyhow::anyhow!("setup drain task panicked: {join_err}")),
-                ));
+                return SessionOutcome::fail(
+                    session_id,
+                    SessionError::SetupDrainPanicked(join_err.to_string()),
+                );
             }
         };
 
@@ -1015,7 +1019,7 @@ impl<'s> RealtimeSession<'s> {
     }
 
     /// The bridge loop: one arm per event source, in priority order.
-    pub(super) async fn run(&mut self) {
+    pub(super) async fn run(&mut self) -> SessionEnd {
         loop {
             let idle_deadline = self.provider.response_idle_deadline;
             let step = tokio::select! {
@@ -1033,7 +1037,7 @@ impl<'s> RealtimeSession<'s> {
                 }, if idle_deadline.is_some() => self.on_response_idle().await,
             };
             match step {
-                Step::End => break,
+                Step::End(end) => return end,
                 Step::Again => {}
                 Step::Settle => self.move_if_going_away().await,
             }
@@ -1107,7 +1111,7 @@ impl<'s> RealtimeSession<'s> {
     // ── Worker shutting down ────────────────────────────────
     fn on_shutdown(&self) -> Step {
         info!(session_id = %self.link.session_id, "worker shutting down; ending the session");
-        Step::End
+        Step::End(SessionEnd::WorkerShutdown)
     }
 
     // ── Inbound from transport ──────────────────────────────
@@ -1122,7 +1126,7 @@ impl<'s> RealtimeSession<'s> {
                         "realtime send_audio failed"
                     );
                     self.loop_err = Some(e);
-                    return Step::End;
+                    return Step::End(SessionEnd::ProviderClosed);
                 }
             }
             Some(ClientMessage::Control(control)) => self.on_client_control(control).await,
@@ -1138,7 +1142,7 @@ impl<'s> RealtimeSession<'s> {
             }
             None => {
                 debug!(session_id = %self.link.session_id, "transport closed");
-                return Step::End;
+                return Step::End(SessionEnd::ClientClosed);
             }
         }
         Step::Settle
@@ -1344,7 +1348,7 @@ impl<'s> RealtimeSession<'s> {
         // as such.
         let Some(event) = event else {
             debug!(session_id = %self.link.session_id, "agent channel closed");
-            return Step::End;
+            return Step::End(SessionEnd::PipelineClosed);
         };
         if let AgentEvent::ToolDispatchDone { call_id, name, .. } = &event
             && self.agent.withdrawn_calls.take(call_id)
@@ -1365,7 +1369,7 @@ impl<'s> RealtimeSession<'s> {
     async fn on_provider_event(&mut self, event: Option<RealtimeEvent>) -> Step {
         let Some(event) = event else {
             debug!(session_id = %self.link.session_id, "realtime event stream ended");
-            return Step::End;
+            return Step::End(SessionEnd::ProviderClosed);
         };
         match event {
             RealtimeEvent::ResponseAudioDelta {
@@ -1489,7 +1493,7 @@ impl<'s> RealtimeSession<'s> {
                     .handle_provider_error(code, message, recoverable)
                     .await;
                 if !matches!(handled, Ok(true)) {
-                    return Step::End;
+                    return Step::End(SessionEnd::ProviderClosed);
                 }
             }
             RealtimeEvent::Closed { code, reason } => {
@@ -1582,10 +1586,10 @@ impl<'s> RealtimeSession<'s> {
                 self.drain_queued_agent_events().await;
                 Step::Settle
             }
-            Ok(false) => Step::End,
+            Ok(false) => Step::End(SessionEnd::ProviderClosed),
             Err(e) => {
                 self.loop_err = Some(e);
-                Step::End
+                Step::End(SessionEnd::ProviderClosed)
             }
         }
     }
@@ -1609,7 +1613,7 @@ impl<'s> RealtimeSession<'s> {
     /// End the session: persist a turn still open, close the provider
     /// connection, tell the client the totals and that the session is
     /// closing, and wait for what must be complete when the session is.
-    pub(super) async fn close(mut self) -> SessionOutcome {
+    pub(super) async fn close(mut self, end: SessionEnd) -> SessionOutcome {
         info!(
             session_id = %self.link.session_id,
             provider = %self.provider.label,
@@ -1660,11 +1664,14 @@ impl<'s> RealtimeSession<'s> {
 
         // The tags go into the final session record, as in the classic
         // runner.
-        let result = match self.loop_err {
-            Some(e) => Err(e),
-            None => Ok(client_config.map(|c| c.tags).unwrap_or_default()),
-        };
-        (Some(session_id), result)
+        match self.loop_err {
+            Some(e) => SessionOutcome::failed(session_id, SessionError::Provider(e)),
+            None => SessionOutcome::ended(
+                session_id,
+                end,
+                client_config.map(|c| c.tags).unwrap_or_default(),
+            ),
+        }
     }
 }
 

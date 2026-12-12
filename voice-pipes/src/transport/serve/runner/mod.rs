@@ -22,7 +22,10 @@ use super::setup;
 use super::state::TransportState;
 use super::turn;
 
-use session::{ClassicSession, SessionOutcome};
+#[cfg(feature = "realtime")]
+use super::outcome::SessionError;
+use super::outcome::SessionOutcome;
+use session::ClassicSession;
 
 /// One counted place among the worker's live sessions.
 ///
@@ -126,7 +129,10 @@ pub async fn run_session_in(
     // session (not at server startup) because the factory shape is cheap
     // and per-session voice / instructions may diverge from the static
     // config in a future revision.
-    let (handshake_session_id, result) = {
+    let SessionOutcome {
+        session_id: handshake_session_id,
+        result,
+    } = {
         #[cfg(feature = "realtime")]
         {
             if state.config.realtime_provider.is_some() {
@@ -165,7 +171,10 @@ pub async fn run_session_in(
                             error = %e,
                             "build_realtime_protocol failed; closing session"
                         );
-                        (None, Err(e))
+                        SessionOutcome {
+                            session_id: None,
+                            result: Err(SessionError::ProtocolBuild(e)),
+                        }
                     }
                 }
             } else {
@@ -200,7 +209,10 @@ pub async fn run_session_in(
         state.session_event_tx.as_ref(),
     ) {
         let (final_status, tags) = match &result {
-            Ok(tags) => (crate::api::types::SessionStatus::Completed, tags.clone()),
+            Ok(done) => (
+                crate::api::types::SessionStatus::Completed,
+                done.tags.clone(),
+            ),
             Err(_) => (crate::api::types::SessionStatus::Error, Vec::new()),
         };
         let rec = turn::make_session_record(
@@ -220,8 +232,17 @@ pub async fn run_session_in(
         .as_deref()
         .unwrap_or(transport_id.as_str());
     match result {
-        Ok(_) => info!(session_id = %log_id, "session ended normally"),
-        Err(e) => warn!(session_id = %log_id, error = %e, "session ended with error"),
+        Ok(done) => info!(
+            session_id = %log_id,
+            ended = done.end.as_str(),
+            "session ended normally"
+        ),
+        Err(e) => warn!(
+            session_id = %log_id,
+            kind = e.kind(),
+            error = %e,
+            "session ended with error"
+        ),
     }
 }
 
@@ -247,12 +268,12 @@ pub(crate) fn closing_reason(state: &TransportState) -> &'static str {
 /// duration watchdog and the pump wait on it, and the watchdog holds an
 /// `out_tx` clone that keeps the pacer alive: without this, a session that
 /// ended by itself left them running until the session duration limit.
-async fn run_session_inner(
+pub(in crate::transport::serve) async fn run_session_inner(
     session: Box<dyn TransportSession + Send>,
     state: &TransportState,
 ) -> SessionOutcome {
     let Some(boot) = setup::bootstrap_session(session, state).await else {
-        return (None, Ok(Vec::new()));
+        return SessionOutcome::no_handshake();
     };
     let _pump_cancel_on_exit = boot.pump_cancel.clone().drop_guard();
 
@@ -260,8 +281,8 @@ async fn run_session_inner(
         Ok(session) => session,
         Err(outcome) => return outcome,
     };
-    session.run().await;
-    session.close().await
+    let end = session.run().await;
+    session.close(end).await
 }
 
 // ── Session pump ────────────────────────────────────────────

@@ -22,7 +22,8 @@ use crate::transport::session::TransportSession;
 use super::setup;
 use super::state::TransportState;
 
-use session::{RealtimeSession, SessionOutcome};
+use super::outcome::SessionOutcome;
+use session::RealtimeSession;
 
 /// Run a single client session backed by a Realtime S2S provider.
 ///
@@ -41,7 +42,7 @@ pub(super) async fn run_realtime_session_inner(
     proto: Box<dyn RealtimeProtocol>,
 ) -> SessionOutcome {
     let Some(boot) = setup::bootstrap_session(session, state).await else {
-        return (None, Ok(Vec::new()));
+        return SessionOutcome::no_handshake();
     };
     let _pump_cancel_on_exit = boot.pump_cancel.clone().drop_guard();
 
@@ -49,6 +50,6 @@ pub(super) async fn run_realtime_session_inner(
         Ok(session) => session,
         Err(outcome) => return outcome,
     };
-    session.run().await;
-    session.close().await
+    let end = session.run().await;
+    session.close(end).await
 }
