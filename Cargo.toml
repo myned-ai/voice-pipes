@@ -73,7 +73,6 @@ voice-pipes-filter-deepfilter = { path = "plugins/filter/deepfilter", version = 
 voice-pipes-tts-neutts = { path = "plugins/tts/neutts", version = "0.5.0" }
 voice-pipes-transport-twilio = { path = "plugins/transport/twilio", version = "0.5.0" }
 voice-pipes-codec-opus = { path = "plugins/codec/opus", version = "0.5.0" }
-voice-pipes-webrtc-gateway = { path = "voice-pipes-webrtc-gateway", version = "0.5.0" }
 
 anyhow = "1"
 arc-swap = "1"
