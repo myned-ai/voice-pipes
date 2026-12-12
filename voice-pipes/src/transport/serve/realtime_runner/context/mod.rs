@@ -164,3 +164,24 @@ pub(crate) struct RealtimeSessionContext<'a> {
     /// exists and the duplicates arrive in later turns.
     pub phantom_transcript_guard: &'a mut bool,
 }
+
+impl RealtimeSessionContext<'_> {
+    /// Hand the microphone audio captured since the last turn to the audit
+    /// sink as that turn's `MicRaw`, and start the next capture empty.
+    ///
+    /// Without an audit sink the audio is dropped: nothing would read it.
+    pub(crate) fn flush_mic_capture(&mut self, utterance_id: u32) {
+        let Some(audit) = self.streaming_audit else {
+            self.pending_input_audio.clear();
+            return;
+        };
+        audit.record(AuditEvent::MicRaw {
+            utterance_id,
+            audio: crate::audio::AudioFrame {
+                samples: std::mem::take(self.pending_input_audio),
+                sample_rate: *self.pending_input_rate,
+                channels: 1,
+            },
+        });
+    }
+}

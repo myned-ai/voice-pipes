@@ -102,19 +102,7 @@ impl RealtimeSessionContext<'_> {
         {
             had_active = true;
             self.suppress_audio.arm(f.snapshot.utterance_id);
-            if let Some(audit) = self.streaming_audit {
-                let samples = std::mem::take(self.pending_input_audio);
-                audit.record(AuditEvent::MicRaw {
-                    utterance_id: f.snapshot.utterance_id,
-                    audio: crate::audio::AudioFrame {
-                        samples,
-                        sample_rate: *self.pending_input_rate,
-                        channels: 1,
-                    },
-                });
-            } else {
-                self.pending_input_audio.clear();
-            }
+            self.flush_mic_capture(f.snapshot.utterance_id);
             // The record carries the interrupted turn's own user words; the
             // session-level pending transcript is only a fallback for a turn
             // that never adopted one.

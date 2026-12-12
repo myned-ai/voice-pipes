@@ -467,3 +467,63 @@ async fn the_sessions_audio_position_does_not_lose_the_part_millisecond_of_each_
     let turn = s.current_turn.as_ref().expect("the turn the audio opened");
     assert_eq!(turn.audio_emitted_ms(), s.session_audio_ms);
 }
+
+/// The audio captured for a turn is written as that turn's microphone
+/// recording, and the next turn starts with an empty capture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flushing_the_mic_capture_records_it_for_the_turn_and_empties_it() {
+    use crate::audit::store::LocalFsAuditStore;
+    use crate::audit::test_support::{WRITE_TIMEOUT, wait_until};
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(LocalFsAuditStore::new(scratch.path().to_path_buf()));
+    let server = MockServer::start(vec![]).await;
+    let proto: Box<dyn RealtimeProtocol> = Box::new(MockRealtimeProtocol::new(server.url()));
+    let mut client = RealtimeClient::connect(proto, 16_000)
+        .await
+        .expect("connect");
+    let (out_tx, _out_rx) = mpsc::channel(8);
+    let (pe_tx, _pe_rx) = broadcast::channel(8);
+    let suppress = SuppressGate::new(Arc::new(AtomicBool::new(false)));
+
+    let mut s = CtxState::new();
+    s.streaming_audit = Some(crate::audit::StreamingAuditSink::spawn(
+        store,
+        "mic-flush".into(),
+        16,
+    ));
+    s.pending_audio = vec![7; 1600];
+    s.pending_rate = 16_000;
+    {
+        let mut ctx = agent_test_ctx!(s, client, out_tx, pe_tx, suppress);
+        ctx.flush_mic_capture(4)
+    };
+    assert!(s.pending_audio.is_empty());
+
+    let recording = scratch.path().join("mic-flush").join("004_mic_raw.wav");
+    wait_until(WRITE_TIMEOUT, || recording.exists()).await;
+    // 44-byte header + 1,600 16-bit samples.
+    assert_eq!(
+        std::fs::metadata(&recording).expect("the file").len(),
+        44 + 3200
+    );
+}
+
+/// Without an audit sink nothing would read the capture, so it is dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flushing_the_mic_capture_without_an_audit_sink_drops_it() {
+    let server = MockServer::start(vec![]).await;
+    let proto: Box<dyn RealtimeProtocol> = Box::new(MockRealtimeProtocol::new(server.url()));
+    let mut client = RealtimeClient::connect(proto, 16_000)
+        .await
+        .expect("connect");
+    let (out_tx, _out_rx) = mpsc::channel(8);
+    let (pe_tx, _pe_rx) = broadcast::channel(8);
+    let suppress = SuppressGate::new(Arc::new(AtomicBool::new(false)));
+    let mut s = CtxState::new();
+    s.pending_audio = vec![7; 1600];
+    {
+        let mut ctx = agent_test_ctx!(s, client, out_tx, pe_tx, suppress);
+        ctx.flush_mic_capture(4)
+    };
+    assert!(s.pending_audio.is_empty());
+}

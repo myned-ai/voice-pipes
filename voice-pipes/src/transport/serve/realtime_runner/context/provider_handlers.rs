@@ -568,20 +568,9 @@ impl RealtimeSessionContext<'_> {
                 metrics: snapshot.clone(),
             });
 
-            if let Some(audit) = self.streaming_audit
-                && !self.pending_input_audio.is_empty()
-            {
-                let samples = std::mem::take(self.pending_input_audio);
-                audit.record(AuditEvent::MicRaw {
-                    utterance_id: snapshot.utterance_id,
-                    audio: crate::audio::AudioFrame {
-                        samples,
-                        sample_rate: *self.pending_input_rate,
-                        channels: 1,
-                    },
-                });
-            } else {
-                self.pending_input_audio.clear();
+            // A turn that took in no audio records no empty capture.
+            if !self.pending_input_audio.is_empty() {
+                self.flush_mic_capture(snapshot.utterance_id);
             }
             // The provider is done, but the client keeps playing for the
             // audio's full duration — arm the playback tail so a
@@ -658,19 +647,7 @@ impl RealtimeSessionContext<'_> {
         .await
         {
             self.suppress_audio.arm(f.snapshot.utterance_id);
-            if let Some(audit) = self.streaming_audit {
-                let samples = std::mem::take(self.pending_input_audio);
-                audit.record(AuditEvent::MicRaw {
-                    utterance_id: f.snapshot.utterance_id,
-                    audio: crate::audio::AudioFrame {
-                        samples,
-                        sample_rate: *self.pending_input_rate,
-                        channels: 1,
-                    },
-                });
-            } else {
-                self.pending_input_audio.clear();
-            }
+            self.flush_mic_capture(f.snapshot.utterance_id);
             (self.persist_turn)(f.snapshot, f.user_transcript);
             *self.pending_interruption = Some(f.pending);
         }
@@ -798,16 +775,8 @@ impl RealtimeSessionContext<'_> {
             utterance_id: snapshot.utterance_id,
             metrics: snapshot.clone(),
         });
+        self.flush_mic_capture(snapshot.utterance_id);
         if let Some(audit) = self.streaming_audit {
-            let samples = std::mem::take(self.pending_input_audio);
-            audit.record(AuditEvent::MicRaw {
-                utterance_id: snapshot.utterance_id,
-                audio: crate::audio::AudioFrame {
-                    samples,
-                    sample_rate: *self.pending_input_rate,
-                    channels: 1,
-                },
-            });
             audit.record(AuditEvent::UtteranceDone {
                 utterance_id: snapshot.utterance_id,
                 interrupted: true,
@@ -815,8 +784,6 @@ impl RealtimeSessionContext<'_> {
                 stt_provider: self.provider_label.to_string(),
                 tts_provider: self.provider_label.to_string(),
             });
-        } else {
-            self.pending_input_audio.clear();
         }
         (self.persist_turn)(snapshot, prev_user_transcript);
         *self.pending_user_transcript_flushed = false;
@@ -853,19 +820,7 @@ impl RealtimeSessionContext<'_> {
             .await
             {
                 self.suppress_audio.arm(f.snapshot.utterance_id);
-                if let Some(audit) = self.streaming_audit {
-                    let samples = std::mem::take(self.pending_input_audio);
-                    audit.record(AuditEvent::MicRaw {
-                        utterance_id: f.snapshot.utterance_id,
-                        audio: crate::audio::AudioFrame {
-                            samples,
-                            sample_rate: *self.pending_input_rate,
-                            channels: 1,
-                        },
-                    });
-                } else {
-                    self.pending_input_audio.clear();
-                }
+                self.flush_mic_capture(f.snapshot.utterance_id);
                 (self.persist_turn)(f.snapshot, f.user_transcript);
                 *self.pending_interruption = Some(f.pending);
                 *self.ignoring_stray_deltas = true;
@@ -1717,19 +1672,7 @@ impl RealtimeSessionContext<'_> {
         .await
         {
             self.suppress_audio.arm(f.snapshot.utterance_id);
-            if let Some(audit) = self.streaming_audit {
-                let samples = std::mem::take(self.pending_input_audio);
-                audit.record(AuditEvent::MicRaw {
-                    utterance_id: f.snapshot.utterance_id,
-                    audio: crate::audio::AudioFrame {
-                        samples,
-                        sample_rate: *self.pending_input_rate,
-                        channels: 1,
-                    },
-                });
-            } else {
-                self.pending_input_audio.clear();
-            }
+            self.flush_mic_capture(f.snapshot.utterance_id);
             (self.persist_turn)(f.snapshot, f.user_transcript);
         }
         *self.pending_interruption = None;
