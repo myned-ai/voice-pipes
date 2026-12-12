@@ -493,10 +493,7 @@ async fn flushing_the_mic_capture_records_it_for_the_turn_and_empties_it() {
     ));
     s.pending_audio = vec![7; 1600];
     s.pending_rate = 16_000;
-    {
-        let mut ctx = agent_test_ctx!(s, client, out_tx, pe_tx, suppress);
-        ctx.flush_mic_capture(4)
-    };
+    agent_test_ctx!(s, client, out_tx, pe_tx, suppress).flush_mic_capture(4);
     assert!(s.pending_audio.is_empty());
 
     let recording = scratch.path().join("mic-flush").join("004_mic_raw.wav");
@@ -521,9 +518,6 @@ async fn flushing_the_mic_capture_without_an_audit_sink_drops_it() {
     let suppress = SuppressGate::new(Arc::new(AtomicBool::new(false)));
     let mut s = CtxState::new();
     s.pending_audio = vec![7; 1600];
-    {
-        let mut ctx = agent_test_ctx!(s, client, out_tx, pe_tx, suppress);
-        ctx.flush_mic_capture(4)
-    };
+    agent_test_ctx!(s, client, out_tx, pe_tx, suppress).flush_mic_capture(4);
     assert!(s.pending_audio.is_empty());
 }
