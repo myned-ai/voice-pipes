@@ -140,7 +140,7 @@ class AuthGateTests(unittest.TestCase):
         self.assertIn("HttpOnly", set_cookie)
         self.assertIn("SameSite=lax", set_cookie)
 
-        resp = self.client.get("/api/v1/debug_paths", cookies={COOKIE_NAME: TOKEN})
+        resp = self.client.get("/api/v1/debug_paths", headers={"Cookie": f"{COOKIE_NAME}={TOKEN}"})
         self.assertEqual(resp.status_code, 200)
 
         out = self.client.post("/api/v1/auth/logout")
@@ -155,7 +155,7 @@ class AuthGateTests(unittest.TestCase):
         )
         self.assertEqual(self.client.get("/api/v1/debug_paths?token=wrong").status_code, 401)
         self.assertEqual(
-            self.client.get("/api/v1/debug_paths", cookies={COOKIE_NAME: "wrong"}).status_code, 401
+            self.client.get("/api/v1/debug_paths", headers={"Cookie": f"{COOKIE_NAME}=wrong"}).status_code, 401
         )
 
     def test_check_reports_state_without_leaking_token(self):
