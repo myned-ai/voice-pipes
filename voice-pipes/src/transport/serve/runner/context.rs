@@ -850,8 +850,15 @@ impl ClassicSessionContext<'_> {
     /// is still in `Processing` (no audio played yet) bypass barge-in. Without
     /// cancelling the in-flight task here, two turns run LLM/TTS concurrently,
     /// interleave audio on the client, and cross-contaminate turn metrics.
-    async fn supersede_active_turn(&mut self, next_utterance_id: u32) {
-        if self.tracker.current_cancel.is_none() || self.tracker.metrics_emitted {
+    pub(crate) async fn supersede_active_turn(&mut self, next_utterance_id: u32) {
+        // Only a turn the server has not reported yet is superseded: with
+        // no turn there is nothing to cancel, and a reported one has only
+        // its client-side tail left.
+        if !self
+            .tracker
+            .phase()
+            .is_some_and(turn::TurnPhase::is_unreported)
+        {
             return;
         }
         let prev_id = self.tracker.current_utterance_id;

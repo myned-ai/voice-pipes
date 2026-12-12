@@ -5,5 +5,6 @@ mod endings;
 mod golden;
 mod interrupts;
 mod loop_arms;
+mod phases;
 mod playback;
 mod session;
