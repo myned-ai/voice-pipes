@@ -70,10 +70,10 @@ pub(crate) struct ClassicSessionContext<'a> {
     pub audio_ledgers:
         &'a mut std::collections::HashMap<u32, std::sync::Arc<parking_lot::Mutex<AudioLedger>>>,
     pub barge_in_sent_at: &'a mut Option<std::time::Instant>,
-    pub tts_session: Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>>,
-    pub spec_manager: Option<Arc<pipeline::SpeculativeSessionManager>>,
-    pub sanitize_cfg: Option<voice_pipes_sdk::SanitizeConfig>,
-    pub default_tts_hints: Option<voice_pipes_sdk::SynthesisHints>,
+    pub tts_session: &'a Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>>,
+    pub spec_manager: &'a Option<Arc<pipeline::SpeculativeSessionManager>>,
+    pub sanitize_cfg: &'a Option<voice_pipes_sdk::SanitizeConfig>,
+    pub default_tts_hints: &'a Option<voice_pipes_sdk::SynthesisHints>,
     /// Per-session client-tool allowlist.
     /// On cascade the driving LLM surfaces calls as
     /// [`AgentEvent::ClientToolCall`](crate::agent::AgentEvent); the
@@ -235,7 +235,7 @@ impl ClassicSessionContext<'_> {
         *self.barge_in_sent_at = Some(std::time::Instant::now());
 
         let _ = self.cancel_turn().await;
-        if let Some(ref manager) = self.spec_manager {
+        if let Some(manager) = self.spec_manager {
             manager.cancel().await;
         }
         self.cancel_tts_session("client cancel").await;
@@ -335,7 +335,7 @@ impl ClassicSessionContext<'_> {
                     TurnTrigger::PlaybackFinalized,
                 )
                 .await;
-                if let Some(ref manager) = self.spec_manager {
+                if let Some(manager) = self.spec_manager {
                     manager.start_turn().await;
                 }
             }
@@ -763,7 +763,7 @@ impl ClassicSessionContext<'_> {
         }
 
         self.annotators.cancel(self.tracker.current_utterance_id);
-        if let Some(ref manager) = self.spec_manager {
+        if let Some(manager) = self.spec_manager {
             manager.cancel().await;
         }
         self.cancel_tts_session("server barge-in").await;
@@ -826,7 +826,7 @@ impl ClassicSessionContext<'_> {
                 self.proc_audio_rx,
             )
             .await;
-            if let Some(ref manager) = self.spec_manager {
+            if let Some(manager) = self.spec_manager {
                 manager.start_turn().await;
             }
             debug!(
@@ -868,7 +868,7 @@ impl ClassicSessionContext<'_> {
 
         self.suppress_audio.store(true, Ordering::Release);
         let _ = self.cancel_turn().await;
-        if let Some(ref manager) = self.spec_manager {
+        if let Some(manager) = self.spec_manager {
             manager.cancel().await;
         }
         self.annotators.cancel(prev_id);
@@ -1037,7 +1037,7 @@ impl ClassicSessionContext<'_> {
             }
         }
 
-        let tts_session_arg = Arc::clone(&self.tts_session);
+        let tts_session_arg = Arc::clone(self.tts_session);
         let spec_manager_arg = self.spec_manager.clone();
         let sanitize_cfg_arg = self.sanitize_cfg.clone();
         let default_tts_hints_arg = self.default_tts_hints.clone();
