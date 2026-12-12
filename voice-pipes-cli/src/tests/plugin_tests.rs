@@ -24,6 +24,12 @@ fn shipped_configs_resolve_with_their_plugins() {
     fn tomls(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("readable dir") {
             let path = entry.expect("dir entry").path();
+            // `deploy/docker/config/archive/` holds the copies the config
+            // wizard keeps of files it replaced on this machine. It is
+            // not in the repository and nothing starts from it.
+            if path.is_dir() && path.file_name().is_some_and(|n| n == "archive") {
+                continue;
+            }
             if path.is_dir() {
                 tomls(&path, out);
             } else if path.extension().and_then(|e| e.to_str()) == Some("toml") {
