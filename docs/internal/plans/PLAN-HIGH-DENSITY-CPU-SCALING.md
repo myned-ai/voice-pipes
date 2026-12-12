@@ -1,8 +1,8 @@
 # Clean Architectural Plan: Scaling Voice Pipes to 100+ Concurrent Sessions (Single-Node, Multi-Machine, and Containerized Cloud Microservices)
 
-**Status:** In Progress  
+**Status:** Done (all seven modifications are in `main`; see "Status by modification" below)  
 **Target Branch:** `feat/high-density-cpu-scaling`  
-**Last updated:** 2026-11-10  
+**Last updated:** 2026-12-12  
 **Owner:** Core Engine, Shared Infrastructure (`voice-pipes-onnx`, `voice-pipes-sdk`), Local Inference Plugins, Orchestrator & gRPC Split Mode  
 
 ---
@@ -161,3 +161,23 @@ flowchart TB
    * Shared pool & concurrency tests in `silero`, `smart`, `vap`, `llm-gguf`.
    * Orchestrator optimistic dispatch test & gRPC split-mode per-session LLM history isolation test.
    * Pass `cargo check --workspace`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`, and `cargo test -p voice-pipes-cli --test workspace_rules`.
+
+---
+
+## Status by modification
+
+Checked against the code on 2026-12-12: each change is present, with the tests named. No 100-session load test was run as part of this check.
+
+| # | Modification | Where it landed | Test |
+| :--- | :--- | :--- | :--- |
+| 1 | A streaming recogniser holds a pooled model only for a decode step | `checkout_slot` inside the stream loop of `plugins/stt/parakeet/src/lib.rs`, `plugins/stt/moonshine/src/lib.rs`, `plugins/stt/nemotron/src/provider.rs`, `plugins/stt/nemotron35/src/provider.rs` | `small_pool_serves_many_concurrent_streams_by_releasing_slots_between_steps` in each of the four |
+| 2 | Shared model pools for VAD and turn detection | `shared_pools` in `plugins/vad/silero/src/lib.rs`; `SmartPoolCache` in `plugins/turn/smart/src/lib.rs`; `shared_vap_pools` in `plugins/turn/vap/src/detector.rs` | Only the option bounds are tested (`pool_size_and_threads_out_of_range_are_reported` and the Silero equivalent). No test that two sessions share one loaded model |
+| 3 | `VP_ORT_THREADS`, and `threads` / `pool_size` per plugin | `voice-pipes-onnx/src/session.rs`; the plugins' `schema.rs` | `parse_intra_threads_honours_valid_values_and_falls_back_otherwise` |
+| 4 | Bounded `espeak-ng` concurrency | `VP_PHONEMIZE_JOBS` in `voice-pipes-sdk/src/phonemize.rs` | `subprocess_limiter_caps_concurrency_and_releases_on_drop` |
+| 5 | A pool of GGUF backends | `SessionPool<Box<dyn LlmBackend>>` in `plugins/llm/gguf/src/lib.rs` | `pooled_backends_run_concurrent_turns_in_parallel` |
+| 6 | Optimistic session count on dispatch, atomic round-robin | `dispatch` and `ROUND_ROBIN_COUNTER` in `voice-pipes/src/api/orchestrator/handlers.rs` | `burst_dispatch_least_connections_balances_and_respects_max_concurrent`, `burst_dispatch_round_robin_cycles_across_workers` |
+| 7 | gRPC keep-alive, endpoint balancing, cached channel, per-session LLM history | `voice-pipes/src/grpc/client.rs` (`http2_keep_alive_interval`, `Channel::balance_list`, `x-vp-session-id`); `connect_cached_blocking` in `voice-pipes/src/text/grpc.rs`; the per-session builder in `voice-pipes/src/grpc/text_server.rs` | `one_session_id_gets_one_processor_for_all_its_calls`, `many_session_ids_do_not_grow_the_table_without_bound`. Keep-alive and balancing have no test of their own |
+
+The guide of Part 4 is `docs/guides/high-density-cpu-deployment.md`.
+
+Related measurements from the engine hardening plan: the session loop costs about 1 µs per audio frame (5.1 of that plan), so 100 sessions at 50 frames a second spend about 5 ms of CPU a second in it; an admission costs 175 µs with 1,000 workers (5.8).
