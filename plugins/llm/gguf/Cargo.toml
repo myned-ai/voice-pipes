@@ -28,7 +28,7 @@ candle-core.workspace = true
 candle-transformers.workspace = true
 # Only to switch its kernels to CUDA with the rest of candle.
 candle-nn = { workspace = true, optional = true }
-llama-cpp-2 = "0.1.161"
+llama-cpp-2.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
