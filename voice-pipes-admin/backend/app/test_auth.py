@@ -49,6 +49,11 @@ class AuthGateTests(unittest.TestCase):
     def tearDownClass(cls):
         os.environ.pop("ADMIN_DEBUG", None)
 
+    def setUp(self):
+        # A header-authenticated response sets the session cookie, and the
+        # client keeps it like a browser would; each test starts signed out.
+        self.client.cookies.clear()
+
     def _http_routes(self):
         """Every HTTP route as (path, methods), from the OpenAPI schema.
 

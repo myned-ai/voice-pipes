@@ -30,6 +30,9 @@ The credential is accepted from three carriers, in this order:
    cookie never carries the token itself: it is an HMAC-signed, expiring
    session (``op.<expiry>.<signature>``) derived from the token, so a leaked
    cookie is a session to revoke by rotating the token, not the credential.
+   A request that presents the token in the header gets the cookie renewed
+   once less than half its lifetime is left, so a tab that keeps the token
+   does not outlive the cookie its ``<audio>`` elements depend on.
 
 Comparison is constant time (``hmac.compare_digest``).  Paths under
 ``EXEMPT_PATHS`` (liveness probe, login) are always open.
@@ -57,7 +60,8 @@ import time
 from urllib.parse import parse_qs
 
 from starlette.requests import HTTPConnection
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 log = logging.getLogger("admin.auth")
 
@@ -259,6 +263,25 @@ def verify_admin_cookie(value: str | None) -> bool:
     return _verify_scoped_token(value, scope_prefix=_ADMIN_COOKIE_SCOPE) == _ADMIN_COOKIE_SUBJECT
 
 
+def cookie_secure(request: HTTPConnection) -> bool:
+    """Whether the browser reached us over HTTPS, directly or through a proxy."""
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    return proto.split(",")[0].strip().lower() == "https"
+
+
+def set_admin_cookie(response: Response, request: HTTPConnection) -> None:
+    """Put a fresh operator session cookie on ``response``."""
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=sign_admin_cookie(),
+        max_age=ADMIN_SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=cookie_secure(request),
+        path="/",
+    )
+
+
 class RateLimiter:
     """Fixed-window counter per key, in memory, for one process.
 
@@ -417,6 +440,39 @@ def _cookie_token(scope: Scope) -> str | None:
     return _cookie_value(scope, COOKIE_NAME)
 
 
+def admin_cookie_needs_renewal(scope: Scope) -> bool:
+    """Whether this caller proved the token in the header but holds no operator
+    cookie, or one in the second half of its life.
+
+    The header only: a cookie must not extend itself, or a leaked one would
+    never expire.
+    """
+    if scope.get("type") != "http" or not token_matches(_bearer_from_scope(scope)):
+        return False
+    cookie = _cookie_token(scope)
+    if cookie is None or not verify_admin_cookie(cookie):
+        return True
+    return int(cookie.split(".")[1]) - time.time() < ADMIN_SESSION_TTL_SECONDS / 2
+
+
+def _renewing_send(scope: Scope, send: Send) -> Send:
+    """``send`` that adds a fresh operator cookie to the response, unless the
+    route sets or deletes that cookie itself (login, logout)."""
+    prefix = f"{COOKIE_NAME}=".encode("latin-1")
+
+    async def wrapped(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            headers = list(message.get("headers", ()))
+            if not any(k.lower() == b"set-cookie" and v.startswith(prefix) for k, v in headers):
+                carrier = Response()
+                set_admin_cookie(carrier, HTTPConnection(scope))
+                headers += [(k, v) for k, v in carrier.raw_headers if k == b"set-cookie"]
+                message = {**message, "headers": headers}
+        await send(message)
+
+    return wrapped
+
+
 def tenant_from_scope(scope: Scope) -> str | None:
     """Return the verified tenant_id from the signed session cookie or Bearer/query token."""
     from_cookie = verify_tenant_cookie(_cookie_value(scope, TENANT_COOKIE_NAME))
@@ -516,6 +572,8 @@ class AdminAuthMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         kind = scope.get("type")
         if kind not in ("http", "websocket") or is_authorized(scope):
+            if admin_cookie_needs_renewal(scope):
+                send = _renewing_send(scope, send)
             await self.app(scope, receive, send)
             return
 

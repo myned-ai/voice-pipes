@@ -73,6 +73,73 @@ class SignedAdminCookieTests(unittest.TestCase):
         self.assertFalse(resp.json()["data"]["authenticated"])
 
 
+class AdminCookieRenewalTests(unittest.TestCase):
+    """The console keeps the token for its tab and sends it in the header;
+    ``<audio>`` can only send the cookie. Without renewal the page stays
+    signed in while every recording on it answers 401."""
+
+    AUDIO = "/api/v1/sessions/no-such-session/audio/001_mic_raw.wav"
+    BEARER = {"Authorization": f"Bearer {TOKEN}"}
+
+    def setUp(self):
+        self.main = _fresh_app({"ADMIN_UI_TOKEN": TOKEN, "ADMIN_UI_AUTH_REQUIRED": "true"})
+        from app.core import auth as auth_mod
+
+        self.auth = auth_mod
+        self.client = TestClient(self.main.app)
+        env = mock.patch.dict(os.environ, {"ADMIN_DEBUG": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _renewed(self, headers: dict, path: str = "/api/v1/debug_paths") -> bool:
+        client = TestClient(self.main.app)
+        return self.auth.COOKIE_NAME in client.get(path, headers=headers).cookies
+
+    def _cookie(self, value: str) -> dict:
+        return {"Cookie": f"{self.auth.COOKIE_NAME}={value}"}
+
+    def test_audio_plays_again_after_one_header_request(self):
+        for stale in (TOKEN, self.auth.sign_admin_cookie(ttl_s=-5)):
+            client = TestClient(self.main.app)
+            client.cookies.set(self.auth.COOKIE_NAME, stale, domain="testserver.local", path="/")
+            self.assertEqual(client.get(self.AUDIO).status_code, 401)
+            self.assertEqual(client.get("/api/v1/debug_paths", headers=self.BEARER).status_code, 200)
+            # Past the gate: the session does not exist, so not a 401.
+            self.assertEqual(client.get(self.AUDIO).status_code, 404)
+
+    def test_the_login_check_renews_too(self):
+        self.assertTrue(self._renewed(self.BEARER, "/api/v1/auth/check"))
+
+    def test_only_the_second_half_of_the_lifetime_renews(self):
+        ttl = self.auth.ADMIN_SESSION_TTL_SECONDS
+        fresh = self._cookie(self.auth.sign_admin_cookie())
+        ageing = self._cookie(self.auth.sign_admin_cookie(ttl_s=ttl // 2 - 60))
+        self.assertFalse(self._renewed({**self.BEARER, **fresh}))
+        self.assertTrue(self._renewed({**self.BEARER, **ageing}))
+
+    def test_a_cookie_cannot_extend_itself_and_a_wrong_token_gets_none(self):
+        ageing = self._cookie(self.auth.sign_admin_cookie(ttl_s=60))
+        self.assertFalse(self._renewed(ageing))
+        wrong = {"Authorization": "Bearer wrong"}
+        self.assertFalse(self._renewed(wrong))
+        self.assertFalse(self._renewed(wrong, "/api/v1/auth/check"))
+
+    def test_logout_is_not_undone_by_renewal(self):
+        resp = self.client.post("/api/v1/auth/logout", headers=self.BEARER)
+        ours = [v for v in resp.headers.get_list("set-cookie") if v.startswith(f"{self.auth.COOKIE_NAME}=")]
+        self.assertEqual(len(ours), 1)
+        self.assertIn("Max-Age=0", ours[0])
+
+    def test_the_renewed_cookie_has_the_login_attributes(self):
+        resp = self.client.get(
+            "/api/v1/debug_paths", headers={**self.BEARER, "X-Forwarded-Proto": "https"}
+        )
+        cookie = resp.headers["set-cookie"].lower()
+        for attribute in ("httponly", "samesite=lax", "secure", "path=/"):
+            self.assertIn(attribute, cookie)
+        self.assertNotIn(TOKEN.lower(), cookie)
+
+
 class LoginRateLimitTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

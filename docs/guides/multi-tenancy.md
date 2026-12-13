@@ -148,7 +148,7 @@ The admin backend (BFF) has two modes. In the default single-tenant mode one ope
 | `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` | unset | Hugging Face OAuth sign-in. The sanitized user name becomes the `tenant_id`. |
 | `ADMIN_ALLOW_GUEST` | `false` | Hand every visitor an isolated throw-away tenant (`u-<random>`) with no sign-in. For public demos only. Off unless set; with neither OAuth nor guests enabled the backend refuses to start, because nobody could sign in. |
 | `ADMIN_UI_TOKEN` | unset | The operator credential. In multi-tenant mode it unlocks the operator-only routes below; in single-tenant mode it is the only credential. |
-| `ADMIN_SESSION_TTL_SECONDS` | `43200` | Lifetime of tenant and operator session cookies (minimum 300). |
+| `ADMIN_SESSION_TTL_SECONDS` | `43200` | Lifetime of tenant and operator session cookies (minimum 300). The operator cookie is renewed while the console keeps sending its token. |
 | `ADMIN_LOGIN_FAILURE_LIMIT`, `ADMIN_LOGIN_FAILURE_WINDOW_S` | `10`, `60` | Failed `POST /api/v1/auth/login` attempts one client address may make per window before it is answered `429` for the rest of the window. Keyed on the TCP peer address; counted per replica. |
 | `ADMIN_TRUSTED_PROXY_HOPS` | `0` | How many reverse proxies of yours sit in front of the backend. With `n`, the client address for the limits above is the `n`th `X-Forwarded-For` entry from the right; with `0` the header is ignored, because a client can send any value. Behind a proxy, leave it at `0` and all clients share one limit: set it. |
 | `ADMIN_GUEST_MINT_LIMIT` | `20` | New guest tenants one client address may create per window. A browser that already holds a tenant cookie only refreshes it and is not counted. |
