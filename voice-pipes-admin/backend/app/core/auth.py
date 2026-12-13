@@ -26,10 +26,24 @@ The credential is accepted from three carriers, in this order:
    is written to access logs, and nothing else needs it there.
 3. ``vp_admin_ui`` cookie — set by ``POST /api/v1/auth/login`` so ``<audio>``
    elements and SSE work without a token in every URL.  ``HttpOnly``,
-   ``SameSite=Lax``; ``Secure`` when the request arrived over HTTPS.
+   ``SameSite=Lax``; ``Secure`` when the request arrived over HTTPS.  The
+   cookie never carries the token itself: it is an HMAC-signed, expiring
+   session (``op.<expiry>.<signature>``) derived from the token, so a leaked
+   cookie is a session to revoke by rotating the token, not the credential.
 
 Comparison is constant time (``hmac.compare_digest``).  Paths under
 ``EXEMPT_PATHS`` (liveness probe, login) are always open.
+
+Login is rate limited per client address (``LOGIN_FAILURE_LIMIT`` failures
+in ``LOGIN_FAILURE_WINDOW_S`` seconds, then 429 until the window passes), and
+so is guest-session minting in multi-tenant mode.
+
+Multi-tenant mode fails closed on two settings: ``ADMIN_SESSION_SECRET`` must
+be set (a per-process random secret would log every user out on restart and
+differ between replicas; reusing the OAuth client secret or the admin token
+would make one secret serve two purposes), and at least one way to sign in
+must be enabled (Hugging Face OAuth, or guests with ``ADMIN_ALLOW_GUEST=true``;
+guests are off unless asked for).
 """
 from __future__ import annotations
 
@@ -42,6 +56,7 @@ import secrets
 import time
 from urllib.parse import parse_qs
 
+from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 log = logging.getLogger("admin.auth")
@@ -70,24 +85,50 @@ OPENID_PROVIDER_URL: str = os.getenv("OPENID_PROVIDER_URL", "https://huggingface
 OAUTH_SCOPES: str = os.getenv("OAUTH_SCOPES", "openid").strip() or "openid"
 SPACE_HOST: str = os.getenv("SPACE_HOST", "").strip()
 
-_ALLOW_GUEST_RAW = os.getenv("ADMIN_ALLOW_GUEST", "").strip().lower()
-ADMIN_ALLOW_GUEST: bool = (
-    _ALLOW_GUEST_RAW in ("1", "true", "yes", "on")
-    if _ALLOW_GUEST_RAW
-    else not bool(OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET)
-)
+# Guests are an explicit choice: an isolated throw-away tenant for anyone who
+# can reach the page is right for a public demo and wrong for everything else.
+ADMIN_ALLOW_GUEST: bool = os.getenv("ADMIN_ALLOW_GUEST", "").strip().lower() in ("1", "true", "yes", "on")
 ADMIN_SESSION_TTL_SECONDS: int = max(300, int(os.getenv("ADMIN_SESSION_TTL_SECONDS", "43200")))
 
-_SESSION_SECRET: str = (
-    os.getenv("ADMIN_SESSION_SECRET", "").strip()
-    or OAUTH_CLIENT_SECRET
-    or ADMIN_UI_TOKEN
-    or secrets.token_hex(32)
-)
+ADMIN_SESSION_SECRET_SET: bool = bool(os.getenv("ADMIN_SESSION_SECRET", "").strip())
+
+
+def _derive_session_secret() -> str:
+    """The key every signed cookie uses.
+
+    ``ADMIN_SESSION_SECRET`` when set. In single-tenant mode the key is
+    derived from ``ADMIN_UI_TOKEN`` through SHA-256 with a fixed label, so the
+    admin cookie survives a restart without a second secret to manage and the
+    token itself is never an HMAC key. With neither (auth disabled) a random
+    per-process value: no cookie is issued then.
+    """
+    explicit = os.getenv("ADMIN_SESSION_SECRET", "").strip()
+    if explicit:
+        return explicit
+    if ADMIN_UI_TOKEN:
+        return hashlib.sha256(b"voice-pipes-admin-session:" + ADMIN_UI_TOKEN.encode("utf-8")).hexdigest()
+    return secrets.token_hex(32)
+
+
+_SESSION_SECRET: str = _derive_session_secret()
+
+# Login: this many failed attempts from one client address in the window
+# lock that address out of ``/auth/login`` until the window has passed.
+LOGIN_FAILURE_LIMIT: int = max(1, int(os.getenv("ADMIN_LOGIN_FAILURE_LIMIT", "10")))
+LOGIN_FAILURE_WINDOW_S: float = max(1.0, float(os.getenv("ADMIN_LOGIN_FAILURE_WINDOW_S", "60")))
+# Reverse proxies of ours in front of this process; 0 ignores X-Forwarded-For.
+TRUSTED_PROXY_HOPS: int = max(0, int(os.getenv("ADMIN_TRUSTED_PROXY_HOPS", "0")))
+# Guest minting: new tenants one address may create in the same window.
+GUEST_MINT_LIMIT: int = max(1, int(os.getenv("ADMIN_GUEST_MINT_LIMIT", "20")))
 
 COOKIE_NAME = "vp_admin_ui"
 TENANT_COOKIE_NAME = "vp_tenant_session"
 OAUTH_STATE_COOKIE_NAME = "vp_oauth_state"
+
+# The signed admin cookie's subject and HMAC scope; the subject is fixed
+# because the cookie identifies a role (the operator), not a user.
+_ADMIN_COOKIE_SUBJECT = "op"
+_ADMIN_COOKIE_SCOPE = "admin-session:"
 
 _VALID_TENANT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
@@ -200,9 +241,105 @@ def verify_oauth_handoff(value: str | None) -> str | None:
     return _verify_scoped_token(value, scope_prefix="oauth-handoff:")
 
 
+def sign_admin_cookie(ttl_s: int | None = None) -> str:
+    """The value ``POST /auth/login`` sets: a signed, expiring operator session.
+
+    Never the token. Verifying it needs the session secret, which in
+    single-tenant mode is derived from the token, so rotating the token
+    invalidates every cookie at once.
+    """
+    ttl = ttl_s if ttl_s is not None else ADMIN_SESSION_TTL_SECONDS
+    return _sign_scoped_token(_ADMIN_COOKIE_SUBJECT, ttl, scope_prefix=_ADMIN_COOKIE_SCOPE)
+
+
+def verify_admin_cookie(value: str | None) -> bool:
+    """Whether ``value`` is an unexpired admin session signed by this deployment."""
+    if not ADMIN_UI_TOKEN:
+        return False
+    return _verify_scoped_token(value, scope_prefix=_ADMIN_COOKIE_SCOPE) == _ADMIN_COOKIE_SUBJECT
+
+
+class RateLimiter:
+    """Fixed-window counter per key, in memory, for one process.
+
+    Enough to turn a credential-guessing loop against ``/auth/login`` from
+    thousands of tries a minute into ``limit`` per window per address. Not
+    shared between replicas: each replica enforces its own window, which
+    multiplies the ceiling by the replica count and no more.
+    """
+
+    def __init__(self, limit: int, window_s: float) -> None:
+        self.limit = limit
+        self.window_s = window_s
+        self._hits: dict[str, tuple[float, int]] = {}
+
+    def _prune(self, now: float) -> None:
+        if len(self._hits) < 4096:
+            return
+        for k in [k for k, (start, _) in self._hits.items() if now - start >= self.window_s]:
+            self._hits.pop(k, None)
+
+    def blocked(self, key: str, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        entry = self._hits.get(key)
+        if entry is None:
+            return False
+        start, count = entry
+        if now - start >= self.window_s:
+            self._hits.pop(key, None)
+            return False
+        return count >= self.limit
+
+    def record(self, key: str, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        self._prune(now)
+        start, count = self._hits.get(key, (now, 0))
+        if now - start >= self.window_s:
+            start, count = now, 0
+        self._hits[key] = (start, count + 1)
+
+    def clear(self, key: str) -> None:
+        self._hits.pop(key, None)
+
+    def reset(self) -> None:
+        self._hits.clear()
+
+
+LOGIN_LIMITER = RateLimiter(LOGIN_FAILURE_LIMIT, LOGIN_FAILURE_WINDOW_S)
+GUEST_LIMITER = RateLimiter(GUEST_MINT_LIMIT, LOGIN_FAILURE_WINDOW_S)
+
+
+def client_key(request: HTTPConnection) -> str:
+    """The client address a rate limit is keyed on.
+
+    The TCP peer, unless ``ADMIN_TRUSTED_PROXY_HOPS`` says how many proxies of
+    ours sit in front. Each of those appends the address it saw to
+    ``X-Forwarded-For``, so the client is that many entries from the right;
+    everything further left was sent by the client and would let it pick a
+    new key for every attempt.
+    """
+    peer = request.client.host if request.client else "unknown"
+    if TRUSTED_PROXY_HOPS == 0:
+        return peer
+    entries = [e.strip() for e in ",".join(request.headers.getlist("x-forwarded-for")).split(",")]
+    return entries[-TRUSTED_PROXY_HOPS] or peer if len(entries) >= TRUSTED_PROXY_HOPS else peer
+
+
 def validate_startup_config() -> None:
     """Fail closed: required + unset token is a configuration error."""
     if ADMIN_MULTI_TENANT:
+        if not ADMIN_SESSION_SECRET_SET:
+            raise AuthConfigError(
+                "ADMIN_MULTI_TENANT=true requires ADMIN_SESSION_SECRET: every tenant session "
+                "cookie is signed with it, so it must be one explicit value shared by all "
+                "replicas and kept across restarts (e.g. `openssl rand -hex 32`)."
+            )
+        if not hf_oauth_enabled() and not ADMIN_ALLOW_GUEST:
+            raise AuthConfigError(
+                "ADMIN_MULTI_TENANT=true but nobody can sign in: set OAUTH_CLIENT_ID and "
+                "OAUTH_CLIENT_SECRET for Hugging Face OAuth, or ADMIN_ALLOW_GUEST=true to "
+                "hand every visitor an isolated guest tenant (public demos only)."
+            )
         log.info(
             "admin BFF running in MULTI-TENANT mode (auth_mode=%s, allow_guest=%s)",
             auth_mode(),
@@ -230,6 +367,17 @@ def token_matches(candidate: str | None) -> bool:
     if not candidate or not ADMIN_UI_TOKEN:
         return False
     return hmac.compare_digest(candidate.encode("utf-8"), ADMIN_UI_TOKEN.encode("utf-8"))
+
+
+def operator_from_scope(scope: Scope) -> bool:
+    """Whether the request carries the operator credential on any carrier:
+    the token in the header or (where allowed) the query, or a signed admin
+    session cookie. A raw token in the cookie is not a credential."""
+    if token_matches(_bearer_from_scope(scope)):
+        return True
+    if query_token_allowed(scope) and token_matches(_query_token(scope)):
+        return True
+    return verify_admin_cookie(_cookie_token(scope))
 
 
 def _header(scope: Scope, name: bytes) -> str | None:
@@ -307,12 +455,8 @@ def require_operator(request) -> None:
     multi_tenant = getattr(live_auth, "ADMIN_MULTI_TENANT", ADMIN_MULTI_TENANT)
     if not multi_tenant:
         return
-    check_token = getattr(live_auth, "token_matches", token_matches)
-    if (
-        request is not None
-        and hasattr(request, "scope")
-        and check_token(credential_from_scope(request.scope))
-    ):
+    is_operator = getattr(live_auth, "operator_from_scope", operator_from_scope)
+    if request is not None and hasattr(request, "scope") and is_operator(request.scope):
         return
     from fastapi import HTTPException
 
@@ -353,7 +497,7 @@ def is_authorized(scope: Scope) -> bool:
         if tid is not None:
             scope.setdefault("state", {})["tenant_id"] = tid
             return True
-    return token_matches(credential_from_scope(scope))
+    return operator_from_scope(scope)
 
 
 _UNAUTHORIZED_BODY = b'{"data":null,"error":{"code":"UNAUTHORIZED","message":"missing or invalid ADMIN_UI_TOKEN"}}'

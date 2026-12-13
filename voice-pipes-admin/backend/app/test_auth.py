@@ -135,12 +135,16 @@ class AuthGateTests(unittest.TestCase):
 
         ok = self.client.post("/api/v1/auth/login", json={"token": TOKEN})
         self.assertEqual(ok.status_code, 200)
-        self.assertEqual(ok.cookies.get(COOKIE_NAME), TOKEN)
+        cookie = ok.cookies.get(COOKIE_NAME)
+        self.assertIsNotNone(cookie)
+        self.assertNotEqual(cookie, TOKEN, "the cookie is a session, never the token")
+        self.assertNotIn(TOKEN, cookie)
         set_cookie = ok.headers.get("set-cookie", "")
         self.assertIn("HttpOnly", set_cookie)
         self.assertIn("SameSite=lax", set_cookie)
+        self.assertIn("Max-Age=", set_cookie)
 
-        resp = self.client.get("/api/v1/debug_paths", headers={"Cookie": f"{COOKIE_NAME}={TOKEN}"})
+        resp = self.client.get("/api/v1/debug_paths", headers={"Cookie": f"{COOKIE_NAME}={cookie}"})
         self.assertEqual(resp.status_code, 200)
 
         out = self.client.post("/api/v1/auth/logout")

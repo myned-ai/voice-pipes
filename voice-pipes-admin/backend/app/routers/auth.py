@@ -3,8 +3,9 @@
 ``login`` exists so the browser can obtain the ``vp_admin_ui`` cookie: axios
 sends the bearer header itself, but ``EventSource`` and ``<audio src>``
 cannot set headers, and putting the token in every media URL would leak it
-into access logs.  The cookie carries the same value; the middleware
-(``core/auth.py``) accepts either.
+into access logs.  The cookie is a signed, expiring session derived from the
+token, never the token itself; the middleware (``core/auth.py``) accepts
+either carrier.
 """
 from __future__ import annotations
 
@@ -136,7 +137,7 @@ async def auth_check(request: Request):
     """
     if _auth.ADMIN_MULTI_TENANT:
         tenant_id = _auth.tenant_from_scope(request.scope)
-        is_operator = _auth.token_matches(_auth.credential_from_scope(request.scope))
+        is_operator = _auth.operator_from_scope(request.scope)
         data: dict = {
             "auth_required": True,
             "authenticated": tenant_id is not None,
@@ -149,8 +150,7 @@ async def auth_check(request: Request):
             data["hf_oauth_url"] = "/api/v1/auth/hf/login"
         return {"data": data, "error": None}
 
-    presented = _auth.credential_from_scope(request.scope)
-    authenticated = (not _auth.auth_enabled()) or _auth.token_matches(presented)
+    authenticated = (not _auth.auth_enabled()) or _auth.operator_from_scope(request.scope)
     # The worker credential (VP_CLIENT_TOKEN) is not part of the answer for
     # anyone: the Playground reaches workers through /api/v1/playground/ws,
     # which presents it upstream itself.
@@ -161,15 +161,29 @@ async def auth_check(request: Request):
     return {"data": data, "error": None}
 
 
+_RATE_LIMITED = {
+    "data": None,
+    "error": {"code": "RATE_LIMITED", "message": "too many attempts from this address; try again later"},
+}
+
+
 @router.post("/api/v1/auth/login")
 async def auth_login(body: LoginBody, request: Request, response: Response):
+    key = _auth.client_key(request)
+    if _auth.LOGIN_LIMITER.blocked(key):
+        response.status_code = 429
+        response.headers["retry-after"] = str(int(_auth.LOGIN_FAILURE_WINDOW_S))
+        return _RATE_LIMITED
     if _auth.auth_enabled() and not _auth.token_matches(body.token):
+        _auth.LOGIN_LIMITER.record(key)
         response.status_code = 401
         return {"data": None, "error": {"code": "UNAUTHORIZED", "message": "invalid token"}}
+    _auth.LOGIN_LIMITER.clear(key)
     if _auth.auth_enabled():
         response.set_cookie(
             key=_auth.COOKIE_NAME,
-            value=body.token,
+            value=_auth.sign_admin_cookie(),
+            max_age=_auth.ADMIN_SESSION_TTL_SECONDS,
             httponly=True,
             samesite="lax",
             secure=_cookie_secure(request),
@@ -184,6 +198,13 @@ async def auth_guest(request: Request, response: Response):
     if not _auth.ADMIN_MULTI_TENANT or not _auth.ADMIN_ALLOW_GUEST:
         raise HTTPException(status_code=403, detail="Guest sessions are disabled")
     existing = _auth.tenant_from_scope(request.scope)
+    if existing is None:
+        key = _auth.client_key(request)
+        if _auth.GUEST_LIMITER.blocked(key):
+            response.status_code = 429
+            response.headers["retry-after"] = str(int(_auth.LOGIN_FAILURE_WINDOW_S))
+            return _RATE_LIMITED
+        _auth.GUEST_LIMITER.record(key)
     tenant_id = existing or f"u-{secrets.token_hex(6)}"
     _set_tenant_cookie(response, request, tenant_id)
     return {"data": {"ok": True, "tenant_id": tenant_id}, "error": None}

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..core import auth as _auth
 from ..core import config as _config
 from ..core import features as _features
 from ..core.config import ORCHESTRATOR_URL, orch_client
@@ -22,9 +23,16 @@ def _require_test_suites() -> None:
         raise HTTPException(status_code=404, detail="Test Suites feature is disabled")
 
 
+def _require_operator(request: Request) -> None:
+    """Experiments and suites are fleet-wide: they run against shared workers
+    and are stored by the orchestrator without a tenant. In multi-tenant mode
+    only the operator may see or touch them."""
+    _auth.require_operator(request)
+
+
 router = APIRouter()
-_benchmarks_router = APIRouter(dependencies=[Depends(_require_benchmarks)])
-_suites_router = APIRouter(dependencies=[Depends(_require_test_suites)])
+_benchmarks_router = APIRouter(dependencies=[Depends(_require_benchmarks), Depends(_require_operator)])
+_suites_router = APIRouter(dependencies=[Depends(_require_test_suites), Depends(_require_operator)])
 
 
 # The orchestrator owns these shapes and validates them in full; what is
