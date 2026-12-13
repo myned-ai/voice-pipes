@@ -1,8 +1,10 @@
 //! Composite multi-modal reward evaluator for voice agent RL.
 //!
-//! Evaluates task outcome, entity extraction precision, turn-taking etiquette,
-//! and penalizes excess latency (above the 500ms real-time conversational budget)
-//! and barge-in overrun.
+//! Evaluates task outcome, and when a runner measured them, entity
+//! extraction precision and turn-taking etiquette; penalizes excess latency
+//! (above the 500ms real-time conversational budget) and barge-in overrun.
+//! The task environments verify the outcome; slot and etiquette scores come
+//! from the caller, and are left out of the sum when not measured.
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +60,11 @@ pub struct GymRewardBreakdown {
 
 impl GymRewardBreakdown {
     /// Compute the composite reward from episode observations.
+    ///
+    /// A term that was not measured is `None` and contributes nothing: a
+    /// runner that extracts no slots and scores no cadence passes `None`
+    /// for both, and the reward is then task success less the penalties.
+    /// It never invents a score for a term it did not observe.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "latency and overrun differences fit safely in f32"
@@ -65,14 +72,16 @@ impl GymRewardBreakdown {
     pub fn compute(
         weights: &GymRewardWeights,
         task_eval: &TaskEvaluation,
-        slot_accuracy: f32,
-        turn_etiquette: f32,
+        slot_accuracy: Option<f32>,
+        turn_etiquette: Option<f32>,
         observed_latency_ms: Option<f64>,
         barge_in_overrun_ms: Option<u64>,
     ) -> Self {
         let task_reward = task_eval.score * weights.task_success_weight;
-        let slot_reward = slot_accuracy.clamp(0.0, 1.0) * weights.slot_accuracy_weight;
-        let turn_reward = turn_etiquette.clamp(-1.0, 1.0) * weights.turn_etiquette_weight;
+        let slot_reward =
+            slot_accuracy.map_or(0.0, |s| s.clamp(0.0, 1.0) * weights.slot_accuracy_weight);
+        let turn_reward =
+            turn_etiquette.map_or(0.0, |t| t.clamp(-1.0, 1.0) * weights.turn_etiquette_weight);
 
         let latency_penalty = match observed_latency_ms {
             Some(lat) if lat > weights.latency_target_ms => {

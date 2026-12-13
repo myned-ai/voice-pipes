@@ -7,9 +7,9 @@ use voice_pipes_bench::types::{
     TestScenario, TestSuite,
 };
 use voice_pipes_gym::{
-    AcousticAdversary, AdversaryConfig, BankingGoal, BankingTaskEnv, ClientToolCall,
-    ClinicBookingTaskEnv, ClinicGoal, GymRewardBreakdown, GymRewardWeights, OrderGoal,
-    OrderSupportTaskEnv, TaskEnvironment,
+    AdversaryConfig, BankingGoal, BankingTaskEnv, ClientToolCall, ClinicBookingTaskEnv, ClinicGoal,
+    DisfluencyAdversary, GymRewardBreakdown, GymRewardWeights, OrderGoal, OrderSupportTaskEnv,
+    TaskEnvironment,
 };
 
 #[test]
@@ -91,8 +91,8 @@ fn test_gym_task_rollout_reward_computation() {
     let reward = GymRewardBreakdown::compute(
         &weights,
         &eval,
-        1.0,         // perfect slot extraction
-        0.5,         // smooth turn cadence
+        Some(1.0),   // perfect slot extraction
+        Some(0.5),   // smooth turn cadence
         Some(420.0), // 420ms TTFA (under 500ms budget)
         None,
     );
@@ -136,7 +136,7 @@ fn test_gym_task_rollout_reward_computation() {
 #[test]
 fn test_high_throughput_50_rollouts_in_memory() {
     let mut env = BankingTaskEnv::new_default();
-    let adv = AcousticAdversary::default();
+    let adv = DisfluencyAdversary::default();
     let weights = GymRewardWeights::default();
 
     let start = Instant::now();
@@ -170,7 +170,8 @@ fn test_high_throughput_50_rollouts_in_memory() {
         assert!(eval.success);
 
         // 4. Compute reward
-        let reward = GymRewardBreakdown::compute(&weights, &eval, 1.0, 0.0, Some(350.0), None);
+        let reward =
+            GymRewardBreakdown::compute(&weights, &eval, Some(1.0), Some(0.0), Some(350.0), None);
         assert!(reward.total_reward > 1.0);
     }
 

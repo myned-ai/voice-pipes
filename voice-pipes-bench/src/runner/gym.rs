@@ -4,8 +4,8 @@
 
 use super::*;
 use voice_pipes_gym::{
-    AcousticAdversary, BankingGoal, BankingTaskEnv, ClientToolCall, ClinicBookingTaskEnv,
-    ClinicGoal, GymRewardBreakdown, OrderGoal, OrderSupportTaskEnv, TaskEnvironment,
+    AdversaryConfig, BankingGoal, BankingTaskEnv, ClientToolCall, ClinicBookingTaskEnv, ClinicGoal,
+    DisfluencyAdversary, GymRewardBreakdown, OrderGoal, OrderSupportTaskEnv, TaskEnvironment,
     TaskEvaluation,
 };
 
@@ -42,9 +42,19 @@ pub(super) async fn run_gym_scenario(
     )
     .await;
 
-    let (session_id, turns, last_error) = match session_res {
-        Ok(outcome) => (outcome.session_id, outcome.turns, None),
-        Err(e) => (None, Vec::new(), Some(format!("gym session failed: {e}"))),
+    let (session_id, turns, barge_in_overrun_ms, last_error) = match session_res {
+        Ok(outcome) => (
+            outcome.session_id,
+            outcome.turns,
+            outcome.barge_in_overrun_ms,
+            None,
+        ),
+        Err(e) => (
+            None,
+            Vec::new(),
+            None,
+            Some(format!("gym session failed: {e}")),
+        ),
     };
 
     let task_eval = evaluate_task_goal(task, &*env);
@@ -54,6 +64,7 @@ pub(super) async fn run_gym_scenario(
         task_eval,
         session_id,
         turns,
+        barge_in_overrun_ms,
         last_error,
         tool_calls_executed,
     )
@@ -103,12 +114,17 @@ fn evaluate_task_goal(task: &GymTaskConfig, env: &dyn TaskEnvironment) -> TaskEv
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a distinct observation of the run, assembled once here"
+)]
 fn build_gym_scenario_result(
     scenario: &TestScenario,
     task: &GymTaskConfig,
     task_eval: TaskEvaluation,
     session_id: Option<String>,
     turns: Vec<TurnResult>,
+    barge_in_overrun_ms: Option<u64>,
     last_error: Option<String>,
     tool_calls_executed: u32,
 ) -> ScenarioResult {
@@ -125,13 +141,17 @@ fn build_gym_scenario_result(
         Some(latency_samples.iter().sum::<f64>() / latency_samples.len() as f64)
     };
 
+    // Slot accuracy and turn etiquette are not measured by this runner (it
+    // extracts no slots and scores no cadence), so they are `None` and add
+    // nothing: the reward is the verified outcome, the measured latency and
+    // the measured barge-in overrun.
     let reward = GymRewardBreakdown::compute(
         &task.reward_weights,
         &task_eval,
-        if task_eval.success { 1.0 } else { 0.0 },
-        0.2,
-        avg_e2e,
         None,
+        None,
+        avg_e2e,
+        barge_in_overrun_ms,
     );
 
     let status = if last_error.is_some() {
@@ -203,6 +223,16 @@ fn gym_error_result(scenario: &TestScenario, error: String) -> ScenarioResult {
 struct GymSessionOutcome {
     session_id: Option<String>,
     turns: Vec<TurnResult>,
+    /// The longest the agent kept sending audio after a configured
+    /// barge-in cancel, over the session's turns; `None` when no barge-in
+    /// was attempted or none took effect.
+    barge_in_overrun_ms: Option<u64>,
+}
+
+/// One gym turn: the turn record and what the barge-in, if any, measured.
+struct GymTurn {
+    result: TurnResult,
+    barge_in_overrun_ms: Option<u64>,
 }
 
 type WsSink = futures_util::stream::SplitSink<
@@ -224,7 +254,7 @@ async fn run_gym_session(
 ) -> anyhow::Result<GymSessionOutcome> {
     let (mut sink, mut stream, session_id) = connect_and_configure_session(ws_url, env).await?;
 
-    let adversary = AcousticAdversary::new(task.adversary.clone());
+    let adversary = DisfluencyAdversary::new(task.adversary.clone());
     let mut prompts = Vec::new();
     prompts.push(adversary.perturb_prompt(&task.initial_prompt, 1));
     for (idx, follow_up) in task.follow_up_prompts.iter().enumerate() {
@@ -232,6 +262,7 @@ async fn run_gym_session(
     }
 
     let mut turn_results: Vec<TurnResult> = Vec::with_capacity(prompts.len());
+    let mut barge_in_overrun_ms: Option<u64> = None;
     for (turn_idx, prompt) in prompts.iter().enumerate() {
         let turn = drive_single_gym_turn(
             &mut sink,
@@ -239,15 +270,20 @@ async fn run_gym_session(
             env,
             prompt,
             turn_idx,
+            &task.adversary,
             tool_calls_executed,
         )
         .await?;
-        turn_results.push(turn);
+        if let Some(overrun) = turn.barge_in_overrun_ms {
+            barge_in_overrun_ms = Some(barge_in_overrun_ms.map_or(overrun, |m| m.max(overrun)));
+        }
+        turn_results.push(turn.result);
     }
 
     Ok(GymSessionOutcome {
         session_id,
         turns: turn_results,
+        barge_in_overrun_ms,
     })
 }
 
@@ -314,14 +350,19 @@ async fn connect_and_configure_session(
     }
 }
 
+/// Drive one gym turn: send the prompt as text, answer the agent's tool
+/// calls from the environment, and when the adversary asks for it,
+/// interrupt the agent `barge_in_delay_ms` after its first audio and count
+/// the audio it kept sending until the interruption took effect.
 async fn drive_single_gym_turn(
     sink: &mut WsSink,
     stream: &mut WsStream,
     env: &mut dyn TaskEnvironment,
     prompt: &str,
     turn_idx: usize,
+    adversary: &AdversaryConfig,
     tool_calls_executed: &mut u32,
-) -> anyhow::Result<TurnResult> {
+) -> anyhow::Result<GymTurn> {
     let turn_id = format!("turn-{}", turn_idx + 1);
     let turn_start = Instant::now();
 
@@ -338,11 +379,24 @@ async fn drive_single_gym_turn(
 
     let mut turn_completed = false;
     let mut turn_latency = None;
+    let mut barge_in = BargeInProbe::new(adversary);
 
     let turn_future = async {
-        while let Some(msg) = stream.next().await {
+        loop {
+            let msg = tokio::select! {
+                msg = stream.next() => msg,
+                () = barge_in.wait_to_fire() => {
+                    barge_in.fire(sink).await?;
+                    continue;
+                }
+            };
+            let Some(msg) = msg else { break };
             let text = match msg {
                 Ok(Message::Text(t)) => t,
+                Ok(Message::Binary(audio)) => {
+                    barge_in.on_audio(audio.len());
+                    continue;
+                }
                 Ok(_) => continue,
                 Err(e) => return Err(anyhow::anyhow!("WS error during turn: {e}")),
             };
@@ -360,11 +414,13 @@ async fn drive_single_gym_turn(
 
             if envelope.msg_type == "control"
                 && let Some(action) = envelope.payload.get("action").and_then(|v| v.as_str())
-                && (action == "turn_completed" || action == "state_changed")
             {
-                turn_latency = Some(turn_start.elapsed().as_secs_f64() * 1000.0);
-                turn_completed = true;
-                break;
+                barge_in.on_control(action, &envelope.payload);
+                if action == "turn_completed" || action == "state_changed" {
+                    turn_latency = Some(turn_start.elapsed().as_secs_f64() * 1000.0);
+                    turn_completed = true;
+                    break;
+                }
             }
         }
         Ok::<(), anyhow::Error>(())
@@ -372,21 +428,100 @@ async fn drive_single_gym_turn(
 
     let _ = timeout(Duration::from_secs(30), turn_future).await;
 
-    Ok(TurnResult {
-        turn_id,
-        utterance_id: None,
-        stt_text: None,
-        response_text: None,
-        e2e_latency_ms: turn_latency,
-        completed: turn_completed,
-        agent_turns_seen: 0,
-        expectation_failures: Vec::new(),
-        error: if turn_completed {
-            None
-        } else {
-            Some("Turn timed out or closed prematurely".to_string())
+    Ok(GymTurn {
+        result: TurnResult {
+            turn_id,
+            utterance_id: None,
+            stt_text: None,
+            response_text: None,
+            e2e_latency_ms: turn_latency,
+            completed: turn_completed,
+            agent_turns_seen: 0,
+            expectation_failures: Vec::new(),
+            error: if turn_completed {
+                None
+            } else {
+                Some("Turn timed out or closed prematurely".to_string())
+            },
         },
+        barge_in_overrun_ms: barge_in.overrun_ms(),
     })
+}
+
+/// The adversary's barge-in on one turn: arms on the agent's first audio,
+/// fires a `cancel` after the configured delay, then counts the agent's
+/// audio until the pipeline confirms the interruption (`clear_audio`,
+/// `text_truncated`, or `turn_completed` with `interrupted`).
+struct BargeInProbe {
+    enabled: bool,
+    delay: Duration,
+    fire_at: Option<tokio::time::Instant>,
+    fired: bool,
+    took_effect: bool,
+    overrun_bytes: u64,
+}
+
+impl BargeInProbe {
+    fn new(adversary: &AdversaryConfig) -> Self {
+        Self {
+            enabled: adversary.attempt_barge_in,
+            delay: Duration::from_millis(adversary.barge_in_delay_ms),
+            fire_at: None,
+            fired: false,
+            took_effect: false,
+            overrun_bytes: 0,
+        }
+    }
+
+    /// Agent audio arrived: arm the interruption on the first frame, and
+    /// after the cancel was sent, count what still arrives as overrun.
+    fn on_audio(&mut self, bytes: usize) {
+        if self.enabled && self.fire_at.is_none() && !self.fired {
+            self.fire_at = Some(tokio::time::Instant::now() + self.delay);
+        }
+        if self.fired && !self.took_effect {
+            self.overrun_bytes = self.overrun_bytes.saturating_add(bytes as u64);
+        }
+    }
+
+    /// Resolves when the armed cancel is due; never while unarmed or
+    /// already fired.
+    async fn wait_to_fire(&self) {
+        match self.fire_at {
+            Some(at) if !self.fired => tokio::time::sleep_until(at).await,
+            _ => std::future::pending::<()>().await,
+        }
+    }
+
+    async fn fire(&mut self, sink: &mut WsSink) -> anyhow::Result<()> {
+        self.fired = true;
+        let cancel = serde_json::json!({
+            "type": "control",
+            "payload": { "action": "cancel" }
+        });
+        sink.send(Message::Text(cancel.to_string().into())).await?;
+        Ok(())
+    }
+
+    fn on_control(&mut self, action: &str, payload: &serde_json::Value) {
+        if !self.fired || self.took_effect {
+            return;
+        }
+        let interrupted_turn = action == "turn_completed"
+            && payload
+                .get("interrupted")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        if action == "clear_audio" || action == "text_truncated" || interrupted_turn {
+            self.took_effect = true;
+        }
+    }
+
+    /// Audio the agent sent after the cancel, in ms of 16 kHz mono i16
+    /// (32 bytes per ms), once the interruption took effect.
+    fn overrun_ms(&self) -> Option<u64> {
+        self.took_effect.then_some(self.overrun_bytes / 32)
+    }
 }
 
 async fn handle_trigger_action(
