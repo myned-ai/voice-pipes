@@ -367,6 +367,70 @@ fn history_grows_over_multiple_turns() {
     assert_eq!(req3.messages[7].content, "Another one");
 }
 
+/// Every request's messages must extend the previous request's, except at a
+/// trim: a server reuses its cached work only for an unchanged beginning, so
+/// a window that slid on every turn would have the whole history read again
+/// every turn.
+#[test]
+fn the_history_keeps_its_beginning_between_trims() {
+    let proc = OpenAiCompatProcessor::new(
+        test_config(),
+        None,
+        voice_pipes_sdk::TextChunkingConfig::default(),
+    )
+    .unwrap();
+    let mut first = "u1".to_string();
+    let mut trims = Vec::new();
+    for turn in 1..=60 {
+        seed_one_turn(&proc, &format!("u{turn}"), &format!("a{turn}"));
+        let mut h = proc.history.lock();
+        OpenAiCompatProcessor::evict_oldest_turns(&mut h, 20);
+        assert!(h.len() <= 40, "the cap is a maximum");
+        assert_eq!(h.last().unwrap().content, format!("a{turn}"));
+        if h[0].content != first {
+            first.clone_from(&h[0].content);
+            trims.push((turn, first.clone()));
+        }
+    }
+    // Each trim leaves the ten newest turns; the next is eleven turns later.
+    let expected = [(21, "u12"), (32, "u23"), (43, "u34"), (54, "u45")];
+    assert_eq!(
+        trims,
+        expected.map(|(turn, oldest)| (turn, oldest.to_string()))
+    );
+}
+
+/// Trimming never empties the history, whatever is in it: a window of one
+/// turn keeps that turn, and one holding only agent speech and injected
+/// context (no user turn to start from) is kept as it is.
+#[test]
+fn a_trim_never_empties_the_history() {
+    let msg = |role: &str, content: &str| ChatMessage {
+        role: role.into(),
+        content: content.into(),
+    };
+    let mut one = vec![
+        msg("user", "u0"),
+        msg("assistant", "a0"),
+        msg("user", "u1"),
+        msg("assistant", "a1"),
+    ];
+    OpenAiCompatProcessor::evict_oldest_turns(&mut one, 1);
+    assert_eq!(one.len(), 2);
+    assert_eq!(one[0].content, "u1");
+
+    let mut no_user = vec![
+        msg("user", "u0"),
+        msg("assistant", "a0"),
+        msg("system", "s0"),
+        msg("assistant", "a1"),
+        msg("system", "s1"),
+    ];
+    OpenAiCompatProcessor::evict_oldest_turns(&mut no_user, 2);
+    assert_eq!(no_user.len(), 2);
+    assert_eq!(no_user[0].content, "a1");
+}
+
 /// The history window evicts the oldest turn pairs, so the prompt
 /// message count stays bounded after any number of turns.
 #[test]
@@ -393,15 +457,16 @@ fn history_window_bounds_prompt_size() {
     }
 
     let h = proc.history.lock();
-    assert_eq!(h.len(), max_turns * 2, "history must stay bounded");
-    // Oldest turns evicted in order: only u7/a7..u9/a9 remain.
-    assert_eq!(h[0].content, "u7");
-    assert_eq!(h[5].content, "a9");
+    assert!(h.len() <= max_turns * 2, "history must stay bounded");
+    // Oldest turns evicted in order; the last trim, at u9, left two turns.
+    assert_eq!(h.len(), 4);
+    assert_eq!(h[0].content, "u8");
+    assert_eq!(h[3].content, "a9");
     drop(h);
 
     let req = proc.build_request("next", false);
-    // system + capped history + new user turn
-    assert_eq!(req.messages.len(), 1 + max_turns * 2 + 1);
+    // system + the four retained messages + new user turn
+    assert_eq!(req.messages.len(), 1 + 4 + 1);
 }
 
 // ── Barge-in history truncation ──────────────────────────

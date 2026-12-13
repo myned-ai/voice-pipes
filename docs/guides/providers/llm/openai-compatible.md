@@ -37,11 +37,11 @@ temperature = 0.7
 # frequency_penalty = 0.0
 # seed = 42
 # stop = ["\n\n"]
-# timeout_secs = 30                      # longest wait for the next byte (headers, then each chunk)
+# timeout_secs = 30                      # longest wait for the headers, then for each reply chunk
 # max_retries = 2                        # 5xx / 429 / timeouts; capped at 5
 # response_format = "text"               # or "json_object"
 # tool_choice = "auto"                   # "auto" | "none" | "required", when client tools are declared
-# history_max_turns = 20                 # rolling window of user/assistant pairs
+# history_max_turns = 20                 # most turn pairs kept; past it, trimmed to the newest half
 
 # Fields the server takes beyond the common API, sent as given at the top
 # level of every request. The keys the options above set (`model`,
@@ -73,8 +73,12 @@ Key resolution order: `api_key` in the file, then the variable named by
 
 - Streaming with sentence-boundary chunking so TTS starts on the first
   sentence.
-- Rolling conversation history per session, capped by `history_max_turns`
-  so the prompt cannot grow until latency spikes.
+- Conversation history per session, capped by `history_max_turns` so the
+  prompt cannot grow until latency spikes. When a turn takes it past the cap,
+  the history is trimmed to the newest half (20 to 10 by default) in one go.
+  Between trims each prompt extends the last one, so the server's prompt cache
+  keeps working; dropping one turn per turn would defeat it. Raise the cap for
+  an agent that must remember early details of a long call.
 - Retry with exponential backoff (500 ms doubling, at most 8 s per wait,
   at most 5 retries) on 5xx, 429 and timeouts; cancellation on barge-in
   closes the stream immediately, including mid-backoff.
@@ -90,9 +94,11 @@ Key resolution order: `api_key` in the file, then the variable named by
 ## Timeouts and limits
 
 `timeout_secs` is not a whole-request budget. It is the longest the
-processor waits for the next byte from the server: first the response
-headers, then each streamed chunk. A long answer that keeps arriving is
-never cut; a stall is. The TCP connect has its own 5 s budget.
+processor waits for the server: first for the response headers, then for
+each chunk of the reply. A long answer that keeps arriving is never cut; a
+stall is. Keep-alives (SSE comments, pings) are not reply data and do not
+extend the wait; a thinking model's reasoning chunks do. The TCP connect has
+its own 5 s budget.
 
 What the server sends is bounded per turn:
 

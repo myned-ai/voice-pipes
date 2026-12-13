@@ -131,7 +131,7 @@ Network keys of `type = "openai-compat"` (the full list is in the
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `timeout_secs` | int | `30` | Longest wait for the next byte from the server (response headers, then each streamed chunk); not a whole-request budget. Minimum 1. TCP connect has a fixed 5 s budget |
+| `timeout_secs` | int | `30` | Longest wait for the response headers, then for each chunk of the reply; keep-alives do not extend it. Not a whole-request budget. Minimum 1. TCP connect has a fixed 5 s budget |
 | `max_retries` | int | `2` | Retries on 5xx, 429 and timeouts, 500 ms doubling back-off capped at 8 s per wait. Clamped to 5 |
 
 ## `[realtime_provider]`
