@@ -116,30 +116,19 @@ fn conceal_produces_plc_samples_and_invalid_configs_fail() {
     assert_eq!(plc.len(), 320);
 }
 
-fn assert_transport_metrics_conformance(
-    mut enc: Box<dyn AudioEncoder>,
-    mut dec: Box<dyn AudioDecoder>,
-    injected_delay: std::time::Duration,
-) {
-    let input = sine_wave(16_000, 320);
-    let t0 = std::time::Instant::now();
-    let pkts = enc.encode(&input).unwrap();
-    assert_eq!(pkts.len(), 1);
-    std::thread::sleep(injected_delay);
-    let decoded = dec.decode(&pkts[0]).unwrap();
-    let elapsed = t0.elapsed();
-    assert_eq!(decoded.len(), 320);
-    assert!(
-        elapsed >= injected_delay,
-        "measured round-trip {elapsed:?} must reflect injected delay {injected_delay:?}"
-    );
-}
-
+/// The real codec round-trips a frame through the SDK's check: packets
+/// out, the same number of samples back, in measurable time.
 #[test]
 fn opus_codec_metrics_conformance() {
     let fac = factory();
     let cfg = AudioCodecConfig::new(16_000).with_dtx(false);
-    let enc = fac.create_encoder(&cfg).unwrap();
-    let dec = fac.create_decoder(&cfg).unwrap();
-    assert_transport_metrics_conformance(enc, dec, std::time::Duration::from_millis(20));
+    let mut enc = fac.create_encoder(&cfg).unwrap();
+    let mut dec = fac.create_decoder(&cfg).unwrap();
+    let elapsed = voice_pipes_sdk::testing::assert_codec_roundtrip_conformance(
+        &mut *enc,
+        &mut *dec,
+        &sine_wave(16_000, 320),
+    )
+    .expect("a frame round-trips");
+    assert!(elapsed > std::time::Duration::ZERO);
 }

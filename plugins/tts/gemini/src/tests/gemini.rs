@@ -336,6 +336,13 @@ fn malformed_responses_are_errors_never_panics() {
 /// Answer every `generateContent` with a little audio and record each
 /// request body, from a local port.
 async fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    recording_server_after(Duration::ZERO).await
+}
+
+/// A recording server that holds every reply for `delay` before answering.
+async fn recording_server_after(
+    delay: Duration,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use base64::Engine as _;
     use tokio::io::AsyncWriteExt;
     let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -359,6 +366,7 @@ async fn recording_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Stri
             seen.lock()
                 .unwrap()
                 .push(String::from_utf8_lossy(&body).into_owned());
+            tokio::time::sleep(delay).await;
             let _ = sock
                 .write_all(
                     format!(
@@ -405,27 +413,30 @@ async fn a_live_voice_edit_reaches_the_next_request() {
     );
 }
 
+/// The real provider against a server that holds its reply for 80 ms:
+/// the first frame at the seam arrives no sooner than that.
 #[tokio::test]
 async fn metric_conformance() {
-    let run = |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::AudioFrame>,
-               _cancel: tokio_util::sync::CancellationToken| async move {
-        for _ in 0..2 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            tx.send(voice_pipes_sdk::AudioFrame {
-                samples: vec![0; 320],
-                sample_rate: 24_000,
-                channels: 1,
-            })
+    let delay = Duration::from_millis(80);
+    let (endpoint, _bodies) = recording_server_after(delay).await;
+    let cfg = TtsConfig::new("gemini")
+        .with_api_key(Some("key".into()))
+        .with_endpoint(Some(endpoint));
+    let tts = GeminiTtsFactory
+        .build(&cfg, &voice_pipes_sdk::BuildContext::new())
+        .unwrap();
+    let run = move |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::AudioFrame>,
+                    cancel: tokio_util::sync::CancellationToken| async move {
+        tts.synthesize_stream(voice_pipes_sdk::SynthesisRequest::new("hello"), tx, cancel)
             .await
-            .unwrap();
-        }
-        Ok(())
     };
 
-    let res = voice_pipes_sdk::testing::assert_tts_metrics_conformance(
+    let measured = voice_pipes_sdk::testing::assert_tts_first_frame_conformance(
         run,
-        std::time::Duration::from_millis(15),
+        Duration::from_millis(15),
+        delay,
     )
-    .await;
-    assert!(res.is_ok(), "{res:?}");
+    .await
+    .expect("the provider's first frame reflects the server's delay");
+    assert!(measured.time_to_first_frame >= delay.saturating_sub(Duration::from_millis(15)));
 }

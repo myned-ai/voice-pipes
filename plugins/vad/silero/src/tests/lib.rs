@@ -66,19 +66,30 @@ fn its_one_wizard_entry_fetches_the_registry_model() {
 struct StubModel {
     prob: f32,
     state_len: usize,
+    /// How long a step takes: a slow model for the conformance check.
+    delay: std::time::Duration,
 }
 
 impl SileroModel for StubModel {
     fn step(&mut self, _input: Vec<f32>, _state: Vec<f32>) -> Result<(f32, Vec<f32>), VadError> {
+        std::thread::sleep(self.delay);
         Ok((self.prob, vec![0.0; self.state_len]))
     }
 }
 
 fn stub_vad(state_len: usize) -> (SileroVad, Arc<ComponentCore>) {
+    stub_vad_with_delay(state_len, std::time::Duration::ZERO)
+}
+
+fn stub_vad_with_delay(
+    state_len: usize,
+    delay: std::time::Duration,
+) -> (SileroVad, Arc<ComponentCore>) {
     let core = Arc::new(ComponentCore::new("vad:silero", ComponentKind::Vad));
     let model = Box::new(StubModel {
         prob: 0.9,
         state_len,
+        delay,
     });
     let vad = SileroVad::with_model(model, Arc::clone(&core), 0.5, 0.35);
     (vad, core)
@@ -112,14 +123,22 @@ fn a_working_model_gives_its_probability() {
     assert_eq!(telemetry.processed_total, 1);
 }
 
+/// The real backend over a model that takes 20 ms a step: the chunk's
+/// classification is seen to take that long, and its probability is a
+/// probability.
 #[test]
 fn metric_conformance() {
-    let res = voice_pipes_sdk::testing::assert_vad_metrics_conformance(
-        std::time::Duration::from_millis(500),
-        std::time::Duration::from_millis(1000),
-        std::time::Duration::from_millis(200),
-    );
-    assert!(res.is_ok(), "{res:?}");
+    let delay = std::time::Duration::from_millis(20);
+    let (mut vad, core) = stub_vad_with_delay(STATE_SIZE, delay);
+    let result = voice_pipes_sdk::testing::assert_vad_backend_conformance(
+        &mut vad,
+        &vec![0_i16; SILERO_WINDOW],
+        SILERO_SR,
+        delay,
+    )
+    .expect("the backend's work shows in its timing");
+    assert!(result.is_speech);
+    assert_eq!(core.telemetry().processed_total, 1);
 }
 
 #[test]

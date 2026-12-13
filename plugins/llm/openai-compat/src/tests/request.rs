@@ -626,34 +626,41 @@ async fn rate_limit_retry_wait_is_separated_from_connect_ms() {
     );
 }
 
+/// The real processor against a server that sends an empty role delta at
+/// once and its first content 120 ms later: `first_token_ms` is stamped on
+/// the content, not the role frame, and reads the server's delay.
 #[tokio::test]
 async fn metric_conformance() {
-    let run = |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::TextFragment>,
-               _cancel: tokio_util::sync::CancellationToken| async move {
-        // First emit empty role frame
-        tx.send(voice_pipes_sdk::TextFragment::new(""))
-            .await
-            .unwrap();
-
-        let delay = std::time::Duration::from_millis(25);
-        tokio::time::sleep(delay).await;
-
-        let mut frag1 = voice_pipes_sdk::TextFragment::new("Hello");
-        frag1.first_token_ms = Some(25.0);
-        tx.send(frag1).await.unwrap();
-
-        let mut frag2 = voice_pipes_sdk::TextFragment::new(" world");
-        frag2.is_end_of_response = true;
-        frag2.token_count = Some(2);
-        tx.send(frag2).await.unwrap();
-        Ok(())
+    let delay = Duration::from_millis(120);
+    let role_only = format!(
+        "data: {}\n\n",
+        serde_json::json!({"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":null}]})
+    )
+    .into_bytes();
+    // No usage block: the helper counts fragments, and tokens are not
+    // fragments.
+    let finish = format!(
+        "data: {}\n\n",
+        serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]})
+    )
+    .into_bytes();
+    let (url, _) = serve(Script::ok(vec![
+        (Duration::ZERO, role_only),
+        (delay, sse_content("Hello there. ")),
+        (Duration::ZERO, finish),
+    ]))
+    .await;
+    let proc = processor(&url, 5, 0);
+    let run = move |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::TextFragment>,
+                    cancel: tokio_util::sync::CancellationToken| async move {
+        proc.process_stream("hello", tx, cancel).await
     };
 
-    let ttft = voice_pipes_sdk::testing::assert_llm_metrics_conformance(
-        run,
-        std::time::Duration::from_millis(25),
-    )
-    .await
-    .unwrap();
-    assert_eq!(ttft, 25.0);
+    let ttft = voice_pipes_sdk::testing::assert_llm_metrics_conformance(run, delay)
+        .await
+        .expect("the processor's first_token_ms reflects the server's delay");
+    assert!(
+        ttft >= 105.0,
+        "first_token_ms {ttft:.1} ms is under the 120 ms delay"
+    );
 }

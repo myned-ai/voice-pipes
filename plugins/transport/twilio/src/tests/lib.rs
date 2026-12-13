@@ -233,43 +233,27 @@ fn webhook_allows_unsigned_simulated_caller_when_require_auth_false() {
     assert!(!resp.body.contains("name=\"auth\""));
 }
 
-fn assert_transport_metrics_conformance(
-    mut dialect: Box<dyn MediaStreamDialect>,
-    injected_delay: Duration,
-) {
+/// The real dialect through the SDK's mark check: a mark goes out as a
+/// Twilio `mark` frame, its echo 25 ms later decodes as the ack of the same
+/// name, and the measured gap reflects the delay. This is the measurement
+/// the transport makes for the caller's played offset.
+#[test]
+fn twilio_metrics_conformance_reflects_mark_echo_delay() {
+    let f = factory();
+    let mut dialect = f
+        .create_dialect(&serde_json::json!({ "require_auth": false }))
+        .expect("dialect");
     let start = r#"{"event":"start","start":{"streamSid":"MZ-CONF","callSid":"CA-CONF"}}"#;
     let _ = dialect
         .decode_frame(MediaStreamFrame::Text(start.to_string()))
         .expect("start");
 
-    let t0 = Instant::now();
-    let mark_frame = dialect
-        .encode_mark("vp-u1-m1")
-        .expect("encode mark")
-        .expect("mark frame");
-    assert!(matches!(mark_frame, MediaStreamFrame::Text(_)));
-
-    // Deliberately slow carrier playback echo must show up in measured latency.
-    std::thread::sleep(injected_delay);
-    let ack = dialect
-        .decode_frame(MediaStreamFrame::Text(
-            r#"{"event":"mark","mark":{"name":"vp-u1-m1"}}"#.to_string(),
-        ))
-        .expect("decode mark ack");
-    let elapsed = t0.elapsed();
-
-    assert_eq!(ack, DialectInbound::MarkAck("vp-u1-m1".to_string()));
-    assert!(
-        elapsed >= injected_delay,
-        "injected mark delay {injected_delay:?} must be reflected in elapsed {elapsed:?}"
-    );
-}
-
-#[test]
-fn twilio_metrics_conformance_reflects_mark_echo_delay() {
-    let f = factory();
-    let dialect = f
-        .create_dialect(&serde_json::json!({ "require_auth": false }))
-        .expect("dialect");
-    assert_transport_metrics_conformance(dialect, Duration::from_millis(25));
+    let delay = Duration::from_millis(25);
+    let elapsed = voice_pipes_sdk::testing::assert_dialect_mark_conformance(
+        &mut *dialect,
+        |name| MediaStreamFrame::Text(format!(r#"{{"event":"mark","mark":{{"name":"{name}"}}}}"#)),
+        delay,
+    )
+    .expect("the mark echo is decoded and its delay measured");
+    assert!(elapsed >= delay);
 }

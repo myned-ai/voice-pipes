@@ -16,3 +16,6 @@ workspace = true
 [dependencies]
 voice-pipes-sdk.workspace = true
 opus2.workspace = true
+
+[dev-dependencies]
+voice-pipes-sdk = { workspace = true, features = ["testing"] }
