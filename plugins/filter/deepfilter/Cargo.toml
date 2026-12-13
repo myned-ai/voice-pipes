@@ -2,7 +2,7 @@
 name = "voice-pipes-filter-deepfilter"
 version.workspace = true
 edition = "2024"
-description = "Pure-Rust DeepFilterNet3 noise suppression as a voice-pipes audio filter plugin, on the SDK only"
+description = "Pure-Rust ERB Wiener noise suppression (classical DSP, no model) as a voice-pipes audio filter plugin, on the SDK only"
 license.workspace = true
 rust-version.workspace = true
 repository.workspace = true

@@ -1,4 +1,4 @@
-# Ingress Noise Suppression (`DeepFilter`) Feature Pipeline
+# Ingress Noise Suppression (ERB Wiener, `deepfilter`) Feature Pipeline
 #
 # Demonstrates pure-Rust, zero-allocation ERB Wiener noise suppression
 # (`[[audio_filter]] provider = "deepfilter"`) running upstream of Silero VAD

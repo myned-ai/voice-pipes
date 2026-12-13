@@ -71,7 +71,7 @@ Not providers in the factory sense but selected the same way:
 
 Audio filters clean microphone PCM in-place before VAD and STT:
 
-- DeepFilter: `deepfilter` (feature `filter-deepfilter`, default; CLI crate; plugin). Pure-Rust DeepFilterNet noise suppression.
+- ERB Wiener noise filter: `deepfilter` (feature `filter-deepfilter`, default; CLI crate; plugin). Pure-Rust classical DSP (32-band ERB Wiener gains, MCRA noise floor); no neural model, no model file. The id is historical: it is not DeepFilterNet.
 
 ## Choosing
 

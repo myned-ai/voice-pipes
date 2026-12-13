@@ -1,7 +1,7 @@
 //! Ingress audio filters for cleaning microphone PCM before VAD and STT.
 //!
 //! An audio filter operates in-place on incoming 16-bit mono PCM chunks.
-//! Filters can perform noise suppression (e.g. `DeepFilterNet`), acoustic echo
+//! Filters can perform noise suppression (e.g. a Wiener filter), acoustic echo
 //! cancellation, or voice isolation.
 //!
 //! # Trait contract
