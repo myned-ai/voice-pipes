@@ -4,8 +4,8 @@
 //! The top-level entry point is [`run_experiment`]. Per-scenario flows live in
 //! focused submodules; the shared session-drain and scoring helpers are in
 //! [`collect`] and [`summary`]:
-//! - [`conversation`], [`barge_in`], [`synthetic_caller`], [`tts_only`]: one
-//!   scenario flow each, dispatched from `run_scenario`.
+//! - [`conversation`], [`barge_in`], [`tool_wait`], [`synthetic_caller`],
+//!   [`tts_only`]: one scenario flow each, dispatched from `run_scenario`.
 //! - [`collect`]: drain a WebSocket session into a [`RunOutcome`].
 //! - [`summary`]: scenario scoring and variant-summary aggregation.
 
@@ -34,6 +34,7 @@ mod interrupt_watch;
 mod playback;
 mod summary;
 mod synthetic_caller;
+mod tool_wait;
 mod tts_only;
 pub(crate) use tts_only::{recompute_human_adjusted_wer, resolve_audio_path};
 
@@ -45,6 +46,7 @@ use self::interrupt_watch::*;
 use self::playback::*;
 use self::summary::*;
 use self::synthetic_caller::*;
+use self::tool_wait::*;
 use self::tts_only::*;
 
 // ── Configuration ───────────────────────────────────────────
@@ -754,6 +756,22 @@ async fn run_scenario(
         ScenarioInput::GymTask { task } => {
             return run_gym_scenario(ws_url, experiment_id, scenario, task, config).await;
         }
+        ScenarioInput::ToolWait {
+            request,
+            tool,
+            during_wait,
+        } => {
+            return run_tool_wait_scenario(
+                ws_url,
+                experiment_id,
+                scenario,
+                request,
+                tool,
+                during_wait.as_ref(),
+                config,
+            )
+            .await;
+        }
         ScenarioInput::AudioFile { .. } | ScenarioInput::TextPrompt { .. } => {
             // Fall through to the single-turn loop below.
         }
@@ -956,6 +974,7 @@ async fn run_scenario(
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }
 }
 
@@ -1005,6 +1024,20 @@ async fn run_single_with_retry(
 }
 
 /// Execute a single repetition: WS connect -> inject -> collect -> close.
+/// The `type` tag a scenario input carries in the suite JSON.
+fn input_kind(input: &ScenarioInput) -> &'static str {
+    match input {
+        ScenarioInput::AudioFile { .. } => "audio_file",
+        ScenarioInput::TextPrompt { .. } => "text_prompt",
+        ScenarioInput::TtsOnlyCorpus { .. } => "tts_only_corpus",
+        ScenarioInput::Conversation { .. } => "conversation",
+        ScenarioInput::BargeIn { .. } => "barge_in",
+        ScenarioInput::SyntheticCaller { .. } => "synthetic_caller",
+        ScenarioInput::GymTask { .. } => "gym_task",
+        ScenarioInput::ToolWait { .. } => "tool_wait",
+    }
+}
+
 async fn run_single(
     ws_url: &str,
     experiment_id: &str,
@@ -1086,23 +1119,19 @@ async fn run_single(
             )
             .await;
         }
-        ScenarioInput::TtsOnlyCorpus { .. } => {
-            // Routed via `run_tts_only_scenario` from `run_scenario`; this
-            // path is unreachable in practice but the match must be total.
-            anyhow::bail!("tts_only_corpus scenarios are not driven via run_single");
-        }
-        ScenarioInput::Conversation { .. } | ScenarioInput::BargeIn { .. } => {
-            // Routed via dedicated runners from `run_scenario`; not
-            // reachable here.
-            anyhow::bail!("conversation/barge_in scenarios are not driven via run_single");
-        }
-        ScenarioInput::SyntheticCaller { .. } => {
-            // Routed via `run_synthetic_caller_scenario` from
-            // `run_scenario`; not reachable here.
-            anyhow::bail!("synthetic_caller scenarios are not driven via run_single");
-        }
-        ScenarioInput::GymTask { .. } => {
-            anyhow::bail!("gym_task scenarios are not driven via run_single");
+        // Every other kind has its own runner, dispatched from
+        // `run_scenario`; the match stays total so a new kind cannot fall
+        // through to the single-turn path by omission.
+        ScenarioInput::TtsOnlyCorpus { .. }
+        | ScenarioInput::Conversation { .. }
+        | ScenarioInput::BargeIn { .. }
+        | ScenarioInput::SyntheticCaller { .. }
+        | ScenarioInput::GymTask { .. }
+        | ScenarioInput::ToolWait { .. } => {
+            anyhow::bail!(
+                "{} scenarios are not driven via run_single",
+                input_kind(&scenario.input)
+            );
         }
     };
 

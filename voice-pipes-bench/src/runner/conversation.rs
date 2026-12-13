@@ -100,6 +100,7 @@ pub(super) async fn run_conversation_scenario(
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }
 }
 

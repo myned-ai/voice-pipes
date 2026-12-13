@@ -1242,7 +1242,11 @@ impl RealtimeSessionContext<'_> {
     ) -> Option<AgentEvent> {
         use crate::agent::client_tools;
         // Peek before resolving — a terminal result removes the entry.
-        let name = self.client_calls.peek(call_id).map(|m| m.name.clone());
+        let meta = self.client_calls.peek(call_id).cloned();
+        let name = meta.as_ref().map(|m| m.name.clone());
+        let since_call_ms = meta
+            .as_ref()
+            .map(|m| m.created_at.elapsed().as_millis() as u64);
         let disposition = client_tools::resolve_result(
             self.client_calls,
             call_id,
@@ -1273,6 +1277,8 @@ impl RealtimeSessionContext<'_> {
                     result,
                     spoken,
                     speak_requested,
+                    since_call_ms,
+                    0,
                 ),
             )));
         }

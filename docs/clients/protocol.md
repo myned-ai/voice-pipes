@@ -490,7 +490,7 @@ Notable server-emitted `kind`s:
 | `kind` | Description |
 |---|---|
 | `tool_call` / `tool_result` | Server/agent tool transparency — *facts about tool activity, not transcripts*; render as activity indicators, never as spoken content |
-| `trigger_action` | **Client-side tool command**: payload `{ call_id, name, arguments }`. The client executes the command and reports back with `action: "client_tool_result"` (§3.5). Issued silently — no spoken filler accompanies it |
+| `trigger_action` | **Client-side tool command**: payload `{ call_id, name, arguments, speak_on_result }`. The client executes the command and reports back with `action: "client_tool_result"` (§3.5). Issued silently — no spoken filler accompanies it, unless the worker has `[agent.tool_wait]` set, in which case the engine speaks the configured phrases as ordinary agent utterances while the call is in flight and the agent is quiet. Answer the empty end-of-utterance frame of the tool-call turn with `playback_complete` like any other, or the session never goes idle |
 
 ### 4.3 `"audio_annotation"` — time-aligned sideband annotations
 

@@ -163,6 +163,23 @@ Only the client can measure these; they arrive as `timing_report` and
 | `arrival_wall_ms` | First to last audio frame received; divided by audio duration gives the arrival real-time factor |
 | `heard_ms` | Audio actually played before an interruption |
 
+## Client tool waits
+
+Recorded by the engine as `client_tools` trace events in the session's
+`events.jsonl`; none of them is on a turn, since a client tool runs between
+turns. Missing is `null`, never `0`.
+
+| Event / key | Unit | Owner | Anchors | Meaning / Includes |
+|---|---|---|---|---|
+| `client_tool_call` | event | `engine` | `trigger_action` sent | The call went to the client: `call_id`, `name`, `arguments`, `speak_on_result`, `utterance_id` when known |
+| `client_tool_result.since_call_ms` | `ms` | `engine` | `trigger_action` sent → `client_tool_result` received | The client's round trip for this result or interim ack, as the engine saw it: the client's own work plus the socket both ways. `null` when the engine no longer knew the call (expired or already resolved) |
+| `client_tool_result.wait_phrases` | `count` | `engine` | `trigger_action` sent → `client_tool_result` received | `[agent.tool_wait]` phrases the engine had spoken in this wait when the result came in; `0` when the table is off or the result was quick |
+| `tool_wait_phrase` | event | `engine` | phrase deadline | The engine spoke a waiting phrase: `calls[]` (`call_id`, `name` of every call in flight), `phrase_index`, `text`, `waited_ms` (the wait began → now), `silence_ms` (the agent last stopped speaking, or the wait began → now) |
+
+The benchmark's `tool_wait` scenarios measure the same wait from the caller's
+side (`first_heard_ms`, `longest_silence_ms`, `heard_while_waiting[]`); see
+[Slow tasks](../guides/benchmarking-and-evals.md#slow-tasks).
+
 ## Health
 
 | Term | Meaning |

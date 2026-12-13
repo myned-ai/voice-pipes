@@ -32,6 +32,7 @@ use crate::transport::{
 use crate::tts::{TtsProvider, TtsSession};
 
 use super::context::ClassicSessionContext;
+use super::tool_wait::ToolWait;
 use super::utils::{TtsOnlyGate, effective_output_chunking};
 use super::warmup;
 use super::{IDLE_OFFER_MAX_WAIT, closing_reason};
@@ -306,6 +307,8 @@ pub(super) struct ClassicSession<'s> {
     in_rx: mpsc::Receiver<ClientMessage>,
     agent: Agent,
     idle: Idle,
+    /// The waiting phrases under a slow client tool (`[agent.tool_wait]`).
+    tool_wait: ToolWait,
     audio: setup::AudioPipelineHandles,
     turns: Turns,
     session_processors: Arc<Vec<Box<dyn TextProcessor>>>,
@@ -621,6 +624,13 @@ impl<'s> ClassicSession<'s> {
         let session_processors = build_processors(state, &link.streaming_audit);
         let agent = Agent::bind(state, &link, &session_processors);
         let idle = Idle::from_config(state);
+        let tool_wait = ToolWait::from_config(
+            state
+                .config
+                .agent
+                .as_ref()
+                .and_then(|a| a.tool_wait.as_ref()),
+        );
         let post_processors = Arc::clone(&state.audio_post_processors);
         let annotators = pipeline::AnnotatorHubs::spawn(
             &state.annotators,
@@ -694,6 +704,7 @@ impl<'s> ClassicSession<'s> {
             in_rx,
             agent,
             idle,
+            tool_wait,
             audio,
             turns,
             session_processors,
@@ -737,6 +748,7 @@ impl<'s> ClassicSession<'s> {
             observations: self.link.observations.clone(),
             client_tools: &self.agent.client_tools,
             client_calls: &mut self.agent.client_calls,
+            tool_wait_phrases: self.tool_wait.phrases_sent(),
         };
         let refs = LoopRefs {
             state: self.state,
@@ -768,6 +780,7 @@ impl<'s> ClassicSession<'s> {
         loop {
             self.arm_idle();
             let idle_deadline = self.idle.deadline;
+            let tool_wait_deadline = self.tool_wait.deadline;
             let cancel_fut = async {
                 if let Some(ref cancel) = self.turns.tracker.current_cancel {
                     cancel.cancelled().await;
@@ -794,6 +807,7 @@ impl<'s> ClassicSession<'s> {
                 () = std::future::ready(()), if self.queued_speech_can_start() => {
                     self.on_queued_speech().await
                 }
+                () = sleep_until_or_never(tool_wait_deadline) => self.on_tool_wait_deadline().await,
                 () = sleep_until_or_never(idle_deadline) => self.on_idle_deadline(),
             };
             if let ControlFlow::Break(end) = flow {
@@ -809,13 +823,18 @@ impl<'s> ClassicSession<'s> {
     /// as a turn yet (endpointing still counting down) — without it the
     /// prompt can fire mid-sentence.
     fn arm_idle(&mut self) {
-        if self.idle.timeout.is_none() {
-            return;
-        }
         let session_idle = self.turns.tracker.current_cancel.is_none()
             && pipeline::get_turn_state(&self.audio.turn_state) == pipeline::TurnState::Listening
             && !self.audio.user_speaking.load(Ordering::Acquire);
-        if session_idle && self.idle.prompts_sent < self.idle.max_prompts {
+        // A client tool call in flight is a wait of ours, not the caller's:
+        // the waiting phrases speak for it, and the idle prompt holds off.
+        let waiting = self.agent.client_calls.in_flight();
+        self.tool_wait
+            .arm(tokio::time::Instant::now(), waiting, session_idle);
+        if self.idle.timeout.is_none() {
+            return;
+        }
+        if session_idle && !waiting && self.idle.prompts_sent < self.idle.max_prompts {
             if self.idle.deadline.is_none() {
                 self.idle.deadline = self.idle.timeout.map(|d| tokio::time::Instant::now() + d);
             }
@@ -1191,6 +1210,47 @@ impl<'s> ClassicSession<'s> {
             self.idle.message.clone(),
             Arc::clone(&self.idle.stall_logged),
         ));
+        GO_ON
+    }
+
+    /// The waiting countdown ran out: say the next phrase as an
+    /// agent-initiated turn, and record which call it covered and how
+    /// long the caller had waited by then.
+    async fn on_tool_wait_deadline(&mut self) -> Flow {
+        let Some(phrase) = self.tool_wait.fire(tokio::time::Instant::now()) else {
+            return GO_ON;
+        };
+        let calls: Vec<serde_json::Value> = self
+            .agent
+            .client_calls
+            .in_flight_calls()
+            .map(|(call_id, meta)| serde_json::json!({ "call_id": call_id, "name": meta.name }))
+            .collect();
+        info!(
+            session_id = %self.link.session_id,
+            phrase_index = phrase.index,
+            waited_ms = phrase.waited.as_millis() as u64,
+            calls = calls.len(),
+            "tool wait phrase"
+        );
+        if let Some(sink) = &self.link.streaming_audit {
+            sink.record(AuditEvent::Trace(crate::audit::TraceEvent::new(
+                "client_tools",
+                "tool_wait_phrase",
+                serde_json::json!({
+                    "calls": calls,
+                    "phrase_index": phrase.index,
+                    "text": phrase.text,
+                    "waited_ms": phrase.waited.as_millis() as u64,
+                    "silence_ms": phrase.silence.as_millis() as u64,
+                }),
+            )));
+        }
+        self.agent_event(AgentEvent::Say {
+            text: phrase.text,
+            scheduling: Scheduling::WhenIdle,
+        })
+        .await;
         GO_ON
     }
 

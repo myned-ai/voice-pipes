@@ -4,7 +4,8 @@
  * Each template is a fully-formed TestSuite JSON document keyed by a short id.
  * They cover one example of every `ScenarioInput.type` the backend supports
  * (`text_prompt`, `audio_file`, `tts_only_corpus`, `conversation`, `barge_in`,
- * `synthetic_caller`) so a user can pick the closest match and tweak from there.
+ * `tool_wait`, `synthetic_caller`) so a user can pick the closest match and tweak
+ * from there.
  *
  * `created_at` is filled in at selection time so each generated suite carries a
  * fresh ISO-8601 timestamp.
@@ -274,6 +275,45 @@ const INTERRUPTION_REACTIONS: SuiteTemplate = {
   }, null, 2),
 };
 
+const LOOKUP_REQUEST = { id: 'ask', input: { type: 'text', text: 'Please look up my order 4411 and tell me when it arrives.' } };
+const LOOKUP_RESULT = { order_number: '4411', status: 'shipped', arrives: 'tomorrow' };
+const lookupTool = (delay_ms: number, slow = true) => ({
+  name: 'lookup_order',
+  description: slow
+    ? 'Look up an order in the shop system by its number. Takes several seconds.'
+    : 'Look up an order in the shop system by its number.',
+  parameters: { type: 'object', properties: { order_number: { type: 'string' } }, required: ['order_number'] },
+  delay_ms,
+  result: LOOKUP_RESULT,
+});
+const slowTask = (id: string, name: string, tool: ReturnType<typeof lookupTool>, expected: Record<string, unknown>, during_wait?: { at_ms: number; input: { type: 'text'; text: string } }) => ({
+  id,
+  name,
+  input: { type: 'tool_wait', request: LOOKUP_REQUEST, tool, ...(during_wait ? { during_wait } : {}) },
+  expected,
+});
+const saysDuringWait = (text: string) => ({ at_ms: 4500, input: { type: 'text' as const, text } });
+
+const SLOW_TASKS: SuiteTemplate = {
+  id: 'slow-tasks',
+  label: 'Slow tasks',
+  description: 'The caller asks for something that needs a client tool and the benchmark answers the call late; checks what the caller hears meanwhile, how long the silences get, and what happens when the caller speaks during the wait.',
+  build: () => JSON.stringify({
+    id: 'suite-slow-tasks',
+    name: 'Slow tasks',
+    description: 'The caller asks for something that needs a client tool, and the benchmark answers the tool call late. Checks that the caller hears something while waiting, how long the silences get, and what happens when the caller speaks during the wait. Needs a function-calling language model; [agent.tool_wait] on the worker fills the silence when the model does not.',
+    created_at: now(),
+    scenarios: [
+      slowTask('slow-lookup', 'a slow lookup: says something within 5 s, then the result', lookupTool(6000), { first_phrase_within_ms: 5000, max_silence_ms: 5000, result_spoken: true, pipeline_must_say: ['tomorrow'] }),
+      slowTask('very-slow-lookup', 'a very slow lookup: no silence over 8 s', lookupTool(15000), { first_phrase_within_ms: 5000, max_silence_ms: 8000, result_spoken: true, pipeline_must_say: ['tomorrow'] }),
+      slowTask('quick-lookup', 'a quick lookup: no waiting phrase', lookupTool(300, false), { no_wait_phrase: true, result_spoken: true, pipeline_must_say: ['tomorrow'] }),
+      slowTask('still-there', '"are you still there?" during the wait: answers, then the result', lookupTool(9000), { max_silence_ms: 5000, result_spoken: true, pipeline_must_say: ['tomorrow'] }, saysDuringWait('Hello? Are you still there?')),
+      slowTask('never-mind', '"never mind" during the wait: the result is not announced', lookupTool(9000), { result_spoken: false }, saysDuringWait("Never mind, I don't need that any more. Thanks anyway.")),
+      slowTask('other-question', 'another question during the wait: answers it, then the result', lookupTool(9000), { result_spoken: true, pipeline_must_say: ['Paris', 'tomorrow'] }, saysDuringWait('While you look that up: what is the capital of France?')),
+    ],
+  }, null, 2),
+};
+
 const SYNTHETIC_CALLER_OPENAI: SuiteTemplate = {
   id: 'synthetic-caller-openai',
   label: 'Synthetic caller (OpenAI Realtime)',
@@ -466,6 +506,7 @@ export const SUITE_TEMPLATES: SuiteTemplate[] = [
   CONVERSATION,
   BARGE_IN,
   INTERRUPTION_REACTIONS,
+  SLOW_TASKS,
   SYNTHETIC_CALLER_OPENAI,
   SYNTHETIC_CALLER_GEMINI,
 ];

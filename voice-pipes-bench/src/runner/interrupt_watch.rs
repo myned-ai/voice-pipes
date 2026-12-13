@@ -5,21 +5,21 @@
 use super::*;
 
 /// One utterance of the agent, as it reached the client.
-struct AgentTurn {
-    id: u32,
-    captions: Vec<String>,
-    captions_seen: CaptionsSeen,
-    full_text: Option<String>,
-    clock: PlaybackClock,
-    first_audio_at: Option<Instant>,
+pub(super) struct AgentTurn {
+    pub(super) id: u32,
+    pub(super) captions: Vec<String>,
+    pub(super) captions_seen: CaptionsSeen,
+    pub(super) full_text: Option<String>,
+    pub(super) clock: PlaybackClock,
+    pub(super) first_audio_at: Option<Instant>,
     /// The last audio frame arrived.
-    ended: bool,
+    pub(super) ended: bool,
     /// Flushed, or reported as played out: nothing more to report.
-    settled: bool,
+    pub(super) settled: bool,
 }
 
 impl AgentTurn {
-    fn new(id: u32) -> Self {
+    pub(super) fn new(id: u32) -> Self {
         Self {
             id,
             captions: Vec::new(),
@@ -32,7 +32,7 @@ impl AgentTurn {
         }
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         if let Some(full) = &self.full_text {
             return full.clone();
         }

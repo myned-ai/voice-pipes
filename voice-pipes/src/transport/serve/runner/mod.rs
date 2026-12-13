@@ -5,6 +5,7 @@
 
 pub(super) mod context;
 mod session;
+mod tool_wait;
 pub(super) mod utils;
 mod warmup;
 

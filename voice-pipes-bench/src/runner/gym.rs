@@ -198,6 +198,7 @@ fn build_gym_scenario_result(
         barge_in: None,
         synthetic_caller: None,
         gym: Some(gym_result),
+        tool_wait: None,
     }
 }
 
@@ -217,6 +218,7 @@ fn gym_error_result(scenario: &TestScenario, error: String) -> ScenarioResult {
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }
 }
 

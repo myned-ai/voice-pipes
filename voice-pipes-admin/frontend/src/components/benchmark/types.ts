@@ -39,7 +39,24 @@ export type ScenarioInputType =
   | 'conversation'
   | 'barge_in'
   | 'synthetic_caller'
-  | 'gym_task';
+  | 'gym_task'
+  | 'tool_wait';
+
+/** The client tool a `tool_wait` scenario declares and answers late. */
+export interface SlowTool {
+  name: string;
+  description: string;
+  parameters?: Record<string, unknown>;
+  delay_ms: number;
+  result: unknown;
+  speak_on_result?: boolean;
+}
+
+/** Something the caller says while the tool runs. */
+export interface DuringWait {
+  at_ms: number;
+  input: TurnInput;
+}
 
 export interface GymTaskConfig {
   domain: string;
@@ -76,6 +93,10 @@ export interface ScenarioInput {
   follow_up?: ConversationTurn | null;
   // synthetic_caller (serde renames `caller` → `config` on the wire)
   config?: SyntheticCallerConfig;
+  // tool_wait
+  request?: ConversationTurn;
+  tool?: SlowTool;
+  during_wait?: DuringWait | null;
 }
 
 export interface TurnInput {
@@ -170,6 +191,12 @@ export interface ScenarioExpected {
   follow_up_must_not_mention?: string[];
   after_interrupt?: InterruptReaction[];
   initial_reply?: string;
+  // Slow tasks (tool_wait)
+  first_phrase_within_ms?: number;
+  max_silence_ms?: number;
+  no_wait_phrase?: boolean;
+  result_spoken?: boolean;
+  must_not_say?: string[];
   // Synthetic-caller
   min_completed_turns?: number;
   pipeline_must_say?: string[];
@@ -258,6 +285,32 @@ export interface ScenarioResult {
   synthetic_caller?: SyntheticCallerResult | null;
   /** Voice Pipes Gym task outcome, goal evaluation & composite RL reward. */
   gym?: GymResult | null;
+  /** What the caller heard while a slow client tool ran, for `tool_wait` scenarios. */
+  tool_wait?: ToolWaitResult | null;
+}
+
+/** One thing the agent said while the caller waited. */
+export interface HeardWhileWaiting {
+  /** Since the request was sent. */
+  at_ms: number;
+  text?: string | null;
+  duration_ms: number;
+}
+
+/** Measurements of a `tool_wait` scenario; times in ms since the request was sent. */
+export interface ToolWaitResult {
+  tool_called?: boolean;
+  other_tool?: string | null;
+  called_at_ms?: number | null;
+  delay_ms: number;
+  result_sent_at_ms?: number | null;
+  heard_while_waiting?: HeardWhileWaiting[];
+  first_heard_ms?: number | null;
+  longest_silence_ms?: number | null;
+  result_spoken?: boolean;
+  result_heard_ms?: number | null;
+  result_text?: string | null;
+  interjected_at_ms?: number | null;
 }
 
 export interface TurnResult {

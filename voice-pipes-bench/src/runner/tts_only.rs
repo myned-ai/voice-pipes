@@ -44,6 +44,7 @@ pub(super) async fn run_tts_only_scenario(
                 barge_in: None,
                 synthetic_caller: None,
                 gym: None,
+                tool_wait: None,
             };
         }
     };
@@ -708,6 +709,7 @@ pub(super) fn aggregate_tts_only_outcomes(
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }
 }
 

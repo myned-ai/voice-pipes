@@ -260,8 +260,10 @@ and the tier thresholds ordered `reduced < minimal < critical` when enabled;
 `energy_threshold` in `[0, 10000]`, `speech_prob` in `[0, 1]`; `vad.min_speech_ms > 0`,
 `vad.neg_threshold` in `[0, 1]`; `pool_size >= 1` on any STT or TTS provider;
 at most 16 `[[text_processor]]`, 16 `[[audio_post_processor]]` and 64
-`[[client_tool]]` entries; `instructions`, `system_prompt` and `idle_message`
-at most 32 KB (use `knowledge_base_path` for long material).
+`[[client_tool]]` entries; `instructions`, `system_prompt`, `idle_message` and
+each `agent.tool_wait.phrases` entry at most 32 KB (use `knowledge_base_path`
+for long material); `agent.tool_wait.after_ms > 0`, `repeat_ms > 0` when set,
+and at least one non-blank phrase.
 
 Outbound audio on the WebSocket transport is paced, not configurable: the
 first 500 ms of each utterance goes out immediately, the rest at 1.5× real
@@ -329,6 +331,28 @@ Multiple filters execute in configured array order.
 | `idle_timeout_ms` | integer | — (disabled) | Silence before an idle prompt |
 | `idle_max_prompts` | integer | `2` | Per silence stretch |
 | `idle_message` | string | `"Are you still there?"` | |
+| `greeting` | string | — | Spoken as soon as a client connects |
+| `[agent.tool_wait]` | table | — (off) | What the engine says while a client tool call runs and the agent is quiet; see below |
+
+### `[agent.tool_wait]`
+
+On a classic session the engine knows when a client tool call is in flight
+(`trigger_action` sent, no `client_tool_result` yet). With this table set, it
+speaks `phrases[0]` after `after_ms` of silence during such a call, the next
+phrase after each further `repeat_ms`, and stops when the phrases run out or
+the result arrives. The silence is counted from the call going out, or from the
+agent last finishing speaking; while the agent or the engine speaks, the
+countdown is held. The idle prompt (`idle_timeout_ms`) is held back for as long
+as a call is in flight, whether or not this table is set: the caller is waiting
+on us. Each phrase is recorded as a `tool_wait_phrase` audit event. Realtime
+and gRPC-agent sessions are not covered: there the model or the agent phrases
+the wait (see [Tool calling](../guides/tool-calling.md#filling-the-wait)).
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `after_ms` | integer | required | `> 0`. Silence before the first phrase |
+| `repeat_ms` | integer | — (first phrase only) | `> 0`. Silence between phrases |
+| `phrases` | string[] | `["One moment, please."]` | Spoken in order, one per deadline; the count caps the phrases per wait. Each at most 32 KB and not blank |
 
 ## `[grading]`
 

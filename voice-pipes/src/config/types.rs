@@ -128,6 +128,40 @@ pub struct AgentSettings {
     /// via the same `agent_say` path as `action: "say"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub greeting: Option<String>,
+    /// `[agent.tool_wait]`: what the engine says while a client tool call
+    /// runs and the agent has gone quiet. Absent, the engine says nothing
+    /// and the agent is on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_wait: Option<ToolWaitSettings>,
+}
+
+/// `[agent.tool_wait]` — the engine's safety net for slow client tools.
+///
+/// On a classic session, the engine knows when a client tool call is in
+/// flight (`trigger_action` sent, no `client_tool_result` yet). While one
+/// is and nothing is being spoken, the first phrase is spoken after
+/// `after_ms` of silence, the next after each further `repeat_ms`, until
+/// the phrases run out or the result arrives. The idle re-engagement
+/// prompt is held back meanwhile: the caller is waiting on us, not the
+/// other way round. Realtime and gRPC-agent sessions are not covered:
+/// there the model or the agent phrases the wait itself.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolWaitSettings {
+    /// Silence after the call was dispatched (or after the agent last
+    /// finished speaking) before the first phrase.
+    pub after_ms: u64,
+    /// Silence between phrases. Absent, only the first phrase is spoken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_ms: Option<u64>,
+    /// Spoken in order, one per deadline; the count caps the phrases per
+    /// wait. Default: one phrase, "One moment, please."
+    #[serde(default = "default_tool_wait_phrases")]
+    pub phrases: Vec<String>,
+}
+
+fn default_tool_wait_phrases() -> Vec<String> {
+    vec!["One moment, please.".to_string()]
 }
 
 fn default_idle_max_prompts() -> u32 {

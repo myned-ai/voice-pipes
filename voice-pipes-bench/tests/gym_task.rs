@@ -127,6 +127,7 @@ fn test_gym_task_rollout_reward_computation() {
         barge_in: None,
         synthetic_caller: None,
         gym: Some(gym_result),
+        tool_wait: None,
     };
 
     assert_eq!(scenario_result.status, ScenarioRunStatus::Passed);

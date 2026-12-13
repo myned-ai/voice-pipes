@@ -114,6 +114,7 @@ pub(super) async fn run_barge_in_scenario(
         barge_in: Some(barge_in_result),
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }
 }
 
@@ -316,21 +317,21 @@ enum Until {
 /// Provider turn-taking (notably `ElevenLabs` Agents) assumes that cadence and
 /// can drop a burst.
 #[derive(Default)]
-struct MicUplink {
-    frames: std::collections::VecDeque<Vec<u8>>,
+pub(super) struct MicUplink {
+    pub(super) frames: std::collections::VecDeque<Vec<u8>>,
     pacer: Option<tokio::time::Interval>,
     /// When the last frame so far went out.
-    last_sent: Option<Instant>,
+    pub(super) last_sent: Option<Instant>,
 }
 
 impl MicUplink {
-    fn start(&mut self, frames: Vec<Vec<u8>>) {
+    pub(super) fn start(&mut self, frames: Vec<Vec<u8>>) {
         self.frames = frames.into();
         self.pacer = Some(tokio::time::interval(Duration::from_millis(20)));
     }
 
     /// The next frame when it is due; never resolves when there is none.
-    async fn next(&mut self) -> Vec<u8> {
+    pub(super) async fn next(&mut self) -> Vec<u8> {
         if let Some(pacer) = self.pacer.as_mut()
             && !self.frames.is_empty()
         {

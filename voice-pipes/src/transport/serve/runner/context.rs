@@ -86,6 +86,9 @@ pub(crate) struct ClassicSessionContext<'a> {
     /// In-flight client tool calls awaiting a `ClientToolResult`
     /// (bounded: hard cap + TTL; session-local).
     pub client_calls: &'a mut crate::agent::client_tools::ClientToolCalls,
+    /// `[agent.tool_wait]` phrases spoken in the current wait, for the
+    /// `client_tool_result` audit record.
+    pub tool_wait_phrases: u32,
 }
 
 impl ClassicSessionContext<'_> {
@@ -1392,7 +1395,11 @@ impl ClassicSessionContext<'_> {
     ) -> Option<crate::agent::AgentEvent> {
         use crate::agent::client_tools;
         // Peek before resolving — a terminal result removes the entry.
-        let name = self.client_calls.peek(call_id).map(|m| m.name.clone());
+        let meta = self.client_calls.peek(call_id).cloned();
+        let name = meta.as_ref().map(|m| m.name.clone());
+        let since_call_ms = meta
+            .as_ref()
+            .map(|m| m.created_at.elapsed().as_millis() as u64);
         let disposition = client_tools::resolve_result(
             self.client_calls,
             call_id,
@@ -1423,6 +1430,8 @@ impl ClassicSessionContext<'_> {
                     result,
                     spoken,
                     speak_requested,
+                    since_call_ms,
+                    self.tool_wait_phrases,
                 ),
             )));
         }

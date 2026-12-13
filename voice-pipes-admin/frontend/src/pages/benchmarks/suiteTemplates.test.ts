@@ -12,4 +12,15 @@ describe('suite templates', () => {
     const built = JSON.parse(template?.build() ?? '{}');
     expect(built.scenarios).toEqual(shipped.scenarios);
   });
+
+  it('slow tasks match the suite the benchmark ships', () => {
+    const template = SUITE_TEMPLATES.find(t => t.id === 'slow-tasks');
+    const shipped = JSON.parse(readFileSync(
+      '../../voice-pipes-bench/examples/benchmark/slow-tasks.json',
+      'utf8',
+    ));
+    const built = JSON.parse(template?.build() ?? '{}');
+    expect(built.scenarios).toEqual(shipped.scenarios);
+    expect(built.description).toEqual(shipped.description);
+  });
 });

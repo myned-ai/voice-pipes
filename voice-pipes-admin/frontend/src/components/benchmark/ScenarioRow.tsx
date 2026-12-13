@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, ChevronDown, Mic, FileText, BookText, MessagesSquare, Zap, Bot, Trophy } from 'lucide-react';
+import { ChevronRight, ChevronDown, Mic, FileText, BookText, MessagesSquare, Zap, Bot, Trophy, Hourglass } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
 import type { TestScenario, ConversationTurn, TurnExpected, InterruptSpec, SyntheticCallerConfig } from './types';
 
@@ -20,6 +20,7 @@ export default function ScenarioRow({ scenario, defaultExpanded = false }: Props
       case 'barge_in':         return <Zap size={14} className="text-rose-400" />;
       case 'synthetic_caller': return <Bot size={14} className="text-emerald-400" />;
       case 'gym_task':         return <Trophy size={14} className="text-amber-400" />;
+      case 'tool_wait':        return <Hourglass size={14} className="text-sky-400" />;
       case 'text_prompt':
       default:                 return <FileText size={14} className="text-amber-400" />;
     }
@@ -33,6 +34,7 @@ export default function ScenarioRow({ scenario, defaultExpanded = false }: Props
       case 'barge_in':         return `barge: ${scenario.input.interrupt?.mode.kind ?? '?'}`;
       case 'synthetic_caller': return `caller: ${(scenario.input.config as { caller?: { kind?: string } })?.caller?.kind ?? '?'}`;
       case 'gym_task':         return `gym: ${(scenario.input.config as { domain?: string })?.domain ?? 'task'}`;
+      case 'tool_wait':        return `slow tool: ${scenario.input.tool?.name ?? '?'} (${scenario.input.tool?.delay_ms ?? '?'} ms)`;
       case 'text_prompt':
       default:                 return 'text';
     }
@@ -211,6 +213,21 @@ export default function ScenarioRow({ scenario, defaultExpanded = false }: Props
                 )}
                 {scenario.expected.max_barge_in_failure_rate != null && (
                   <ExpectedField label="max_barge_in_failure_rate" value={`${(scenario.expected.max_barge_in_failure_rate * 100).toFixed(0)}%`} isDark={isDark} />
+                )}
+                {scenario.expected.first_phrase_within_ms != null && (
+                  <ExpectedField label="first_phrase_within_ms" value={`${scenario.expected.first_phrase_within_ms} ms`} isDark={isDark} />
+                )}
+                {scenario.expected.max_silence_ms != null && (
+                  <ExpectedField label="max_silence_ms" value={`${scenario.expected.max_silence_ms} ms`} isDark={isDark} />
+                )}
+                {scenario.expected.no_wait_phrase && (
+                  <ExpectedField label="no_wait_phrase" value="true" isDark={isDark} />
+                )}
+                {scenario.expected.result_spoken != null && (
+                  <ExpectedField label="result_spoken" value={String(scenario.expected.result_spoken)} isDark={isDark} />
+                )}
+                {scenario.expected.must_not_say && scenario.expected.must_not_say.length > 0 && (
+                  <ExpectedField label="must_not_say" value={scenario.expected.must_not_say.map(s => `"${s}"`).join(', ')} isDark={isDark} />
                 )}
               </div>
             </div>

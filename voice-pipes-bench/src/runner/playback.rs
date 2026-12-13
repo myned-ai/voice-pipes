@@ -40,6 +40,11 @@ impl PlaybackClock {
     pub(super) fn ends_at(&self) -> Option<Instant> {
         self.buffered_until
     }
+
+    /// All the audio received so far.
+    pub(super) fn received(&self) -> Duration {
+        self.received
+    }
 }
 
 /// Audio carried by one binary frame and whether it ends the utterance.

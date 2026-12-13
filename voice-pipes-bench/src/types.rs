@@ -125,6 +125,55 @@ pub enum ScenarioInput {
         #[serde(rename = "config")]
         task: GymTaskConfig,
     },
+    /// Slow-task scenario: the caller asks for something the agent needs a
+    /// client tool for. The benchmark is the client: it declares the tool,
+    /// answers the call after `tool.delay_ms`, and listens meanwhile. What
+    /// the caller hears while waiting, and how long the silences are, is
+    /// the measurement. Optionally the caller says something during the
+    /// wait.
+    ToolWait {
+        request: ConversationTurn,
+        tool: SlowTool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        during_wait: Option<DuringWait>,
+    },
+}
+
+/// The client tool a `tool_wait` scenario declares and answers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlowTool {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the arguments; default: an object with no properties.
+    #[serde(default = "default_tool_parameters")]
+    pub parameters: serde_json::Value,
+    /// How long the benchmark holds the result after the call arrives.
+    pub delay_ms: u64,
+    /// What it answers with.
+    pub result: serde_json::Value,
+    /// Whether the engine speaks the result when it arrives (default
+    /// true). Off, the agent is told the result silently.
+    #[serde(default = "default_true")]
+    pub speak_on_result: bool,
+}
+
+fn default_tool_parameters() -> serde_json::Value {
+    serde_json::json!({ "type": "object", "properties": {} })
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Something the caller says while the tool runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuringWait {
+    /// After the call arrived.
+    pub at_ms: u64,
+    /// Typed text, or a clip spoken as live microphone audio: a 16 kHz
+    /// mono WAV inside the orchestrator's working directory, or
+    /// `builtin:<name>` for one of [`crate::clips`].
+    pub input: TurnInput,
 }
 
 /// Configuration for a `GymTask` scenario.
@@ -408,6 +457,10 @@ pub enum TtsContentClass {
 
 /// Optional expected outcomes for automated scoring.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent expectation with its own name in the suite JSON"
+)]
 pub struct ScenarioExpected {
     /// Substrings that must appear in the STT transcript.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -481,6 +534,30 @@ pub struct ScenarioExpected {
     /// captions the client had received.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_reply: Option<String>,
+
+    // ── Slow-task additions ─────────────────────
+    /// For `ToolWait` scenarios: the caller must hear the agent within this
+    /// of sending the request, whether a reply before the call, a waiting
+    /// phrase or the result itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_phrase_within_ms: Option<u64>,
+    /// For `ToolWait` scenarios: the longest stretch without agent audio
+    /// between the request and the spoken result (or the result being sent,
+    /// when it is not spoken) may not exceed this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_silence_ms: Option<u64>,
+    /// For `ToolWait` scenarios: nothing may be said between the call and
+    /// the result. A quick tool needs no "one moment".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_wait_phrase: bool,
+    /// For `ToolWait` scenarios: the result must be spoken (`true`) or must
+    /// not be (`false`, after the caller called it off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_spoken: Option<bool>,
+    /// For `ToolWait` scenarios: substrings (case-insensitive) that may not
+    /// appear in anything the agent said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_not_say: Vec<String>,
 
     // ── Synthetic-caller additions ──────────────
     /// For `SyntheticCaller` scenarios: the conversation must reach at
@@ -734,6 +811,68 @@ pub struct ScenarioResult {
     /// RL evaluation and composite reward for `GymTask` scenarios.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gym: Option<GymResult>,
+    /// What the caller heard while a slow client tool ran, for `ToolWait`
+    /// scenarios.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_wait: Option<ToolWaitResult>,
+}
+
+/// Measurements of a `ToolWait` scenario. Times are milliseconds since the
+/// request was sent, as the caller experiences them; `None` when the event
+/// did not happen or could not be timed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolWaitResult {
+    /// The agent called the declared tool.
+    #[serde(default)]
+    pub tool_called: bool,
+    /// The tool the agent called, when it called a different one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_tool: Option<String>,
+    /// Request sent to the `trigger_action` arriving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called_at_ms: Option<u64>,
+    /// How long the benchmark held the result.
+    pub delay_ms: u64,
+    /// Request sent to the result being sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sent_at_ms: Option<u64>,
+    /// Everything the agent said between the request and the result being
+    /// sent: a reply before the call, waiting phrases, and the answer to
+    /// anything the caller said meanwhile.
+    #[serde(default)]
+    pub heard_while_waiting: Vec<HeardWhileWaiting>,
+    /// Request sent to the first agent audio, whatever it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_heard_ms: Option<u64>,
+    /// The longest stretch without agent audio playing, from the request
+    /// to the spoken result (or to the result being sent when it is not
+    /// spoken).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longest_silence_ms: Option<u64>,
+    /// The agent spoke after the result was sent.
+    #[serde(default)]
+    pub result_spoken: bool,
+    /// Result sent to the first audio of what the agent said about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_heard_ms: Option<u64>,
+    /// What the agent said about the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_text: Option<String>,
+    /// Request sent to the caller's words during the wait going out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interjected_at_ms: Option<u64>,
+}
+
+/// One thing the agent said while the caller waited.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HeardWhileWaiting {
+    /// Since the request was sent.
+    pub at_ms: u64,
+    /// Its text, when any reached the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Audio length.
+    pub duration_ms: u64,
 }
 
 /// Per-turn result inside a `Conversation` scenario.
