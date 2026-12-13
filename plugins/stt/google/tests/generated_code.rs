@@ -6,6 +6,11 @@
 //! ```sh
 //! UPDATE_GENERATED=1 cargo test -p voice-pipes-stt-google --features proto-check --test generated_code
 //! ```
+//!
+//! The file switches itself on rather than through a `[[test]]` entry: the
+//! image build copies the manifests without the tests, and cargo refuses a
+//! manifest that names a missing one.
+#![cfg(feature = "proto-check")]
 
 use std::path::Path;
 

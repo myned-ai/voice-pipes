@@ -14,14 +14,10 @@ categories.workspace = true
 workspace = true
 
 [features]
-# Builds `tests/generated_code.rs`, which regenerates the client from the proto
+# Turns on `tests/generated_code.rs`, which regenerates the client from the proto
 # and compares. Off by default: some antivirus products quarantine a freshly
 # built program that links the code generator. CI turns it on.
 proto-check = []
-
-[[test]]
-name = "generated_code"
-required-features = ["proto-check"]
 
 [dependencies]
 voice-pipes-sdk.workspace = true
