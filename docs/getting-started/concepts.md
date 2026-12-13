@@ -50,7 +50,8 @@ chain streams: sentence-sized fragments flow to TTS as the LLM produces them.
 A **session** is one client connection to a worker. It starts with a
 handshake (`configure` or `resume`), negotiates sample rates and providers,
 and then carries audio and control messages until either side closes it. A
-session can be resumed after a disconnect with a session token. See
+client that reconnects with its session token keeps the session id and
+configuration, but the conversation starts again. See
 [Building a client](../clients/building-a-client.md).
 
 ## Turn and turn state
@@ -84,7 +85,8 @@ Four different questions, four different components:
 - **Audio filter** (`[[audio_filter]]`) cleans or gates incoming microphone PCM
   in place *before* VAD and STT see it. The built-in `deepfilter` plugin
   suppresses stationary background noise, mains hum, and fan rumble using
-  decision-directed ERB Wiener filtering (`8..96 kHz`).
+  decision-directed ERB Wiener filtering (`8..96 kHz`); it is classical
+  DSP with no model file, not DeepFilterNet.
   [Guide](../guides/vad.md#ingress-noise-suppression-audio_filter).
 - **VAD** (voice activity detection) answers *is this audio speech?* per chunk.
   Silero (neural, ONNX) is the default; an energy threshold is the fallback;

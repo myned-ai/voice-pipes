@@ -41,7 +41,7 @@ All sections reject unknown keys except the open option maps noted.
 | `[vad]` | table | — | |
 | `[turn_detection]` | table | — | |
 | `[barge_in]` | table | enabled | |
-| `[adaptive_quality]` | table | disabled | Network-aware fidelity tiers (`serve` only) |
+| `[adaptive_quality]` | table | disabled | Link-quality tiers reported to the client (`serve` only) |
 | `[grading]` | table | built-in defaults | Per-pipeline session SLA targets and latency bands |
 | `[transport]` | table | disabled | WebSocket server (`serve` only) |
 | `[[audio_filter]]` | array | `[]` | Ingress audio filters (pre-VAD, pre-STT noise suppression) |
@@ -272,7 +272,8 @@ queued.
 ## `[adaptive_quality]`
 
 Off by default. When disabled the controller still publishes what it sees,
-but the session's fidelity tier stays `full`.
+but the session's tier stays `full`. The tier is sent to the client as
+`quality_update`; it does not change what the server sends.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
@@ -293,8 +294,7 @@ Multiple filters execute in configured array order.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `provider` | string | required | Factory name or alias (e.g. `"deepfilter"`, `"deepfilternet3"`) |
-| `model` | path | — | ONNX model path when using model-based filter; omitted runs pure-Rust DSP |
+| `provider` | string | required | Factory name (`"deepfilter"`: the pure-Rust ERB Wiener filter; it has no model file) |
 | `attenuation_limit_db` | float | `30.0` | Maximum attenuation floor in dB (`0.0..=100.0`) |
 
 ## `[[audio_post_processor]]`

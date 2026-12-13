@@ -39,7 +39,7 @@ Protocol guarantees:
 - Any other first message is rejected with `action: "error"` (`code: 1003`, invalid handshake) and the socket closes.
 - If no valid first handshake message arrives within 5 seconds, the server returns `action: "error"` (`code: 1000`, handshake timeout) and closes.
 - Successful `resume` rotates the session token and returns the new token in `session_ready`.
-- After `session_ready` in a resumed session, buffered server messages are replayed to the client.
+- A resumed session keeps its session id and configuration only. The conversation history and any message sent while the client was away are not kept.
 
 ---
 
@@ -51,8 +51,8 @@ Used for state management, pipeline orchestration, and metadata handshakes.
 | Action / Variant | Payload Example | Purpose of Parameters |
 | :--- | :--- | :--- |
 | **`configure`** | `{"action":"configure", "sample_rate":48000, "output_sample_rate":24000, "channels":1, "mode":"voice"}` | *(Client-to-Server, first message only)* Starts a new session and proposes client preferences. |
-| **`resume`** | `{"action":"resume", "session_token":"<opaque-token>"}` | *(Client-to-Server, first message only)* Reconnects within grace period and requests replay of buffered server messages. |
-| **`session_ready`** | `{"action":"session_ready", "client_config": {...}, "negotiated": {...}, "session_id": "...", "session_token": "...", "resumed": false}` | Fired when handshake succeeds. <br><br>• `resumed=false`: new session from `configure`.<br>• `resumed=true`: resumed session from `resume` (replay may follow).<br>• `session_token`: authoritative token for the next reconnect; token is rotated on successful resume. |
+| **`resume`** | `{"action":"resume", "session_token":"<opaque-token>"}` | *(Client-to-Server, first message only)* Reconnects within the grace period (30 s) under the same session id and configuration. |
+| **`session_ready`** | `{"action":"session_ready", "client_config": {...}, "negotiated": {...}, "session_id": "...", "session_token": "...", "resumed": false}` | Fired when handshake succeeds. <br><br>• `resumed=false`: new session from `configure`.<br>• `resumed=true`: same session id and configuration from `resume`; the conversation starts empty.<br>• `session_token`: authoritative token for the next reconnect; token is rotated on successful resume. |
 | **`state_changed`** | `{"action":"state_changed", "state":"processing"}` | Broadcasts the current active component of the pipeline.<br><br>• `state`: Can be `listening` (waiting for user voice), `processing` (LLM thinking/STT finalized), `speaking` (TTS sending voice packets), or `draining` (waiting for client playback to complete). |
 | **`text_truncated`** | `{"action":"text_truncated", "utterance_id":1, "final_text":"Sure!"}` | Sent by the backend when an utterance is interrupted (barge-in or cancellation). Trims the chat transcript to exact spoken text instead of relying on client estimates.<br><br>• `utterance_id`: The ID of the interrupted utterance.<br>• `final_text`: The exact final string to replace the chat bubble with. |
 | **`utterance_dropped`** | `{"action":"utterance_dropped", "utterance_id":12, "reason":"empty_transcript", "audio_ms":1254}` | Sent when the user spoke and no turn came of it; the pipeline stays in `listening`. Show it, or speech that interrupted the agent and was not recognised looks like an agent that refused to answer.<br><br>• `reason`: `empty_transcript` (no words), `too_short` (under the minimum) or `stt_timeout` (the recogniser never answered and was restarted).<br>• `audio_ms`: How much speech the recogniser was given. |

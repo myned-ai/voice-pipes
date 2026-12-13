@@ -277,7 +277,7 @@ Must be the first client control message after WebSocket open.
 
 Server behavior:
 
-- On success: sends `session_ready` with `resumed: true`, returns a rotated `session_token`, then replays buffered server messages for the resumed session.
+- On success: sends `session_ready` with `resumed: true`, and returns a rotated `session_token`. The session id and the `configure` values are restored. The conversation history is not: the agent starts with no memory of the earlier connection and speaks its configured greeting again. Messages sent while the client was away are lost.
 - On invalid/expired token: sends `action: "error"` (`code: 1002`, session resume failed) and closes.
 - Any non-`configure`/non-`resume` first message: sends `action: "error"` (`code: 1003`, invalid handshake) and closes.
 
@@ -307,8 +307,10 @@ actually played (sample-accurate barge-in support).
 }
 ```
 
-Used to compute `retained_text` in `HistoryModified` and to set
-`client_interrupted: true` in the per-utterance summary.
+The server computes `retained_text` in `HistoryModified` from
+`last_played_offset_ms` and its own record of the audio it sent, and sets
+`client_interrupted: true` in the per-utterance summary. `last_played_text` is
+informational: the server logs a mismatch and never writes it to the history.
 
 #### `action: "timing_report"` — client timing event
 
@@ -564,7 +566,7 @@ Notes:
   next spoken id, or a single typed message moves the prediction past ten
   thousand and every spoken turn after it is mislabelled.
 - `resumed: false` indicates a new session created by `configure`.
-- `resumed: true` indicates session reattachment via `resume`.
+- `resumed: true` indicates a `resume`: the same session id and configuration, with an empty conversation.
 - The returned `session_token` is authoritative for the next reconnect attempt.
 
 #### `action: "state_changed"` — pipeline processing state
@@ -698,7 +700,8 @@ Sent when the session's fidelity `tier` changes, not on every measurement.
 `tier` is what the server decided from every link signal it has (ping RTT,
 the client's `net_report` and `playback_quality`, its own socket-write
 latency). It only ever leaves `full` when `[adaptive_quality]` is enabled on
-the worker. Clients should degrade in step: a deeper jitter buffer, a lower
+the worker. It is a signal for the client: the server sends the same audio and
+annotations at every tier. Clients should adapt: a deeper jitter buffer, a lower
 avatar update rate, a "poor connection" hint.
 
 #### `action: "error"` — pipeline error

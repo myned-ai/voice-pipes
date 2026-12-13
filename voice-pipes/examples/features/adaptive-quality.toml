@@ -5,9 +5,10 @@
 #
 # `[adaptive_quality]` monitors client `arrival_rtf`, playback `underruns`, and
 # server socket `send_latency_ms` across four tiers (`Full` -> `Reduced` ->
-# `Minimal` -> `Critical`), progressively shedding non-essential wire load
-# (such as high-frequency annotations or large audio frames) before playback
-# stalls, and climbing back one tier at a time after `*_clean_secs`.
+# `Minimal` -> `Critical`), climbing back one tier at a time after
+# `*_clean_secs`. Each change is sent to the client as `quality_update`, so it
+# can deepen its jitter buffer or show a "poor connection" hint. The server
+# sends the same audio and annotations at every tier.
 #
 # `[grading]` customizes the per-session SLA targets and critical-path latency
 # bands written into session capture reports.

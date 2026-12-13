@@ -27,9 +27,8 @@ pub struct PipelineConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grading: Option<GradingConfig>,
     pub barge_in: Option<BargeInConfig>,
-    /// `[adaptive_quality]` — network-aware degradation of what the session
-    /// sends. Absent
-    /// section behaves exactly like `enabled = false`: the controller still
+    /// `[adaptive_quality]` — link-quality tiers reported to the client. An
+    /// absent section behaves exactly like `enabled = false`: the controller still
     /// publishes diagnostics but the tier never leaves `Full`.
     #[serde(default)]
     pub adaptive_quality: AdaptiveQualityConfig,
