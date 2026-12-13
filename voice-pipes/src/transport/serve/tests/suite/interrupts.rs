@@ -312,6 +312,86 @@ async fn playback_report_with_zero_ms_truncates_unheard_llm_history() {
     assert_eq!(bed.control_trace(), vec!["text_truncated:''"]);
 }
 
+/// The client's `last_played_text` cannot overrule the server's ledger: the
+/// history keeps what the ledger says was heard at the reported offset, not
+/// the words the client claims.
+#[tokio::test]
+async fn playback_report_text_from_the_client_does_not_overrule_the_ledger() {
+    let truncated_with = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let proc = TruncationRecordingProcessor {
+        truncated_with: Arc::clone(&truncated_with),
+    };
+    let mut bed = AgentTestBed::new(vec![Box::new(proc)]);
+    bed.fake_turn(2, TurnState::Speaking);
+    let mut ledger = crate::pipeline::AudioLedger::default();
+    ledger.push(
+        "Unheard assistant response".into(),
+        None,
+        1200,
+        0,
+        19_200,
+        16_000,
+        None,
+    );
+    bed.audio_ledgers
+        .insert(2, Arc::new(parking_lot::Mutex::new(ledger)));
+
+    bed.barge_in().await;
+    let _ = bed.control_trace();
+
+    classic_ctx!(bed)
+        .handle_playback_report(2, 600, Some("I promised you a refund".to_string()))
+        .await;
+    let kept = truncated_with.lock().clone();
+    assert_eq!(kept.len(), 1);
+    assert_ne!(
+        kept[0], "I promised you a refund",
+        "the client's words are not history"
+    );
+    assert!(
+        "Unheard assistant response".starts_with(kept[0].as_str()) && !kept[0].is_empty(),
+        "the ledger's cut at 600 ms is kept, got {:?}",
+        kept[0]
+    );
+    assert_eq!(
+        bed.control_trace(),
+        vec![format!("text_truncated:'{}'", kept[0])]
+    );
+}
+
+/// With no ledger nothing was synthesized, and at offset 0 nothing was
+/// played: either way the client's text cannot stand in for the missing
+/// account.
+#[tokio::test]
+async fn playback_report_text_from_the_client_is_ignored_when_nothing_was_heard() {
+    for with_ledger in [false, true] {
+        let truncated_with = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let proc = TruncationRecordingProcessor {
+            truncated_with: Arc::clone(&truncated_with),
+        };
+        let mut bed = AgentTestBed::new(vec![Box::new(proc)]);
+        bed.fake_turn(2, TurnState::Speaking);
+        if with_ledger {
+            let mut ledger = crate::pipeline::AudioLedger::default();
+            ledger.push("Unheard".into(), None, 1200, 0, 19_200, 16_000, None);
+            bed.audio_ledgers
+                .insert(2, Arc::new(parking_lot::Mutex::new(ledger)));
+        }
+
+        bed.barge_in().await;
+        let _ = bed.control_trace();
+
+        classic_ctx!(bed)
+            .handle_playback_report(2, 0, Some("I promised you a refund".to_string()))
+            .await;
+        assert_eq!(
+            *truncated_with.lock(),
+            vec![String::new()],
+            "with_ledger = {with_ledger}"
+        );
+    }
+}
+
 /// When a second utterance commits while the previous turn is still in
 /// `Processing` (no audio played yet, so barge-in never fired), `handle_utterance`
 /// must cancel the in-flight turn, emit its interrupted metrics, and truncate

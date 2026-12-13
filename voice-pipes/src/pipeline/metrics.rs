@@ -42,6 +42,14 @@ pub struct TurnMetricsSnapshot {
     /// Used for multi-turn synthesis-caller scenarios and dashboard display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm_response_text: Option<String>,
+    /// Values on this turn that cannot be true (a zero time-to-first-token
+    /// with tokens generated, a provider breakdown longer than its engine
+    /// span, stage waits that do not add up). Found when the snapshot is
+    /// built, so every consumer sees the same verdict and none charges the
+    /// impossible value to the next component. Empty when the numbers
+    /// agree; absent on the wire then, and on captures from before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measurement_faults: Vec<super::measurement::MeasurementFault>,
 }
 
 /// Who opened a turn.
@@ -972,6 +980,7 @@ impl TurnRecorder {
             initiator: TurnInitiator::default(),
             components: inner.components.clone(),
             llm_response_text,
+            measurement_faults: Vec::new(),
         }
     }
 

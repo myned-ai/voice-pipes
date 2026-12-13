@@ -759,6 +759,11 @@ impl<'s> ClassicSession<'s> {
     }
 
     /// The orchestration loop: one arm per event source, in priority order.
+    #[tracing::instrument(
+        name = "session",
+        skip_all,
+        fields(session_id = %self.link.session_id, kind = "classic")
+    )]
     pub(super) async fn run(&mut self) -> SessionEnd {
         loop {
             self.arm_idle();

@@ -1019,6 +1019,11 @@ impl<'s> RealtimeSession<'s> {
     }
 
     /// The bridge loop: one arm per event source, in priority order.
+    #[tracing::instrument(
+        name = "session",
+        skip_all,
+        fields(session_id = %self.link.session_id, kind = "realtime")
+    )]
     pub(super) async fn run(&mut self) -> SessionEnd {
         loop {
             let idle_deadline = self.provider.response_idle_deadline;
@@ -1676,6 +1681,11 @@ impl<'s> RealtimeSession<'s> {
 }
 
 /// Open the provider connection, telling the client if it cannot be opened.
+#[tracing::instrument(
+    name = "realtime_connect",
+    skip_all,
+    fields(session_id = %link.session_id, provider = %rt_cfg.provider)
+)]
 async fn connect(
     link: &Link,
     rt_cfg: &RealtimeProviderConfig,

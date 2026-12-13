@@ -49,7 +49,7 @@ Voice Pipes is an ultra-low-latency, modular conversational voice pipeline runti
    - One definition per metric name — start anchor, end anchor, and what is inside it (queue/lock wait, connect, prompt ingest, retries) — in `docs/reference/metrics-glossary.md`, the same for every provider.
    - Critical-path latency is measured by the engine at the trait seam with one clock for every provider; a provider-reported number is a breakdown that must fit inside that span, never a replacement for it.
    - Missing is `null`, never `0`. An impossible value is a measurement fault the report flags as such, not slowness charged to the next component.
-   - A new provider or metric ships with a conformance test whose deliberately slow fake (connect, prompt ingest, first chunk) proves the delay shows up in the metric.
+   - A new provider or metric ships with a conformance test that hands the SDK's helper (`voice_pipes_sdk::testing`) the real provider against a deliberately slow fake (connect, prompt ingest, first chunk) and proves the delay shows up in the metric. A helper handed a stand-in closure proves only the closure; `docs/extending/plugin-sdk.md` §9.1 says which plugins still do that.
    - After changing a pipeline or provider, check one real session report against its raw events before calling the work done.
 
 ---

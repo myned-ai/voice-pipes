@@ -79,6 +79,7 @@ A conformant server MUST produce exactly one **turn snapshot** per turn, with th
 | `initiator` | string | SHOULD | `"user"` (default; MAY be omitted on the wire when `"user"`) or `"agent"` (proactive greeting / `agent_say`). Agent-initiated turns have no user-utterance anchor and MUST be excluded from user-perceived critical-path latency percentiles. |
 | `components` | array | MUST | Per-component spans, in begin-time (== pipeline) order. |
 | `llm_response_text` | string | MAY | Response text accumulated this turn, when available. |
+| `measurement_faults` | array | SHOULD | Values on the turn that cannot be true, each `{rule, component, metric, value, bound?, detail}` with `rule` one of `zero_with_work`, `breakdown_exceeds_stage`, `stages_disagree`. Found by the server when the snapshot is built; omitted when empty. A consumer MUST treat the named metric as missing, not as slowness of the next component. |
 
 ### 3.2 Component span
 Each entry in `components` (`TurnComponentMetrics`):

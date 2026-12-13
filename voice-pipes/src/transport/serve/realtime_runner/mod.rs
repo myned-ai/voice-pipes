@@ -46,7 +46,9 @@ pub(super) async fn run_realtime_session_inner(
     };
     let _pump_cancel_on_exit = boot.pump_cancel.clone().drop_guard();
 
-    let mut session = match RealtimeSession::open(boot, state, proto).await {
+    // Boxed: the open future carries the connect span and the provider
+    // handshake state, too large to hold inline on the task's stack.
+    let mut session = match Box::pin(RealtimeSession::open(boot, state, proto)).await {
         Ok(session) => session,
         Err(outcome) => return outcome,
     };

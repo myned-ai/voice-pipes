@@ -40,7 +40,9 @@ fn whole_turn(utterance: &Utterance, t0: Instant) -> TurnMeasurements<'_> {
         tts_observed_rate: Some(16_000),
         tts_observed_channels: 1,
         tts_synthesis: Some(ms(250)),
-        tts_ttfb: Some(ms(180)),
+        // First fragment to first synthesised audio, as the engine
+        // measures it: the same 50 ms as `tts_wait_ms`.
+        tts_ttfb: Some(ms(50)),
         leading_silence_ms: Some(20),
         tts_chars: Some(11),
         first_tts_audio_instant: Some(t0 + ms(150)),
@@ -84,12 +86,59 @@ fn the_stages_of_a_whole_turn_add_up_to_the_wait_for_first_audio() {
     assert_eq!(tts.extras["output_wait_ms"], 30.0);
     assert_eq!(tts.extras["commit_to_first_audio_ms"], 180.0);
     // Leading silence is added to the first byte to say when it was heard.
-    assert_eq!(tts.extras["tts_audible_ttfb_ms"], 200);
+    assert_eq!(tts.extras["ttfb_ms"], 50);
+    assert_eq!(tts.extras["tts_audible_ttfb_ms"], 70);
     // One second of audio synthesised in 250 ms.
     assert_eq!(tts.extras["audio_duration_ms"], 1000);
     assert_eq!(tts.extras["rtf"], 0.25);
     // The synthesis span runs from the first fragment to the last audio.
     assert_eq!((tts.started_at_ms, tts.finished_at_ms), (100, Some(400)));
+}
+
+/// A turn whose numbers agree carries no measurement fault, and the field
+/// stays off the wire.
+#[test]
+fn a_consistent_turn_carries_no_measurement_fault() {
+    let utterance = spoken();
+    let snapshot = assemble(whole_turn(&utterance, Instant::now()));
+    assert!(
+        snapshot.measurement_faults.is_empty(),
+        "{:?}",
+        snapshot.measurement_faults
+    );
+    let json = serde_json::to_value(&snapshot).expect("serialises");
+    assert!(json.get("measurement_faults").is_none());
+}
+
+/// A provider that reports a first token later than the engine saw the
+/// first fragment is flagged on the record itself, where every consumer
+/// reads it, in place of the report blaming synthesis for the gap.
+#[test]
+fn a_provider_ttft_past_the_engine_span_is_a_fault_on_the_record() {
+    let utterance = spoken();
+    let mut measured = whole_turn(&utterance, Instant::now());
+    // The engine's wait to the first fragment is 100 ms; the provider
+    // claims its first token took 900 ms.
+    measured.ttft = Some((ms(900), ms(900), true));
+    let snapshot = assemble(measured);
+
+    assert_eq!(
+        snapshot.measurement_faults.len(),
+        1,
+        "{:?}",
+        snapshot.measurement_faults
+    );
+    let fault = &snapshot.measurement_faults[0];
+    assert_eq!(fault.rule, "breakdown_exceeds_stage");
+    assert_eq!(fault.component, "llm");
+    assert_eq!(fault.metric, "ttft_ms");
+    assert_eq!(fault.value, 900.0);
+    assert_eq!(fault.bound, Some(100.0));
+    let json = serde_json::to_value(&snapshot).expect("serialises");
+    assert_eq!(
+        json["measurement_faults"][0]["rule"],
+        "breakdown_exceeds_stage"
+    );
 }
 
 /// Recognition is reported as it was measured upstream, with where its

@@ -253,10 +253,10 @@ impl RealtimeSessionContext<'_> {
         let audio_ms_now = turn.estimated_text_ms;
         let turn_audio_ms = audio_ms_now.saturating_sub(turn.start_audio_ms);
 
-        // Advance virtual offset based on character length at a natural speaking rate (15 chars/second)
-        let char_count = text.chars().count() as u64;
-        let delta_duration_ms = (char_count * 1000) / 15;
-        turn.estimated_text_ms = turn.estimated_text_ms.saturating_add(delta_duration_ms);
+        // Advance the virtual offset by the delta's estimated speaking time.
+        turn.estimated_text_ms = turn
+            .estimated_text_ms
+            .saturating_add(super::super::turn::estimated_speech_ms(&text));
 
         turn.assistant_text.push_str(&text);
         turn.text_timeline

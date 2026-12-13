@@ -120,6 +120,11 @@ impl std::fmt::Debug for TurnContext {
 /// Process a single utterance through LLM -> TTS, streaming audio chunks
 /// to `audio_tx`.  Returns timing metrics.  Returns when generation is
 /// complete or when `cancel` is triggered (user interruption).
+#[tracing::instrument(
+    name = "turn",
+    skip_all,
+    fields(utterance_id = utterance.utterance_id, source = ?utterance.source)
+)]
 pub async fn process_utterance(
     utterance: &Utterance,
     audio_tx: mpsc::Sender<AudioChunk>,
@@ -878,6 +883,11 @@ pub async fn process_utterance(
 /// failure (retries exhausted or token already forwarded), or `Ok(())`
 /// when cancelled mid-attempt or when the downstream `frag_tx` was
 /// dropped.
+#[tracing::instrument(
+    name = "llm_chain",
+    skip_all,
+    fields(max_retries, context_mode, chars = text.len())
+)]
 pub(super) async fn run_llm_chain_with_retry(
     processors: Arc<Vec<Box<dyn TextProcessor>>>,
     text: String,

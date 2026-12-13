@@ -201,8 +201,7 @@ pub(crate) struct RealtimeTurn {
     /// Snapshots of `(cumulative_audio_ms, assistant_text.len())`
     /// captured at every text-delta arrival. Used to recover the
     /// "what was actually heard" prefix from a `PlaybackReport`'s
-    /// `last_played_offset_ms` when the client doesn't echo
-    /// `last_played_text` itself. Sorted by `audio_ms` (deltas are
+    /// `last_played_offset_ms`. Sorted by `audio_ms` (deltas are
     /// monotonic).
     pub text_timeline: Vec<(u64, usize)>,
     /// Monotonic per-turn counter used as `fragment_idx` when we
@@ -257,6 +256,13 @@ pub(crate) struct AlignedWord {
 
 /// Word-exact "what was heard" truncation from provider alignment.
 ///
+/// How long `text` takes to speak at a natural rate (15 characters a second),
+/// for placing transcript deltas that carry no timing of their own.
+pub(crate) fn estimated_speech_ms(text: &str) -> u64 {
+    const CHARS_PER_SECOND: u64 = 15;
+    text.chars().count() as u64 * 1000 / CHARS_PER_SECOND
+}
+
 /// Walks `words` (whose concatenated text matches `full_text` modulo
 /// whitespace — verified live for `ElevenLabs`, guarded here), advancing
 /// a byte cursor through `full_text`, and cuts after the last word
@@ -342,6 +348,14 @@ impl RealtimeTurn {
         }
     }
 
+    /// Estimated audio offset at which the last text delta finishes playing.
+    fn last_delta_end_ms(&self) -> Option<u64> {
+        let (&(start_ms, end), earlier) = self.text_timeline.split_last()?;
+        let begin = earlier.last().map_or(0, |&(_, len)| len);
+        let delta = self.assistant_text.get(begin..end)?;
+        Some(start_ms.saturating_add(estimated_speech_ms(delta)))
+    }
+
     /// Best-effort: given the audio offset the client actually played
     /// (in ms), return the prefix of `assistant_text` that had been
     /// emitted by that moment. Trims to a whitespace boundary when
@@ -372,6 +386,11 @@ impl RealtimeTurn {
             .map_or(0, |&(_, chars)| chars)
             .min(self.assistant_text.len());
         let prefix = &self.assistant_text[..len];
+        // Past the estimated end of the last delta the whole text was heard:
+        // there is no cut to snap, and snapping would drop its last word.
+        if self.last_delta_end_ms().is_some_and(|end| played_ms >= end) {
+            return prefix.trim_end().to_string();
+        }
         // Snap to the last whitespace inside the prefix so we don't
         // chop a word in half. Falls through to the raw prefix when
         // the played span contains no whitespace (very short turn).
@@ -483,6 +502,7 @@ impl RealtimeTurn {
         let mut components = vec![component];
         components.extend(self.output.finish());
         components.extend(self.chain.components());
+        let measurement_faults = crate::pipeline::measurement::measurement_faults(&components);
 
         TurnMetricsSnapshot {
             utterance_id: self.utterance_id,
@@ -495,6 +515,7 @@ impl RealtimeTurn {
             } else {
                 Some(self.assistant_text)
             },
+            measurement_faults,
         }
     }
 }

@@ -1250,6 +1250,100 @@ fn the_span_rule_sees_each_spelling() {
     }
 }
 
+/// The serving path's units of work: the functions whose spans a trace of
+/// a live session is made of. Each must carry `#[instrument]` so the OTLP
+/// exporter has a session, a turn and its stages to export, not only the
+/// CLI commands' spans.
+const SERVING_SPANS: &[(&str, &str)] = &[
+    ("voice-pipes/src/transport/serve/runner/session.rs", "run"),
+    (
+        "voice-pipes/src/transport/serve/realtime_runner/session.rs",
+        "run",
+    ),
+    (
+        "voice-pipes/src/transport/serve/realtime_runner/session.rs",
+        "connect",
+    ),
+    (
+        "voice-pipes/src/pipeline/orchestrate.rs",
+        "process_utterance",
+    ),
+    (
+        "voice-pipes/src/pipeline/orchestrate.rs",
+        "run_llm_chain_with_retry",
+    ),
+    ("voice-pipes/src/pipeline/stt.rs", "stt_task"),
+    ("voice-pipes/src/pipeline/llm.rs", "llm_task"),
+    ("voice-pipes/src/pipeline/tts.rs", "tts_task"),
+];
+
+/// The names of the functions and methods in `file` that carry an
+/// `#[instrument]` attribute.
+fn instrumented_functions(file: &syn::File) -> BTreeSet<String> {
+    struct Found(BTreeSet<String>);
+    fn instruments(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|a| {
+            a.path()
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "instrument")
+        })
+    }
+    impl Visit<'_> for Found {
+        fn visit_item_fn(&mut self, i: &syn::ItemFn) {
+            if instruments(&i.attrs) {
+                self.0.insert(i.sig.ident.to_string());
+            }
+            syn::visit::visit_item_fn(self, i);
+        }
+        fn visit_impl_item_fn(&mut self, i: &syn::ImplItemFn) {
+            if instruments(&i.attrs) {
+                self.0.insert(i.sig.ident.to_string());
+            }
+            syn::visit::visit_impl_item_fn(self, i);
+        }
+    }
+    let mut found = Found(BTreeSet::new());
+    found.visit_file(file);
+    found.0
+}
+
+/// A trace of a live session has a span per session, per turn and per
+/// stage: the serving-path functions listed in `SERVING_SPANS` carry
+/// `#[instrument]`. Without them the OTLP exporter has nothing from a
+/// serving worker to export.
+#[test]
+fn the_serving_path_is_traced() {
+    let mut missing = Vec::new();
+    for (rel, name) in SERVING_SPANS {
+        let path = root().join(rel);
+        let names = instrumented_functions(&parse(&read(&path), &path));
+        if !names.contains(*name) {
+            missing.push(format!("{rel}: {name}"));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "serving-path functions without #[instrument]; add one with skip_all and named fields:\n{}",
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn the_tracing_rule_reads_attributes_on_functions_and_methods() {
+    let src = "#[tracing::instrument(skip_all)] fn a() {}\n\
+               fn b() {}\n\
+               impl X { #[instrument(skip_all, fields(id = 1))] fn c(&self) {} fn d(&self) {} }";
+    let names = instrumented_functions(&syntax(src));
+    assert_eq!(
+        names,
+        ["a", "c"]
+            .into_iter()
+            .map(String::from)
+            .collect::<BTreeSet<_>>()
+    );
+}
+
 /// Names that hold what a person said or will hear, or what a vendor sent
 /// back: a field or a format argument by one of these names (or ending in
 /// `_` and one of them) puts that payload in a log line.
@@ -2695,18 +2789,80 @@ fn the_length_rule_counts_code_lines_in_every_kind_of_function() {
 /// metric conformance requirement (§4.7, M5).
 const CONFORMANCE_HELPERS: &[&str] = &[
     "assert_stt_metrics_conformance",
-    "assert_tts_metrics_conformance",
+    "assert_tts_first_frame_conformance",
     "assert_llm_metrics_conformance",
-    "assert_vad_metrics_conformance",
+    "assert_vad_backend_conformance",
+    "assert_turn_detector_metrics_conformance",
     "assert_filter_metrics_conformance",
     "assert_s2s_metrics_conformance",
-    "assert_transport_metrics_conformance",
+    "assert_codec_roundtrip_conformance",
+    "assert_dialect_mark_conformance",
     "two_utterances_on_one_stream",
     "back_to_back_utterances_stay_apart",
 ];
 
+/// The names of the conformance helpers `file` defines itself. A provider
+/// that writes its own `assert_*_conformance` checks what it chose to,
+/// not what the SDK's helper checks; the rule refuses it.
+fn locally_defined_helpers(file: &syn::File) -> Vec<String> {
+    struct Defs(Vec<String>);
+    impl Visit<'_> for Defs {
+        fn visit_item_fn(&mut self, i: &syn::ItemFn) {
+            let name = i.sig.ident.to_string();
+            if CONFORMANCE_HELPERS.contains(&name.as_str()) {
+                self.0.push(name);
+            }
+            syn::visit::visit_item_fn(self, i);
+        }
+    }
+    let mut defs = Defs(Vec::new());
+    defs.visit_file(file);
+    defs.0
+}
+
+/// Whether a `use` item in `file` brings `voice_pipes_sdk::testing` (or a
+/// name from it) into scope.
+fn imports_sdk_testing(file: &syn::File) -> bool {
+    fn walk(tree: &syn::UseTree, path: &mut Vec<String>) -> bool {
+        match tree {
+            syn::UseTree::Path(p) => {
+                path.push(p.ident.to_string());
+                let hit = walk(&p.tree, path);
+                path.pop();
+                hit
+            }
+            syn::UseTree::Name(n) => {
+                path.push(n.ident.to_string());
+                let hit = path.first().is_some_and(|f| f == "voice_pipes_sdk")
+                    && path.iter().any(|s| s == "testing");
+                path.pop();
+                hit
+            }
+            syn::UseTree::Rename(r) => {
+                path.push(r.ident.to_string());
+                let hit = path.first().is_some_and(|f| f == "voice_pipes_sdk")
+                    && path.iter().any(|s| s == "testing");
+                path.pop();
+                hit
+            }
+            syn::UseTree::Glob(_) => {
+                path.first().is_some_and(|f| f == "voice_pipes_sdk")
+                    && path.iter().any(|s| s == "testing")
+            }
+            syn::UseTree::Group(g) => g.items.iter().any(|t| walk(t, path)),
+        }
+    }
+    file.items.iter().any(|item| match item {
+        syn::Item::Use(u) => walk(&u.tree, &mut Vec::new()),
+        _ => false,
+    })
+}
+
+/// Whether `file` calls an SDK conformance helper as the SDK's: through a
+/// `voice_pipes_sdk::testing::` path, or by a name it imported from there.
 fn calls_conformance_helper(file: &syn::File) -> bool {
     struct Visitor {
+        imported: bool,
         found: bool,
     }
     impl Visit<'_> for Visitor {
@@ -2715,39 +2871,55 @@ fn calls_conformance_helper(file: &syn::File) -> bool {
                 && let Some(seg) = p.path.segments.last()
                 && CONFORMANCE_HELPERS.iter().any(|h| seg.ident == *h)
             {
-                self.found = true;
-                return;
+                let qualified = p
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|f| f.ident == "voice_pipes_sdk" || f.ident == "testing");
+                if qualified || self.imported {
+                    self.found = true;
+                    return;
+                }
             }
             syn::visit::visit_expr_call(self, i);
         }
     }
-    let mut v = Visitor { found: false };
+    let mut v = Visitor {
+        imported: imports_sdk_testing(file),
+        found: false,
+    };
     v.visit_file(file);
     v.found
 }
 
-/// Why `provider` does not run a metrics conformance helper, if it does not.
 fn provider_conformance_problems(p: &str, files: &[PathBuf]) -> Vec<String> {
-    let runs_helper = files.iter().any(|file| {
-        let text = read(file);
-        if let Ok(syntax) = syn::parse_file(&text) {
-            calls_conformance_helper(&syntax)
-        } else {
-            false
+    let mut problems = Vec::new();
+    let mut runs_helper = false;
+    for file in files {
+        let Ok(syntax) = syn::parse_file(&read(file)) else {
+            continue;
+        };
+        for name in locally_defined_helpers(&syntax) {
+            problems.push(format!(
+                "{p}: {} defines its own `{name}`; the check is the SDK's, `voice_pipes_sdk::testing::{name}`",
+                file.display()
+            ));
         }
-    });
-    if runs_helper {
-        Vec::new()
-    } else {
-        vec![format!(
-            "{p} does not run a metrics conformance helper (assert_*_metrics_conformance)"
-        )]
+        runs_helper |= calls_conformance_helper(&syntax);
     }
+    if !runs_helper {
+        problems.push(format!(
+            "{p} does not run a metrics conformance helper (voice_pipes_sdk::testing::assert_*_conformance)"
+        ));
+    }
+    problems
 }
 
-/// Every provider crate runs at least one metrics conformance helper from
-/// `voice_pipes_sdk::testing`, proving that its metric breakdowns reflect
-/// delays and respect invariants (§4.7, M5).
+/// Every provider crate runs at least one metrics conformance helper, and
+/// it is the SDK's: called through `voice_pipes_sdk::testing`, never a
+/// function of the same name the crate wrote itself (§4.7, M5). What the
+/// helper proves depends on what the crate hands it; see
+/// `docs/extending/plugin-sdk.md` §9.1.
 #[test]
 fn every_provider_runs_the_metrics_conformance_helper() {
     for p in providers() {
@@ -2761,10 +2933,31 @@ fn the_metrics_conformance_rule_catches_a_provider_without_the_check() {
     let without = syntax("fn dummy_test() { assert!(true); }");
     assert!(!calls_conformance_helper(&without));
 
-    let with = syntax(
-        "fn conformance_test() { assert_stt_metrics_conformance(|| async {}, vec![], 16000, Duration::ZERO); }",
+    let qualified = syntax(
+        "fn t() { voice_pipes_sdk::testing::assert_stt_metrics_conformance(|| async {}, vec![], 16000, Duration::ZERO); }",
     );
-    assert!(calls_conformance_helper(&with));
+    assert!(calls_conformance_helper(&qualified));
+
+    let imported = syntax(
+        "use voice_pipes_sdk::testing::assert_stt_metrics_conformance;\n\
+         fn t() { assert_stt_metrics_conformance(|| async {}, vec![], 16000, Duration::ZERO); }",
+    );
+    assert!(calls_conformance_helper(&imported));
+
+    // A bare call with no import is a function of the crate's own.
+    let bare = syntax(
+        "fn t() { assert_stt_metrics_conformance(|| async {}, vec![], 16000, Duration::ZERO); }",
+    );
+    assert!(!calls_conformance_helper(&bare));
+
+    let own = syntax(
+        "fn assert_tts_first_frame_conformance(x: u8) {}\n\
+         fn t() { assert_tts_first_frame_conformance(1); }",
+    );
+    assert_eq!(
+        locally_defined_helpers(&own),
+        vec!["assert_tts_first_frame_conformance".to_string()]
+    );
 
     let problems = provider_conformance_problems("voice-pipes-stt-dummy", &[]);
     assert_reports(&problems, "does not run a metrics conformance helper");
@@ -2797,7 +2990,7 @@ fn conformance_helpers_called(file: &syn::File) -> BTreeSet<String> {
 /// providers in all but the crate they live in.
 const ENGINE_CONFORMANCE_HELPERS: &[&str] = &[
     "assert_stt_metrics_conformance",
-    "assert_tts_metrics_conformance",
+    "assert_tts_first_frame_conformance",
     "assert_llm_metrics_conformance",
 ];
 
@@ -2825,7 +3018,7 @@ fn the_engines_grpc_clients_run_the_metrics_conformance_helpers() {
 #[test]
 fn the_engine_conformance_rule_catches_a_missing_helper() {
     let only_tts = conformance_helpers_called(&syntax(
-        "fn t() { assert_tts_metrics_conformance(|tx, c| async {}, Duration::ZERO); }",
+        "fn t() { voice_pipes_sdk::testing::assert_tts_first_frame_conformance(|tx, c| async {}, Duration::ZERO, Duration::ZERO); }",
     ));
     let problems = engine_conformance_problems(&only_tts);
     assert_eq!(problems.len(), 2, "{problems:?}");

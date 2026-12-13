@@ -193,13 +193,12 @@ impl RealtimeSessionContext<'_> {
         if take {
             // Resolve the played text from the (still-present) pending
             // interruption via the engine seam *before* taking ownership of
-            // it below. The client's own report wins when it is non-empty.
-            let final_text = match last_played_text {
-                Some(t) if !t.is_empty() => t,
-                _ => self
-                    .resolve_played_text(utterance_id, last_played_offset_ms)
-                    .unwrap_or_default(),
-            };
+            // it below. The engine's own alignment is the only authority; the
+            // client's text is never used, so a client cannot rewrite what
+            // the agent said.
+            let final_text = self
+                .resolve_played_text(utterance_id, last_played_offset_ms)
+                .unwrap_or_default();
 
             let Some(mut p) = self.pending_interruption.take() else {
                 return Ok(());

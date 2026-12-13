@@ -415,6 +415,62 @@ impl ClassicSessionContext<'_> {
         self.tracker.playback_health = Some(health);
     }
 
+    /// The text the user heard by `offset_ms` of `utterance_id`.
+    ///
+    /// The server's own ledger is the only authority: it knows what audio it
+    /// sent and which words that audio carried. No ledger, or nothing played
+    /// of it, means nothing was heard. The client's `last_played_text` never
+    /// reaches the history; otherwise a client could put words the agent never
+    /// said into it, or take back ones it did.
+    fn heard_text(&self, utterance_id: u32, offset_ms: u32, claimed: Option<&str>) -> String {
+        let heard = self
+            .resolve_played_text(utterance_id, offset_ms)
+            .unwrap_or_default();
+        if let Some(claimed) = claimed.filter(|t| !t.is_empty() && *t != heard) {
+            debug!(
+                session_id = %self.session_id,
+                utterance_id,
+                claimed_len = claimed.len(),
+                ledger_len = heard.len(),
+                "client's last_played_text differs from the ledger; the ledger wins"
+            );
+        }
+        heard
+    }
+
+    /// Cut the conversation history of `utterance_id` to `played_text`, and
+    /// tell the client and the session record what was kept.
+    async fn truncate_to_heard(&self, utterance_id: u32, played_ms: u32, played_text: &str) {
+        for proc in self.session_processors.iter() {
+            if let Some(original) = proc.truncate_history(played_text) {
+                info!(
+                    session_id = %self.session_id,
+                    utterance_id,
+                    original_len = original.len(),
+                    retained_len = played_text.len(),
+                    "truncated conversation history via playback report"
+                );
+                let _ = self.pe_tx.send(PipelineEvent::HistoryModified {
+                    modification: HistoryModification {
+                        utterance_id,
+                        original_text: original,
+                        retained_text: played_text.to_string(),
+                        method: TruncationMethod::PlaybackReport,
+                        played_ms: Some(played_ms),
+                    },
+                });
+                let _ = self
+                    .out_tx
+                    .send(ServerMessage::Control(ServerControl::TextTruncated {
+                        utterance_id,
+                        final_text: played_text.to_string(),
+                    }))
+                    .await;
+                break;
+            }
+        }
+    }
+
     pub(crate) async fn handle_playback_report(
         &mut self,
         utterance_id: u32,
@@ -460,39 +516,14 @@ impl ClassicSessionContext<'_> {
             "received playback report from client"
         );
 
-        let played_text = last_played_text
-            .filter(|t| !t.is_empty())
-            .or_else(|| self.resolve_played_text(utterance_id, last_played_offset_ms))
-            .unwrap_or_default();
+        let played_text = self.heard_text(
+            utterance_id,
+            last_played_offset_ms,
+            last_played_text.as_deref(),
+        );
 
-        for proc in self.session_processors.iter() {
-            if let Some(original) = proc.truncate_history(&played_text) {
-                info!(
-                    session_id = %self.session_id,
-                    utterance_id,
-                    original_len = original.len(),
-                    retained_len = played_text.len(),
-                    "truncated conversation history via playback report"
-                );
-                let _ = self.pe_tx.send(PipelineEvent::HistoryModified {
-                    modification: HistoryModification {
-                        utterance_id,
-                        original_text: original,
-                        retained_text: played_text.clone(),
-                        method: TruncationMethod::PlaybackReport,
-                        played_ms: Some(last_played_offset_ms),
-                    },
-                });
-                let _ = self
-                    .out_tx
-                    .send(ServerMessage::Control(ServerControl::TextTruncated {
-                        utterance_id,
-                        final_text: played_text.clone(),
-                    }))
-                    .await;
-                break;
-            }
-        }
+        self.truncate_to_heard(utterance_id, last_played_offset_ms, &played_text)
+            .await;
 
         let mut barge_in_rtt_ms = None;
         if let Some(sent_at) = self.barge_in_sent_at.take() {
