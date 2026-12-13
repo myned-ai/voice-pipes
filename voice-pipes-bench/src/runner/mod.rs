@@ -30,6 +30,8 @@ mod barge_in;
 mod collect;
 mod conversation;
 mod gym;
+mod interrupt_watch;
+mod playback;
 mod summary;
 mod synthetic_caller;
 mod tts_only;
@@ -39,6 +41,8 @@ use self::barge_in::*;
 use self::collect::*;
 use self::conversation::*;
 use self::gym::*;
+use self::interrupt_watch::*;
+use self::playback::*;
 use self::summary::*;
 use self::synthetic_caller::*;
 use self::tts_only::*;
@@ -73,6 +77,8 @@ pub struct RunnerConfig {
     /// When non-empty, supersedes `tts_scorer` and records per-judge scores
     /// plus median consensus WER/CER.
     pub tts_scorers: Option<crate::scoring::ScorerRegistry>,
+    /// Optional judge of interruption reactions word overlap leaves unclear.
+    pub reaction_judge: Option<Arc<dyn crate::reaction::ReactionJudge>>,
     /// Optional live progress bus & cancellation handle for SSE streaming.
     pub progress: Option<Arc<crate::progress::ActiveRunHandle>>,
 }
@@ -88,6 +94,10 @@ impl std::fmt::Debug for RunnerConfig {
             .field("target_worker_id", &self.target_worker_id)
             .field("tts_scorer", &self.tts_scorer.as_ref().map(|_| "<scorer>"))
             .field("tts_scorers", &self.tts_scorers)
+            .field(
+                "reaction_judge",
+                &self.reaction_judge.as_ref().map(|_| "<judge>"),
+            )
             .field("progress", &self.progress.as_ref().map(|_| "<progress>"))
             .finish()
     }
@@ -104,6 +114,7 @@ impl Default for RunnerConfig {
             target_worker_id: None,
             tts_scorer: None,
             tts_scorers: None,
+            reaction_judge: None,
             progress: None,
         }
     }
@@ -711,10 +722,11 @@ async fn run_scenario(
     match &scenario.input {
         ScenarioInput::TtsOnlyCorpus { entries } => {
             // TTS-only corpora bypass the audio-injection pipeline
-            // entirely: each entry drives one rep against the variant's
-            // TTS provider directly, sharing a single WebSocket so
-            // cold-start tracking is meaningful.
-            return run_tts_only_scenario(ws_url, variant, scenario, entries, config).await;
+            // entirely: each entry is spoken by the variant's TTS provider
+            // once per repetition, sharing a single WebSocket so cold-start
+            // tracking is meaningful.
+            return run_tts_only_scenario(ws_url, variant, scenario, entries, repetitions, config)
+                .await;
         }
         ScenarioInput::Conversation { turns } => {
             return run_conversation_scenario(ws_url, experiment_id, scenario, turns, config).await;

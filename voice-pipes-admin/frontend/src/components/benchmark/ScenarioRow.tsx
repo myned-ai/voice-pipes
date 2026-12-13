@@ -197,6 +197,9 @@ export default function ScenarioRow({ scenario, defaultExpanded = false }: Props
                 {scenario.expected.follow_up_must_not_mention && scenario.expected.follow_up_must_not_mention.length > 0 && (
                   <ExpectedField label="follow_up_must_not_mention" value={JSON.stringify(scenario.expected.follow_up_must_not_mention)} isDark={isDark} />
                 )}
+                {scenario.expected.after_interrupt && scenario.expected.after_interrupt.length > 0 && (
+                  <ExpectedField label="after_interrupt" value={scenario.expected.after_interrupt.join(' or ')} isDark={isDark} />
+                )}
                 {scenario.expected.min_completed_turns != null && (
                   <ExpectedField label="min_completed_turns" value={String(scenario.expected.min_completed_turns)} isDark={isDark} />
                 )}

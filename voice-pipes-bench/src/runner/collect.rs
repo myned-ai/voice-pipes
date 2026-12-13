@@ -7,6 +7,10 @@ use super::*;
 /// envelope after the turn already completed via a state/audio signal.
 const TURN_METRICS_GRACE: Duration = Duration::from_millis(500);
 
+/// Longest silence between two frames of one reply: the engine sends a chunk
+/// as long as it is, so a long sentence leaves a long gap.
+const AUDIO_TAIL: Duration = Duration::from_secs(10);
+
 // ── Messages collected from one WebSocket session ───────────
 
 pub(super) struct RunOutcome {
@@ -40,6 +44,8 @@ pub(super) struct RunOutcome {
     /// turn (that would revive the phantom-turn class); the
     /// conversation runner counts them against `expect_followups`.
     pub(super) agent_snapshots: Vec<voice_pipes::pipeline::TurnMetricsSnapshot>,
+    /// The agent's last captioned utterance, to acknowledge its playback.
+    pub(super) utterance_id: Option<u32>,
 }
 
 // ── Lightweight JSON envelope (matches wire.rs JsonEnvelope) ─
@@ -79,6 +85,7 @@ where
 
     let mut response_parts: Vec<String> = Vec::new();
     let mut captions_seen = CaptionsSeen::default();
+    let mut audio = ReplyAudio::default();
     let mut turn_metrics: Option<voice_pipes::pipeline::TurnMetricsSnapshot> = None;
     // A pipeline turn is only fully demarcated when we have seen BOTH
     // the `turn_metrics` control envelope (LLM/TTS book-keeping flushed)
@@ -144,6 +151,7 @@ where
                         }
                     }
                     "audio_meta" => {
+                        audio.on_caption(&env.payload);
                         // In audio-bridge mode the pipeline LLM response text
                         // arrives as audio_meta envelopes alongside TTS audio
                         // frames: per-fragment `text` (caption) and final
@@ -227,7 +235,7 @@ where
                             {
                                 warn!(error = %e, "caller push_audio failed");
                             }
-                            if header.is_end_of_response() {
+                            if header.is_end_of_utterance() || header.is_end_of_response() {
                                 audio_terminal_seen = true;
                             }
                         }
@@ -279,6 +287,10 @@ where
     }
 
     let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+    let reply_utterance = turn_metrics
+        .as_ref()
+        .map(|tm| tm.utterance_id)
+        .or(audio.utterance);
     let e2e_ms = turn_metrics
         .as_ref()
         .map(|tm| tm.total_ms as f64)
@@ -290,7 +302,7 @@ where
         response_text: if response_parts.is_empty() {
             None
         } else {
-            Some(response_parts.join(""))
+            Some(join_reply(&response_parts))
         },
         e2e_latency_ms: e2e_ms,
         ttft_ms: turn_metrics
@@ -316,6 +328,7 @@ where
         // end-of-turn metrics.
         turn_metrics_seen,
         agent_snapshots,
+        utterance_id: reply_utterance,
     })
 }
 
@@ -335,6 +348,7 @@ where
     let mut stt_parts: Vec<String> = Vec::new();
     let mut response_parts: Vec<String> = Vec::new();
     let mut captions_seen = CaptionsSeen::default();
+    let mut audio = ReplyAudio::default();
     let mut turn_metrics: Option<voice_pipes::pipeline::TurnMetricsSnapshot> = None;
     let mut agent_snapshots: Vec<voice_pipes::pipeline::TurnMetricsSnapshot> = Vec::new();
     let mut injection_done = is_text_only;
@@ -420,6 +434,7 @@ where
                             }
                         }
                         "audio_meta" => {
+                            audio.on_caption(&env.payload);
                             // When TTS is enabled the LLM response text only
                             // surfaces as `audio_meta` captions alongside the
                             // binary TTS frames -- a plain `message` envelope
@@ -526,6 +541,7 @@ where
                 // may not emit a final text/control marker for the turn.
                 // Honor end-of-response on binary frames so we don't sit
                 // until settle_timeout and report inflated wall latency.
+                audio.on_audio(&bytes);
                 if let Ok((header, _payload)) = BinaryHeader::decode(&bytes)
                     && header.msg_type == voice_pipes::transport::wire::MSG_TYPE_AUDIO_PCM_I16
                     && header.is_end_of_response()
@@ -549,8 +565,16 @@ where
         }
 
         if pipeline_done && injection_done {
-            if turn_metrics.is_some() {
+            if turn_metrics
+                .as_ref()
+                .is_some_and(|tm| tm.interrupted || audio.delivered(Some(tm.utterance_id)))
+            {
                 break;
+            }
+            if turn_metrics.is_some() && audio.in_flight() {
+                // The rest of the reply is on its way.
+                metrics_grace = None;
+                continue;
             }
             match metrics_grace {
                 None => metrics_grace = Some(Instant::now() + TURN_METRICS_GRACE),
@@ -561,6 +585,10 @@ where
     }
 
     let wall_ms = wall_start.elapsed().as_secs_f64() * 1000.0;
+    let reply_utterance = turn_metrics
+        .as_ref()
+        .map(|tm| tm.utterance_id)
+        .or(audio.utterance);
 
     // Prefer server-reported TurnMetrics for latency; fall back to wall-clock.
     let e2e_ms = turn_metrics
@@ -646,7 +674,7 @@ where
             if response_parts.is_empty() {
                 None
             } else {
-                Some(response_parts.join(""))
+                Some(join_reply(&response_parts))
             }
         });
 
@@ -677,6 +705,7 @@ where
         // Real end-of-turn signal, not the wall-clock-backed e2e_ms.
         turn_metrics_seen: turn_metrics.is_some(),
         agent_snapshots,
+        utterance_id: reply_utterance,
     })
 }
 
@@ -688,6 +717,8 @@ pub(super) struct FollowupOutcome {
     pub(super) seen: u32,
     /// Assistant text streamed during the window (the spoken follow-ups).
     pub(super) text: Option<String>,
+    /// The last of those utterances, to acknowledge its playback.
+    pub(super) utterance_id: Option<u32>,
 }
 
 /// Wait for `count` agent-initiated turns (idle prompts, filler
@@ -704,9 +735,14 @@ where
 {
     let mut seen = 0u32;
     let mut parts: Vec<String> = Vec::new();
-    let deadline = Instant::now() + window;
+    let mut audio = ReplyAudio::default();
+    let mut captions: Vec<String> = Vec::new();
+    let mut captions_seen = CaptionsSeen::default();
+    let mut deadline = Instant::now() + window;
 
-    while seen < count {
+    // Its audio and captions follow a turn's metrics.
+    let mut last_turn: Option<u32> = None;
+    while seen < count || !audio.delivered(last_turn) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -728,6 +764,14 @@ where
                         }
                         if let Some(t) = env.payload.get("text").and_then(|v| v.as_str()) {
                             parts.push(t.to_string());
+                        }
+                    }
+                    "audio_meta" => {
+                        audio.on_caption(&env.payload);
+                        if let Some(t) = env.payload.get("text").and_then(|v| v.as_str())
+                            && !captions_seen.is_repeat(&env.payload)
+                        {
+                            captions.push(t.to_string());
                         }
                     }
                     "control" => {
@@ -752,23 +796,89 @@ where
                                 );
                                 seen += 1;
                             }
+                            last_turn = env.payload.get("snapshot").and_then(utterance_id);
+                            if seen >= count {
+                                let tail = if audio.in_flight() {
+                                    AUDIO_TAIL
+                                } else {
+                                    TURN_METRICS_GRACE
+                                };
+                                deadline = Instant::now() + tail;
+                            }
                         }
                     }
                     _ => {}
                 }
             }
+            Ok(Some(Ok(Message::Binary(bytes)))) => audio.on_audio(&bytes),
             Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => break,
             Ok(Some(Ok(_))) => {}
         }
+        if seen >= count && audio.in_flight() {
+            deadline = deadline.max(Instant::now() + AUDIO_TAIL);
+        }
     }
 
+    if parts.is_empty() {
+        parts = captions;
+    }
     FollowupOutcome {
         seen,
         text: if parts.is_empty() {
             None
         } else {
-            Some(parts.join(""))
+            Some(join_reply(&parts))
         },
+        utterance_id: last_turn.or(audio.utterance),
+    }
+}
+
+/// Join the pieces of a reply. Provider deltas bring their own spaces; the
+/// captions of the cascade are whole sentences without one.
+pub(super) fn join_reply(parts: &[String]) -> String {
+    let deltas = parts.iter().any(|p| p.trim() != p);
+    parts.join(if deltas { "" } else { " " })
+}
+
+/// Whether the audio of a reply has been delivered.
+///
+/// The engine paces audio and lets control messages overtake it, so a turn's
+/// `turn_metrics` arrives before most of its captions and audio. A client that
+/// moves on at the metrics cuts the reply off and loses its text.
+#[derive(Default)]
+struct ReplyAudio {
+    utterance: Option<u32>,
+    started: bool,
+    ended: bool,
+}
+
+impl ReplyAudio {
+    fn on_caption(&mut self, payload: &serde_json::Value) {
+        let id = utterance_id(payload);
+        if id.is_some() && id != self.utterance {
+            *self = Self {
+                utterance: id,
+                ..Self::default()
+            };
+        }
+        self.started = true;
+    }
+
+    fn on_audio(&mut self, bytes: &[u8]) {
+        if let Some((_, ends)) = pcm_frame(bytes) {
+            self.started = true;
+            self.ended |= ends;
+        }
+    }
+
+    /// All of utterance `id` arrived.
+    fn delivered(&self, id: Option<u32>) -> bool {
+        self.ended && id.is_some() && self.utterance == id
+    }
+
+    /// Part of it arrived and the rest is still to come.
+    fn in_flight(&self) -> bool {
+        self.started && !self.ended
     }
 }
 
@@ -779,14 +889,14 @@ where
 /// `fragment_idx`, the measured length and word timings added). The text is
 /// counted once.
 #[derive(Default)]
-struct CaptionsSeen {
+pub(super) struct CaptionsSeen {
     last: Option<(u64, u64)>,
 }
 
 impl CaptionsSeen {
     /// Whether this `audio_meta` payload repeats the fragment seen last.
     /// A payload without a fragment index is never a repeat.
-    fn is_repeat(&mut self, payload: &serde_json::Value) -> bool {
+    pub(super) fn is_repeat(&mut self, payload: &serde_json::Value) -> bool {
         let id = |key: &str| payload.get(key).and_then(serde_json::Value::as_u64);
         let Some(fragment) = id("utterance_id").zip(id("fragment_idx")) else {
             return false;

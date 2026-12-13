@@ -261,6 +261,7 @@ where
             let mut agent_turns_seen = outcome.agent_snapshots.len() as u32;
             let mut response_text = outcome.response_text;
             let mut expectation_failures = Vec::new();
+            acknowledge_playback(sink, outcome.utterance_id).await;
 
             // Agent follow-ups (a filler's late result, proactive
             // speech): the scripted-turn collector deliberately does
@@ -274,6 +275,7 @@ where
                 )
                 .await;
                 agent_turns_seen += followups.seen;
+                acknowledge_playback(sink, followups.utterance_id).await;
                 if let Some(text) = followups.text {
                     // Append so transcript_contains can assert against
                     // filler + follow-up combined.
@@ -296,7 +298,7 @@ where
 
             TurnResult {
                 turn_id: turn.id.clone(),
-                utterance_id: None,
+                utterance_id: outcome.utterance_id,
                 stt_text: outcome.stt_text,
                 response_text,
                 e2e_latency_ms: outcome.e2e_latency_ms,

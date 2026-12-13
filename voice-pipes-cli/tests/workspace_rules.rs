@@ -2512,14 +2512,6 @@ const MAX_FUNCTION_LINES: usize = 100;
 /// one that is split and still listed fails too, so the list only shrinks.
 const LONG_FUNCTIONS: &[(&str, &str)] = &[
     ("voice-pipes-bench/src/http.rs", "run_experiment"),
-    (
-        "voice-pipes-bench/src/runner/barge_in.rs",
-        "collect_voice_barge_in",
-    ),
-    (
-        "voice-pipes-bench/src/runner/barge_in.rs",
-        "run_barge_in_session",
-    ),
     ("voice-pipes-bench/src/runner/collect.rs", "collect_outcome"),
     (
         "voice-pipes-bench/src/runner/collect.rs",

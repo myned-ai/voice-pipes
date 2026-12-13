@@ -6,18 +6,21 @@ use super::*;
 /// Drive a [`ScenarioInput::TtsOnlyCorpus`] against a worker.
 ///
 /// Opens a single WebSocket session, then sends one
-/// `tts_only_synthesize` per corpus entry and awaits the matching
-/// `tts_only_result` / `tts_only_error`.  Sharing the WS across all
-/// entries keeps cold-start tracking meaningful -- the first entry hits
-/// the cold path, subsequent entries are warm.
+/// `tts_only_synthesize` per take (every corpus entry, `repetitions` times)
+/// and awaits the matching `tts_only_result` / `tts_only_error`.  Sharing the
+/// WS across all takes keeps cold-start tracking meaningful -- the first take
+/// hits the cold path, subsequent takes are warm.
 pub(super) async fn run_tts_only_scenario(
     ws_url: &str,
     variant: &Variant,
     scenario: &TestScenario,
-    entries: &[TtsCorpusEntry],
+    corpus: &[TtsCorpusEntry],
+    repetitions: u32,
     config: &RunnerConfig,
 ) -> ScenarioResult {
-    let mut outcomes = match drive_tts_only_session(ws_url, entries, config).await {
+    let takes = expand_takes(corpus, repetitions);
+    let entries = takes.as_slice();
+    let mut outcomes = match drive_tts_only_session(ws_url, entries, repetitions, config).await {
         Ok(v) => v,
         Err(e) => {
             warn!(
@@ -52,6 +55,30 @@ pub(super) async fn run_tts_only_scenario(
     }
 
     aggregate_tts_only_outcomes(scenario, entries, &outcomes)
+}
+
+/// The corpus spoken `repetitions` times, one whole pass after another, so a
+/// machine that slows down during the run affects every utterance alike.
+///
+/// The first take keeps the corpus entry's id; later ones append `-take2`,
+/// `-take3` and so on. The id addresses a take's WAV, score and review, so one
+/// the corpus already uses gets another `x`.
+pub(super) fn expand_takes(corpus: &[TtsCorpusEntry], repetitions: u32) -> Vec<TtsCorpusEntry> {
+    let mut used: std::collections::HashSet<String> = corpus.iter().map(|e| e.id.clone()).collect();
+    let mut takes = corpus.to_vec();
+    for rep in 2..=repetitions {
+        for entry in corpus {
+            let mut id = format!("{}-take{rep}", entry.id);
+            while !used.insert(id.clone()) {
+                id.push('x');
+            }
+            takes.push(TtsCorpusEntry {
+                id,
+                ..entry.clone()
+            });
+        }
+    }
+    takes
 }
 
 /// Extract the relative path under `captures/` from an absolute or relative
@@ -199,10 +226,12 @@ pub(super) async fn apply_multi_judge_scoring(
     }
 }
 
-/// Open one WS, replay all corpus entries, return per-entry outcomes.
+/// Open one WS, speak every take in `entries` (`repetitions` equal passes over
+/// the corpus), return per-take outcomes.
 pub(super) async fn drive_tts_only_session(
     ws_url: &str,
     entries: &[TtsCorpusEntry],
+    repetitions: u32,
     config: &RunnerConfig,
 ) -> anyhow::Result<Vec<TtsOnlyEntryOutcome>> {
     let ws_stream = connect_worker(ws_url).await?;
@@ -252,6 +281,8 @@ pub(super) async fn drive_tts_only_session(
 
     let mut outcomes = Vec::with_capacity(entries.len());
     let total_entries = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    let reps_total = repetitions.max(1);
+    let entries_per_rep = (total_entries / reps_total).max(1);
     for (entry_idx, entry) in entries.iter().enumerate() {
         if config.progress.as_ref().is_some_and(|p| p.is_cancelled()) {
             anyhow::bail!("cancelled");
@@ -283,8 +314,8 @@ pub(super) async fn drive_tts_only_session(
                 variant_index: 0,
                 variants_total: 0,
                 scenario_id: None,
-                rep: 0,
-                reps_total: 0,
+                rep: step.div_ceil(entries_per_rep),
+                reps_total,
                 entry_id: Some(entry.id.clone()),
                 completed_steps: step,
                 total_steps: total_entries,

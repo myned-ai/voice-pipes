@@ -86,12 +86,12 @@ pub enum ScenarioInput {
     AudioFile { path: PathBuf },
     /// Text-only input (bypasses STT).
     TextPrompt { text: String },
-    /// TTS-only corpus: each entry drives one rep against the variant's
-    /// TTS provider directly, bypassing STT and LLM.  Used to compare
+    /// TTS-only corpus: each entry is spoken by the variant's TTS provider
+    /// directly, bypassing STT and LLM, once per repetition.  Used to compare
     /// TTS providers in isolation.
     TtsOnlyCorpus {
-        /// Stratified entries -- one rep per entry; the runner ignores the
-        /// scenario-level `repetitions` count for this variant.
+        /// Stratified entries. The experiment's `repetitions` is the number
+        /// of takes of each; every take is its own [`TtsEntryResult`].
         entries: Vec<TtsCorpusEntry>,
     },
     /// Multi-turn scripted conversation. Each turn drives the pipeline,
@@ -330,10 +330,14 @@ pub struct InterruptSpec {
 pub enum InterruptMode {
     /// Send a `{action:"cancel"}` control message.
     ClientCancel,
-    /// Inject an audio clip while the pipeline is speaking; relies on
-    /// server-side VAD / barge-in to fire `Interrupted`.
+    /// Speak an audio clip while the pipeline is speaking; relies on
+    /// server-side VAD / barge-in to fire `Interrupted`. `path` is a 16 kHz
+    /// mono WAV inside the orchestrator's working directory, or
+    /// `builtin:<name>` for one of [`crate::clips`].
     InjectAudio { path: PathBuf },
-    /// Send a new text turn while the pipeline is speaking.
+    /// Send a new text turn while the pipeline is speaking. The engine marks
+    /// the whole interrupted reply unheard, so what the agent does with it
+    /// (`after_interrupt`) is not measured for this mode.
     InjectText { text: String },
 }
 
@@ -467,6 +471,16 @@ pub struct ScenarioExpected {
     /// context truncation).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow_up_must_not_mention: Vec<String>,
+    /// For `BargeIn` scenarios: what the agent may do with its old reply
+    /// after this interruption. Passes when the measured
+    /// [`BargeInResult::reaction`] is one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_interrupt: Vec<InterruptReaction>,
+    /// For `BargeIn` scenarios: the text the initial prompt makes the agent
+    /// say (a recitation). Lets `continued` be told from new content past the
+    /// captions the client had received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_reply: Option<String>,
 
     // ── Synthetic-caller additions ──────────────
     /// For `SyntheticCaller` scenarios: the conversation must reach at
@@ -764,8 +778,32 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
+/// What the agent did with its old reply after the caller cut in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptReaction {
+    /// It was not interrupted and went on speaking.
+    KeptTalking,
+    /// It said the part the caller had heard again.
+    Repeated,
+    /// It went on with the part the caller had not heard.
+    Continued,
+    /// It said what `pipeline_must_say` asks for and left the old reply.
+    Answered,
+    /// It left the old reply and said something else.
+    Dropped,
+    /// It stopped and said nothing more.
+    Silent,
+    /// The new reply shares words with the old one, but no run of them.
+    Unclear,
+}
+
 /// Measurements specific to a `BargeIn` scenario.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent measurement with its own name on the wire"
+)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BargeInResult {
     /// True when `Interrupted` was observed.
     #[serde(default)]
@@ -776,8 +814,8 @@ pub struct BargeInResult {
     /// Time from firing the interrupt to receiving `Interrupted`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub barge_in_rtt_ms: Option<u64>,
-    /// Duration (ms) of assistant PCM audio still received after the interrupt
-    /// was fired (stop-latency / buffer-flush overrun).
+    /// Duration (ms) of assistant PCM audio received between firing the
+    /// interrupt and the pipeline's interruption reaching the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tts_overrun_ms: Option<u64>,
     /// Time from `Interrupted` until the pipeline returned to
@@ -792,6 +830,23 @@ pub struct BargeInResult {
     /// used to separate false-trigger rate from positive barge-in success rate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expected_no_interrupt: bool,
+    /// Whether the agent was audible when the interrupt fired. When it was
+    /// not, there was nothing to interrupt and the scenario proves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_while_speaking: Option<bool>,
+    /// How much of the interrupted reply the client had played (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_ms: Option<u64>,
+    /// The text of it the engine kept in the conversation as heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_text: Option<String>,
+    /// What the agent did with the old reply. `None` when that could not be
+    /// told, for one because the engine reported no heard text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<InterruptReaction>,
+    /// True when a language-model judge settled `reaction`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reaction_judged: bool,
 }
 
 /// Per-entry result for a single `TtsCorpusEntry` within a
@@ -800,6 +855,8 @@ pub struct BargeInResult {
 /// play back individual clips.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsEntryResult {
+    /// The corpus entry's id for its first take; later takes append `-take2`,
+    /// `-take3` and so on, so each has its own audio, score and review.
     pub entry_id: String,
     pub text: String,
     pub bucket: TtsLengthBucket,

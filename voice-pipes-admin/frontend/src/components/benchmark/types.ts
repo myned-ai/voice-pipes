@@ -168,6 +168,8 @@ export interface ScenarioExpected {
   max_tts_overrun_ms?: number;
   follow_up_must_complete?: boolean;
   follow_up_must_not_mention?: string[];
+  after_interrupt?: InterruptReaction[];
+  initial_reply?: string;
   // Synthetic-caller
   min_completed_turns?: number;
   pipeline_must_say?: string[];
@@ -269,6 +271,16 @@ export interface TurnResult {
   error?: string | null;
 }
 
+/** What the agent did with its old reply after the caller cut in. */
+export type InterruptReaction =
+  | 'kept_talking'
+  | 'repeated'
+  | 'continued'
+  | 'answered'
+  | 'dropped'
+  | 'silent'
+  | 'unclear';
+
 export interface BargeInResult {
   interrupted?: boolean;
   trigger?: string | null;
@@ -277,6 +289,13 @@ export interface BargeInResult {
   recovery_ms?: number | null;
   follow_up_completed?: boolean;
   expected_no_interrupt?: boolean;
+  fired_while_speaking?: boolean | null;
+  /** How much of the interrupted reply the client had played. */
+  heard_ms?: number | null;
+  heard_text?: string | null;
+  reaction?: InterruptReaction | null;
+  /** A language-model judge settled `reaction`. */
+  reaction_judged?: boolean;
 }
 
 export type SyntheticStopReason =

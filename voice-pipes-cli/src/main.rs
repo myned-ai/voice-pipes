@@ -24,6 +24,7 @@ use config::PipelineConfig;
 
 mod bench_ab;
 mod bench_ab_report;
+mod bench_ab_verdict;
 mod verify_audio;
 
 /// Voice Pipes -- local voice pipeline
@@ -137,6 +138,13 @@ enum Command {
         /// comma-separated VP_BENCH_TTS_SCORER_CONFIG when unset).
         #[arg(long, value_name = "PATH")]
         tts_scorer_config: Vec<PathBuf>,
+
+        /// Optional pipeline config TOML whose last [[text_processor]] judges
+        /// interruption benchmarks: whether the agent repeated, continued,
+        /// answered or dropped its reply, when the words alone do not tell
+        /// (falls back to VP_BENCH_REACTION_JUDGE_CONFIG when unset).
+        #[arg(long, value_name = "PATH")]
+        reaction_judge_config: Option<PathBuf>,
     },
 
     /// One-command TTS benchmark for a single model (`--a`) or A/B comparison (`--a` + `--b`)
@@ -552,6 +560,25 @@ fn require_valid_config(cfg: &PipelineConfig) -> Result<(), anyhow::Error> {
     anyhow::bail!("config validation failed:\n{joined}")
 }
 
+/// A judge of interruption reactions that asks the last text processor of the
+/// pipeline config at `path`, built anew for every case.
+fn build_reaction_judge(
+    path: &std::path::Path,
+) -> Result<std::sync::Arc<dyn voice_pipes_bench::reaction::ReactionJudge>, anyhow::Error> {
+    let cfg = config::merge(config::load(Some(path))?, config::CliOverrides::default());
+    let build = move || {
+        config::build_text_processors(&cfg, None, None)?
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("the reaction judge config has no [[text_processor]]"))
+    };
+    // Report a bad config at startup, not at the first unclear reaction.
+    let judge = build()?.name().to_string();
+    tracing::info!(%judge, config = %path.display(), "interruption reaction judge enabled");
+    Ok(std::sync::Arc::new(
+        voice_pipes_bench::reaction::LlmReactionJudge::new(std::sync::Arc::new(build)),
+    ))
+}
+
 async fn run(cli: Cli) -> Result<(), anyhow::Error> {
     // The pipeline config (explicit or auto-discovered) is read only by the
     // commands that run a pipeline: one that does not parse must not break
@@ -617,6 +644,7 @@ async fn run(cli: Cli) -> Result<(), anyhow::Error> {
         Command::Orchestrate {
             orchestrator_config,
             tts_scorer_config,
+            reaction_judge_config,
         } => {
             let scorer_paths: Vec<PathBuf> = if tts_scorer_config.is_empty() {
                 std::env::var("VP_BENCH_TTS_SCORER_CONFIG")
@@ -650,14 +678,21 @@ async fn run(cli: Cli) -> Result<(), anyhow::Error> {
                 );
             }
 
+            let reaction_judge = reaction_judge_config
+                .or_else(|| std::env::var_os("VP_BENCH_REACTION_JUDGE_CONFIG").map(PathBuf::from))
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(|path| build_reaction_judge(&path))
+                .transpose()?;
+
             // Composition root: attach the benchmarking host extension's routes
             // through the orchestrator's neutral `extensions` seam. Dropping the
             // `voice-pipes-bench` dependency (and this closure) yields a
             // benchmark-free build.
             voice_pipes::commands::run_orchestrate(orchestrator_config, move |cfg| {
-                vec![voice_pipes_bench::router_with_scorers(
+                vec![voice_pipes_bench::router_with_judges(
                     &cfg.benchmarks_dir,
                     scorer_registry.clone(),
+                    reaction_judge.clone(),
                 )]
             })
             .await

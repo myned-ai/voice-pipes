@@ -588,6 +588,7 @@ pub(super) async fn run_synthetic_caller_session(
                 }
             }
         }
+        acknowledge_playback(&mut sink, outcome.utterance_id).await;
     }
 
     result.total_duration_ms = Some(session_start.elapsed().as_millis() as u64);

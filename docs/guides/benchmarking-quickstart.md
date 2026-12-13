@@ -59,6 +59,16 @@ voice-pipes models fetch whisper
 
 Omit `--b` to benchmark a single TTS model, or pass both `--a` and `--b` for a head-to-head A/B comparison.
 
+Pass `--reps 3` or more when you compare two voices. Many voices say a sentence
+a little differently each time, so WER and latency change from run to run.
+`bench-ab` measures that variation from the repeated takes and names a winner
+only when the gap is more than three standard errors, and at least 1 pp of WER
+or 20% (and 20 ms) of latency. It looks at WER first and at the average
+(audible) TTFB of the warm takes second. The latency floor is that high because
+the two variants run one after the other, and a busier machine slows every take
+of one of them. With single takes it names no winner. The verdict is about
+the sentences in the corpus: a short preset says little about other text.
+
 **PowerShell (Windows):**
 
 ```powershell

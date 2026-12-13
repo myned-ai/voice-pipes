@@ -245,6 +245,7 @@ fn summary_aggregates_conversation_and_barge_in() {
                 recovery_ms: Some(300),
                 follow_up_completed: true,
                 expected_no_interrupt: false,
+                ..Default::default()
             }),
             synthetic_caller: None,
             gym: None,
@@ -269,6 +270,7 @@ fn summary_aggregates_conversation_and_barge_in() {
                 recovery_ms: None,
                 follow_up_completed: false,
                 expected_no_interrupt: false,
+                ..Default::default()
             }),
             synthetic_caller: None,
             gym: None,
@@ -293,6 +295,7 @@ fn summary_aggregates_conversation_and_barge_in() {
                 recovery_ms: Some(150),
                 follow_up_completed: false,
                 expected_no_interrupt: true,
+                ..Default::default()
             }),
             synthetic_caller: None,
             gym: None,

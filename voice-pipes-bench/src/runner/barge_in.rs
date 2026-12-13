@@ -7,7 +7,7 @@ use super::*;
 ///
 /// Supports all three `InterruptMode` variants:
 /// - `ClientCancel` -- sends `{action:"cancel"}`.
-/// - `InjectAudio` -- sends a second `inject_audio` while the assistant
+/// - `InjectAudio` -- speaks a clip as live mic audio while the assistant
 ///   is speaking; the pipeline's server-side VAD fires the barge-in.
 /// - `InjectText` -- sends a `text` turn during playback; the pipeline
 ///   takes the early-barge path and pre-empts the in-flight utterance.
@@ -33,34 +33,31 @@ pub(super) async fn run_barge_in_scenario(
 
     let mut session_ids = Vec::new();
     let mut turn_results: Vec<TurnResult> = Vec::new();
-    let expected_no_interrupt = scenario
-        .expected
-        .as_ref()
-        .is_some_and(|e| e.must_not_interrupt);
+    let expected = scenario.expected.clone().unwrap_or_default();
     let mut barge_in_result = BargeInResult {
-        interrupted: false,
-        trigger: None,
-        barge_in_rtt_ms: None,
-        tts_overrun_ms: None,
-        recovery_ms: None,
-        follow_up_completed: false,
-        expected_no_interrupt,
+        expected_no_interrupt: expected.must_not_interrupt,
+        ..Default::default()
     };
     let mut last_error: Option<String> = None;
     let mut latency_samples: Vec<f64> = Vec::new();
 
     match session {
-        Ok(s) => {
+        Ok(mut s) => {
+            let caller = match &interrupt.mode {
+                InterruptMode::InjectText { text } => Some(text.as_str()),
+                _ => None,
+            };
+            measure_reaction(&mut s, caller, &expected, config.reaction_judge.as_deref()).await;
             if let Some(sid) = s.session_id {
                 session_ids.push(sid);
             }
             barge_in_result = s.barge_in;
-            barge_in_result.expected_no_interrupt = expected_no_interrupt;
+            barge_in_result.expected_no_interrupt = expected.must_not_interrupt;
             if let Some(ms) = s.initial_turn.e2e_latency_ms {
                 latency_samples.push(ms);
             }
             turn_results.push(s.initial_turn);
-            if let Some(t) = s.follow_up_turn {
+            for t in s.reply_turn.into_iter().chain(s.follow_up_turn) {
                 if let Some(ms) = t.e2e_latency_ms {
                     latency_samples.push(ms);
                 }
@@ -73,11 +70,12 @@ pub(super) async fn run_barge_in_scenario(
     }
 
     let mut expectation_failures: Vec<String> = Vec::new();
-    if let Some(exp) = &scenario.expected {
+    if scenario.expected.is_some() {
+        // The interrupted turn holds the old reply, not an answer to judge.
         score_barge_in(
-            exp,
+            &expected,
             &barge_in_result,
-            &turn_results,
+            turn_results.get(1..).unwrap_or_default(),
             &mut expectation_failures,
         );
     }
@@ -123,7 +121,76 @@ pub(super) struct BargeInSessionOutcome {
     session_id: Option<String>,
     initial_turn: TurnResult,
     barge_in: BargeInResult,
+    /// What the agent said to the interrupting words; `None` for a bare cancel.
+    reply_turn: Option<TurnResult>,
+    /// The scripted turn after that.
     follow_up_turn: Option<TurnResult>,
+    /// The agent answered with audio whose text never reached the client.
+    spoke_without_text: bool,
+}
+
+/// Label what the agent did with its old reply, when that can be told.
+async fn measure_reaction(
+    session: &mut BargeInSessionOutcome,
+    caller: Option<&str>,
+    expected: &ScenarioExpected,
+    judge: Option<&dyn crate::reaction::ReactionJudge>,
+) {
+    use crate::reaction::{ReactionCase, classify, unheard_part};
+
+    let barge = &mut session.barge_in;
+    if !barge.interrupted {
+        barge.reaction =
+            (barge.fired_while_speaking == Some(true)).then_some(InterruptReaction::KeptTalking);
+        return;
+    }
+    let next = session
+        .reply_turn
+        .as_ref()
+        .or(session.follow_up_turn.as_ref());
+    let Some(turn) = next else {
+        return;
+    };
+    if session.spoke_without_text || turn.error.is_some() {
+        return;
+    }
+    let reply = turn.response_text.clone().unwrap_or_default();
+    // Silence needs no knowledge of the old reply; anything else does.
+    if barge.heard_text.is_none() && !reply.is_empty() {
+        return;
+    }
+    let heard = barge.heard_text.clone().unwrap_or_default();
+    let case = ReactionCase {
+        unheard: unheard_part(
+            &heard,
+            session
+                .initial_turn
+                .response_text
+                .as_deref()
+                .unwrap_or_default(),
+            expected.initial_reply.as_deref(),
+        ),
+        heard,
+        caller: caller
+            .or(turn.stt_text.as_deref())
+            .unwrap_or_default()
+            .to_string(),
+        reply,
+        answer: expected.pipeline_must_say.clone(),
+    };
+    let mut reaction = classify(&case);
+    if reaction == InterruptReaction::Unclear
+        && let Some(judge) = judge
+    {
+        match judge.judge(&case).await {
+            Ok(verdict) => {
+                reaction = verdict;
+                barge.reaction_judged = true;
+            }
+            Err(e) => warn!(error = %e, "reaction judge failed; leaving the reaction unclear"),
+        }
+    }
+    barge.reaction = Some(reaction);
 }
 
 pub(super) async fn run_barge_in_session(
@@ -137,164 +204,302 @@ pub(super) async fn run_barge_in_session(
 ) -> anyhow::Result<BargeInSessionOutcome> {
     let ws_stream = connect_worker(ws_url).await?;
     let (mut sink, mut stream) = ws_stream.split();
+    let session_id = open_session(&mut sink, &mut stream).await?;
 
-    // Configure handshake.
-    let configure_msg = serde_json::json!({
-        "type": "control",
-        "payload": {
-            "action": "configure",
-            "audio_format": "pcm_i16_le",
-            "sample_rate": 16000,
-            "tags": ["benchmark"]
-        }
-    });
-    sink.send(Message::Text(configure_msg.to_string().into()))
-        .await?;
-
-    let mut session_id: Option<String> = None;
-    let ready = timeout(Duration::from_secs(10), async {
-        while let Some(msg) = stream.next().await {
-            if let Ok(Message::Text(text)) = msg
-                && let Ok(env) = serde_json::from_str::<JsonEnvelope>(&text)
-                && env.msg_type == "control"
-                && let Some(action) = env.payload.get("action").and_then(|v| v.as_str())
-                && action == "session_ready"
-            {
-                session_id = env
-                    .payload
-                    .get("session_id")
-                    .and_then(|v| v.as_str())
-                    .map(std::string::ToString::to_string);
-                return Ok::<(), anyhow::Error>(());
-            }
-        }
-        Err(anyhow::anyhow!("WS closed before SessionReady"))
-    })
-    .await;
-    match ready {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e),
-        Err(_) => anyhow::bail!("SessionReady timeout"),
-    }
-
-    // Send the initial turn.
-    let initial_wall = Instant::now();
+    let initial_sent_at = Instant::now();
     send_turn_input(&mut sink, experiment_id, scenario_id, initial, config).await?;
 
-    // Watch for the trigger event, then fire the interrupt.
-    let trigger_outcome = wait_for_trigger_and_interrupt(
-        &mut sink,
-        &mut stream,
-        interrupt,
-        scenario_id,
-        experiment_id,
-        config,
-    )
-    .await?;
-
-    // Voice barge-in (audio interrupt, no scripted follow-up): the
-    // interrupting utterance IS the next user turn, and the provider's
-    // answer arrives interleaved with the interrupted turn's flush and any
-    // stray residue of the cancelled response. A "stop at first Listening"
-    // observer would either swallow the answer or capture residue, so this
-    // mode uses a unified collector that watches interrupt evidence AND
-    // accumulates all agent output until content quiescence; the
-    // `pipeline_must_say` assertion then judges the whole capture.
-    let (post, voice_reply_turn) = match trigger_outcome.pending_uplink {
-        Some(frames) => {
-            // Re-anchor at actual speech start, then run the paced uplink
-            // and the collector concurrently — interrupt evidence (and on
-            // voice mode the provider's answer) arrives mid-stream.
-            let sent_at = Instant::now();
-            if follow_up.is_none() {
-                let (uplink, v) = tokio::join!(
-                    uplink_frames_paced(&mut sink, frames),
-                    collect_voice_barge_in(&mut stream, sent_at, config)
-                );
-                if let Err(e) = uplink {
-                    warn!(error = %e, "barge_in: interrupt audio uplink failed");
-                }
-                let turn = TurnResult {
-                    turn_id: "interrupt-reply".to_string(),
-                    utterance_id: None,
-                    stt_text: v.stt_text.clone(),
-                    response_text: v.response_text.clone(),
-                    e2e_latency_ms: v.reply_e2e_ms,
-                    completed: v.reply_completed,
-                    agent_turns_seen: 0,
-                    expectation_failures: Vec::new(),
-                    error: v.provider_error.clone(),
-                };
-                (v.post, Some(turn))
-            } else {
-                let (uplink, post) = tokio::join!(
-                    uplink_frames_paced(&mut sink, frames),
-                    collect_post_interrupt(&mut stream, sent_at, config)
-                );
-                if let Err(e) = uplink {
-                    warn!(error = %e, "barge_in: interrupt audio uplink failed");
-                }
-                (post, None)
-            }
-        }
-        None => (
-            collect_post_interrupt(&mut stream, trigger_outcome.interrupt_sent_at, config).await,
-            None,
-        ),
+    let mut client = BargeInClient {
+        sink: &mut sink,
+        stream: &mut stream,
+        watch: InterruptWatch::default(),
+        uplink: MicUplink::default(),
     };
-
-    let initial_turn = TurnResult {
-        turn_id: initial.id.clone(),
-        utterance_id: post.utterance_id,
-        stt_text: None,
-        response_text: None,
-        e2e_latency_ms: Some(initial_wall.elapsed().as_secs_f64() * 1000.0),
-        completed: false,
-        agent_turns_seen: 0,
-        expectation_failures: Vec::new(),
-        error: None,
+    client
+        .wait_until_due(interrupt.fire_on, config.scenario_timeout)
+        .await?;
+    let asked_at = client.fire(&interrupt.mode, scenario_id).await?;
+    // A bare cancel says nothing to answer. Otherwise the interrupting words
+    // are the next user turn, and the answer may arrive interleaved with
+    // residue of the cancelled reply: collect until quiet, or, with a scripted
+    // follow-up waiting, until the agent has answered.
+    let until = match (&interrupt.mode, follow_up) {
+        (InterruptMode::ClientCancel, _) => Until::Settled,
+        (_, Some(_)) => Until::Answered,
+        (_, None) => Until::Quiet,
     };
+    client.collect(until, config).await?;
+    let watch = client.watch;
 
-    let barge_in = BargeInResult {
-        interrupted: post.interrupted,
-        trigger: post
-            .interrupted
-            .then(|| trigger_for_mode(&interrupt.mode).to_string()),
-        barge_in_rtt_ms: post.barge_in_rtt_ms,
-        tts_overrun_ms: post.tts_overrun_ms,
-        recovery_ms: post.recovery_ms,
-        follow_up_completed: false,
-        expected_no_interrupt: false,
-    };
-
-    // Optional follow-up turn.
-    let mut follow_up_turn = None;
-    let mut barge_in = barge_in;
-    if let Some(turn) = follow_up {
-        let result = run_one_turn(
-            &mut sink,
-            &mut stream,
-            experiment_id,
-            scenario_id,
-            turn,
-            config,
+    let follow_up_turn = if let Some(turn) = follow_up {
+        Some(
+            run_one_turn(
+                &mut sink,
+                &mut stream,
+                experiment_id,
+                scenario_id,
+                turn,
+                config,
+            )
+            .await,
         )
-        .await;
-        barge_in.follow_up_completed = result.completed;
-        follow_up_turn = Some(result);
-    } else if let Some(result) = voice_reply_turn {
-        barge_in.follow_up_completed = result.completed;
-        follow_up_turn = Some(result);
-    }
-
+    } else {
+        None
+    };
+    let reply_turn = (until != Until::Settled).then(|| watch.reply_turn(asked_at));
+    let last_turn = follow_up_turn.as_ref().or(reply_turn.as_ref());
     let _ = sink.send(Message::Close(None)).await;
 
     Ok(BargeInSessionOutcome {
         session_id,
-        initial_turn,
-        barge_in,
+        initial_turn: watch.initial_turn(&initial.id, initial_sent_at),
+        barge_in: BargeInResult {
+            follow_up_completed: last_turn.is_some_and(|t| t.completed),
+            ..watch.result(trigger_for_mode(&interrupt.mode))
+        },
+        spoke_without_text: until != Until::Settled && watch.spoke_without_text(),
+        reply_turn,
         follow_up_turn,
     })
+}
+
+/// Configure the session and wait until it is ready; returns its id.
+async fn open_session<Si, St>(sink: &mut Si, stream: &mut St) -> anyhow::Result<Option<String>>
+where
+    Si: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    St: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    // The output rate is pinned: left out, the server sends the synthesiser's
+    // own rate and every duration counted from the audio is wrong.
+    let configure = serde_json::json!({
+        "type": "control",
+        "payload": {
+            "action": "configure",
+            "audio_format": "pcm_i16_le",
+            "sample_rate": CLIENT_RATE,
+            "output_sample_rate": CLIENT_RATE,
+            "tags": ["benchmark"]
+        }
+    });
+    sink.send(Message::Text(configure.to_string().into()))
+        .await?;
+    let ready = async {
+        while let Some(msg) = stream.next().await {
+            if let Ok(Message::Text(text)) = msg
+                && let Ok(env) = serde_json::from_str::<JsonEnvelope>(&text)
+                && env.msg_type == "control"
+                && env.payload.get("action").and_then(|v| v.as_str()) == Some("session_ready")
+            {
+                let id = env.payload.get("session_id").and_then(|v| v.as_str());
+                return Ok(id.map(String::from));
+            }
+        }
+        Err(anyhow::anyhow!("WS closed before SessionReady"))
+    };
+    timeout(Duration::from_secs(10), ready)
+        .await
+        .map_err(|_elapsed| anyhow::anyhow!("SessionReady timeout"))?
+}
+
+/// What ends the watch over an interruption.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Until {
+    /// The pipeline listens again, or was not interrupted and has finished.
+    Settled,
+    /// The agent has answered the interrupting words.
+    Answered,
+    /// Nothing more comes.
+    Quiet,
+}
+
+/// Mic frames still to be spoken, one every 20 ms like a live microphone.
+/// Provider turn-taking (notably `ElevenLabs` Agents) assumes that cadence and
+/// can drop a burst.
+#[derive(Default)]
+struct MicUplink {
+    frames: std::collections::VecDeque<Vec<u8>>,
+    pacer: Option<tokio::time::Interval>,
+    /// When the last frame so far went out.
+    last_sent: Option<Instant>,
+}
+
+impl MicUplink {
+    fn start(&mut self, frames: Vec<Vec<u8>>) {
+        self.frames = frames.into();
+        self.pacer = Some(tokio::time::interval(Duration::from_millis(20)));
+    }
+
+    /// The next frame when it is due; never resolves when there is none.
+    async fn next(&mut self) -> Vec<u8> {
+        if let Some(pacer) = self.pacer.as_mut()
+            && !self.frames.is_empty()
+        {
+            pacer.tick().await;
+            if let Some(frame) = self.frames.pop_front() {
+                return frame;
+            }
+        }
+        std::future::pending().await
+    }
+}
+
+/// The caller's side of one barge-in session. Reads the socket at every moment,
+/// so arrival times are real, and reports playback as a browser does.
+struct BargeInClient<'a, Si, St> {
+    sink: &'a mut Si,
+    stream: &'a mut St,
+    watch: InterruptWatch,
+    uplink: MicUplink,
+}
+
+impl<Si, St> BargeInClient<'_, Si, St>
+where
+    Si: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+    St: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    async fn send_json(&mut self, msg: &serde_json::Value) -> anyhow::Result<()> {
+        self.sink
+            .send(Message::Text(msg.to_string().into()))
+            .await
+            .map_err(|e| anyhow::anyhow!("ws send: {e}"))
+    }
+
+    /// Handle the next thing that happens, or return at `wake`. `false` when
+    /// the connection is over.
+    async fn step(&mut self, wake: Instant) -> anyhow::Result<bool> {
+        let wake = self
+            .watch
+            .next_playback_end()
+            .map_or(wake, |end| end.min(wake));
+        let mut reports = Vec::new();
+        tokio::select! {
+            msg = self.stream.next() => match msg {
+                Some(Ok(Message::Text(text))) => {
+                    reports = self.watch.on_text(Instant::now(), &text);
+                }
+                Some(Ok(Message::Binary(bytes))) => self.watch.on_audio(Instant::now(), &bytes),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(false),
+                Some(Ok(_)) => {}
+            },
+            frame = self.uplink.next() => {
+                self.sink
+                    .send(Message::Binary(frame.into()))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("ws send interrupt audio: {e}"))?;
+                self.uplink.last_sent = Some(Instant::now());
+            }
+            () = tokio::time::sleep_until(wake.into()) => {}
+        }
+        reports.extend(self.watch.finished_playing(Instant::now()));
+        for report in &reports {
+            self.send_json(report).await?;
+        }
+        Ok(!self.watch.closing)
+    }
+
+    /// Listen to the agent until the moment to interrupt it.
+    async fn wait_until_due(
+        &mut self,
+        fire_on: InterruptFireOn,
+        limit: Duration,
+    ) -> anyhow::Result<()> {
+        let offset = match fire_on {
+            InterruptFireOn::TtsStarted | InterruptFireOn::FirstAudio => Duration::ZERO,
+            InterruptFireOn::PlaybackOffset { offset_ms } => Duration::from_millis(offset_ms),
+        };
+        let deadline = Instant::now() + limit;
+        loop {
+            let due = self.watch.first_audio_at().map(|first| first + offset);
+            let now = Instant::now();
+            if due.is_some_and(|due| now >= due) {
+                return Ok(());
+            }
+            if now >= deadline {
+                anyhow::bail!("barge_in: timeout waiting for trigger event");
+            }
+            let open = self
+                .step(due.map_or(deadline, |due| due.min(deadline)))
+                .await?;
+            if let Some(m) = self.watch.server_error.take() {
+                anyhow::bail!("server error before trigger: {m}");
+            }
+            if !open {
+                anyhow::bail!("ws closed before trigger");
+            }
+        }
+    }
+
+    /// Interrupt. Returns when the caller finishes saying it.
+    async fn fire(&mut self, mode: &InterruptMode, scenario_id: &str) -> anyhow::Result<Instant> {
+        let mut speech = Duration::ZERO;
+        match mode {
+            InterruptMode::ClientCancel => {
+                self.send_json(&serde_json::json!({
+                    "type": "control",
+                    "payload": { "action": "cancel" }
+                }))
+                .await?;
+            }
+            InterruptMode::InjectText { text } => {
+                self.send_json(&serde_json::json!({
+                    "type": "message",
+                    "payload": {
+                        "kind": "text",
+                        "text": text,
+                        "role": "user",
+                        "message_id": format!("bench-{scenario_id}-bargein"),
+                    }
+                }))
+                .await?;
+            }
+            InterruptMode::InjectAudio { path } => {
+                let clip = load_interrupt_audio(path).await?;
+                speech = clip.speech;
+                self.uplink.start(clip.frames);
+            }
+        }
+        let now = Instant::now();
+        self.watch.interrupt_fired(now);
+        Ok(now + speech)
+    }
+
+    /// Watch what follows the interrupt, `until` its end or until the agent has
+    /// been quiet for `settle_timeout`.
+    async fn collect(&mut self, until: Until, config: &RunnerConfig) -> anyhow::Result<()> {
+        let deadline = Instant::now() + config.scenario_timeout;
+        loop {
+            let now = Instant::now();
+            let spoken = self.uplink.frames.is_empty();
+            let done = match until {
+                Until::Settled => self.watch.settled(),
+                Until::Answered => self.watch.answered(now),
+                Until::Quiet => false,
+            };
+            if spoken && done {
+                return Ok(());
+            }
+            let busy_until = if spoken {
+                self.watch.busy_until().max(self.uplink.last_sent)
+            } else {
+                None
+            };
+            let wake = (busy_until.unwrap_or(now) + config.settle_timeout).min(deadline);
+            if now >= wake {
+                return Ok(());
+            }
+            // `answered` comes true with time alone, so look again soon.
+            let look_again = match until {
+                Until::Answered => now + Duration::from_millis(100),
+                Until::Settled | Until::Quiet => wake,
+            };
+            if !self.step(wake.min(look_again)).await? {
+                return Ok(());
+            }
+            if let Some(m) = self.watch.server_error.take() {
+                warn!(message = %m, "barge_in: server error after the interrupt");
+            }
+        }
+    }
 }
 
 /// Helper: send a `ConversationTurn` input over an open sink.
@@ -334,199 +539,25 @@ where
         .map_err(|e| anyhow::anyhow!("ws send: {e}"))
 }
 
-pub(super) struct TriggerOutcome {
-    interrupt_sent_at: Instant,
-    /// Pre-encoded mic frames for a voice (`InjectAudio`) interrupt. The
-    /// session loop uplinks them paced, concurrently with post-interrupt
-    /// collection; `interrupt_sent_at` is re-anchored when the uplink
-    /// starts.
-    pending_uplink: Option<Vec<Vec<u8>>>,
+/// A caller clip as client mic frames.
+pub(super) struct InterruptAudio {
+    pub(super) frames: Vec<Vec<u8>>,
+    /// Length of the clip itself, without the silence after it.
+    pub(super) speech: Duration,
 }
 
-/// Dispatch the configured interrupt: send control/text interrupts
-/// immediately; prepare (but do not send) voice-interrupt mic frames.
-async fn dispatch_interrupt<Si>(
-    sink: &mut Si,
-    interrupt: &InterruptSpec,
-    scenario_id: &str,
-    experiment_id: &str,
-    inject_speed: f32,
-) -> anyhow::Result<TriggerOutcome>
-where
-    Si: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
-{
-    if let InterruptMode::InjectAudio { path } = &interrupt.mode {
-        return Ok(TriggerOutcome {
-            interrupt_sent_at: Instant::now(),
-            pending_uplink: Some(load_interrupt_frames(path).await?),
-        });
+/// Read a caller clip: a built-in one, or a WAV inside the working directory.
+async fn read_interrupt_wav(
+    path: &std::path::Path,
+) -> anyhow::Result<voice_pipes::audio::AudioFrame> {
+    use voice_pipes::audio::wav_reader::{read_wav, read_wav_bytes};
+
+    if let Some(name) = path
+        .to_str()
+        .and_then(|p| p.strip_prefix(crate::clips::BUILTIN_PREFIX))
+    {
+        return read_wav_bytes(crate::clips::builtin(name)?);
     }
-    let sent_at = fire_interrupt(
-        sink,
-        &interrupt.mode,
-        scenario_id,
-        experiment_id,
-        inject_speed,
-    )
-    .await?;
-    Ok(TriggerOutcome {
-        interrupt_sent_at: sent_at,
-        pending_uplink: None,
-    })
-}
-
-/// Read messages from `stream` until the configured trigger fires, then
-/// dispatch the interrupt action and return the wall-clock instant the
-/// interrupt was sent.
-pub(super) async fn wait_for_trigger_and_interrupt<Si, St>(
-    sink: &mut Si,
-    stream: &mut St,
-    interrupt: &InterruptSpec,
-    scenario_id: &str,
-    experiment_id: &str,
-    config: &RunnerConfig,
-) -> anyhow::Result<TriggerOutcome>
-where
-    Si: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
-    St: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
-{
-    let deadline = Instant::now() + config.scenario_timeout;
-    let mut first_audio_at: Option<Instant> = None;
-
-    loop {
-        // Decide our wait window. If we already saw FirstAudio and need
-        // a PlaybackOffset, that delay is the sole gate.
-        if let (InterruptFireOn::PlaybackOffset { offset_ms }, Some(first)) =
-            (interrupt.fire_on, first_audio_at)
-        {
-            let target = first + Duration::from_millis(offset_ms);
-            let now = Instant::now();
-            if now >= target {
-                return dispatch_interrupt(
-                    sink,
-                    interrupt,
-                    scenario_id,
-                    experiment_id,
-                    config.inject_speed,
-                )
-                .await;
-            }
-            // Sleep until target (but respect deadline).
-            let wait = (target - now).min(deadline.saturating_duration_since(now));
-            tokio::time::sleep(wait).await;
-            // Loop continues; we'll re-check and fire on next iteration.
-            continue;
-        }
-
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            anyhow::bail!("barge_in: timeout waiting for trigger event");
-        }
-
-        match timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(Message::Binary(_)))) => {
-                // First binary frame == first audio chunk on the wire.
-                if first_audio_at.is_none() {
-                    first_audio_at = Some(Instant::now());
-                    match interrupt.fire_on {
-                        InterruptFireOn::FirstAudio | InterruptFireOn::TtsStarted => {
-                            return dispatch_interrupt(
-                                sink,
-                                interrupt,
-                                scenario_id,
-                                experiment_id,
-                                config.inject_speed,
-                            )
-                            .await;
-                        }
-                        InterruptFireOn::PlaybackOffset { .. } => {
-                            // Loop back; the offset branch above handles
-                            // the wait + send.
-                        }
-                    }
-                }
-            }
-            Ok(Some(Ok(Message::Text(text)))) => {
-                if let Ok(env) = serde_json::from_str::<JsonEnvelope>(&text) {
-                    // Detect server errors early so we don't spin until
-                    // timeout.
-                    if env.msg_type == "control" {
-                        let action = env
-                            .payload
-                            .get("action")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if action == "error" {
-                            let m = env
-                                .payload
-                                .get("message")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("unknown");
-                            anyhow::bail!("server error before trigger: {m}");
-                        }
-                        if action == "closing" {
-                            anyhow::bail!("ws closing before trigger");
-                        }
-                    }
-                }
-            }
-            Ok(Some(Ok(Message::Close(_))) | None) => {
-                anyhow::bail!("ws closed before trigger");
-            }
-            Ok(Some(Ok(_))) => {} // ping/pong
-            Ok(Some(Err(e))) => anyhow::bail!("ws read: {e}"),
-            Err(_) => anyhow::bail!("barge_in: timeout waiting for trigger event"),
-        }
-    }
-}
-
-/// Send the interrupt over the wire. Returns the instant it was sent
-/// (for `InjectAudio`: when the first mic frame went out, since that is
-/// when the "user" audibly starts speaking).
-pub(super) async fn fire_interrupt<Si>(
-    sink: &mut Si,
-    mode: &InterruptMode,
-    scenario_id: &str,
-    _experiment_id: &str,
-    _inject_speed: f32,
-) -> anyhow::Result<Instant>
-where
-    Si: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
-{
-    let msg = match mode {
-        InterruptMode::ClientCancel => serde_json::json!({
-            "type": "control",
-            "payload": { "action": "cancel" }
-        }),
-        InterruptMode::InjectAudio { .. } => {
-            // Voice interrupts are not fired here: the caller uplinks the
-            // prepared mic frames (see `load_interrupt_frames`) concurrently
-            // with post-interrupt collection, because the paced stream takes
-            // seconds and the interrupt evidence arrives mid-stream.
-            anyhow::bail!("InjectAudio interrupts are dispatched by the session loop");
-        }
-        InterruptMode::InjectText { text } => serde_json::json!({
-            "type": "message",
-            "payload": {
-                "kind": "text",
-                "text": text,
-                "role": "user",
-                "message_id": format!("bench-{scenario_id}-bargein"),
-            }
-        }),
-    };
-    sink.send(Message::Text(msg.to_string().into()))
-        .await
-        .map_err(|e| anyhow::anyhow!("ws send interrupt: {e}"))?;
-    Ok(Instant::now())
-}
-
-/// Load a 16 kHz mono WAV and pre-encode it as client mic frames: 20 ms
-/// chunks, ~700 ms of appended silence so server VADs see the utterance
-/// end, and the end-of-utterance flag on the final frame.
-async fn load_interrupt_frames(path: &std::path::Path) -> anyhow::Result<Vec<Vec<u8>>> {
-    use voice_pipes::transport::wire::BinaryHeader;
-
     // Containment (same untrusted-path concern as variant configs): the path comes
     // from the untrusted suite definition; require it inside the CWD.
     let base = std::env::current_dir()?.canonicalize()?;
@@ -539,8 +570,16 @@ async fn load_interrupt_frames(path: &std::path::Path) -> anyhow::Result<Vec<Vec
             path.display()
         );
     }
+    read_wav(&canonical)
+}
 
-    let frame = voice_pipes::audio::wav_reader::read_wav(&canonical)?;
+/// Pre-encode a 16 kHz mono clip as client mic frames: 20 ms chunks, silence
+/// appended so server VADs see the utterance end, and the end-of-utterance
+/// flag on the final frame.
+pub(super) async fn load_interrupt_audio(path: &std::path::Path) -> anyhow::Result<InterruptAudio> {
+    use voice_pipes::transport::wire::BinaryHeader;
+
+    let frame = read_interrupt_wav(path).await?;
     if frame.channels != 1 || frame.sample_rate != 16_000 {
         anyhow::bail!(
             "interrupt audio must be 16 kHz mono (got {} Hz, {} ch) -- the \
@@ -558,6 +597,7 @@ async fn load_interrupt_frames(path: &std::path::Path) -> anyhow::Result<Vec<Vec
     // never answers. Providers that endpoint quickly just ignore the tail.
     const TRAILING_SILENCE_SAMPLES: usize = 64_000; // 4 s
 
+    let speech = Duration::from_millis(frame.samples.len() as u64 * 1000 / u64::from(CLIENT_RATE));
     let mut samples = frame.samples;
     samples.extend(std::iter::repeat_n(0i16, TRAILING_SILENCE_SAMPLES));
 
@@ -572,27 +612,7 @@ async fn load_interrupt_frames(path: &std::path::Path) -> anyhow::Result<Vec<Vec
         }
         frames.push(header.encode_with_payload(&payload));
     }
-    Ok(frames)
-}
-
-/// Uplink pre-encoded mic frames paced at realtime (20 ms per frame). A
-/// barge-in is a human talking over the assistant — provider turn-taking
-/// stacks, notably `ElevenLabs` Agents, assume a live mic cadence and can
-/// drop a burst-uploaded utterance. Run this concurrently with the
-/// post-interrupt collector: interrupt evidence arrives mid-stream.
-async fn uplink_frames_paced<Si>(sink: &mut Si, frames: Vec<Vec<u8>>) -> anyhow::Result<()>
-where
-    Si: SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
-{
-    let mut pacer = tokio::time::interval(Duration::from_millis(20));
-    pacer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
-    for frame in frames {
-        pacer.tick().await;
-        sink.send(Message::Binary(frame.into()))
-            .await
-            .map_err(|e| anyhow::anyhow!("ws send interrupt audio: {e}"))?;
-    }
-    Ok(())
+    Ok(InterruptAudio { frames, speech })
 }
 
 /// Map an interrupt mode to its expected `interrupted.trigger` value.
@@ -602,338 +622,6 @@ pub(super) fn trigger_for_mode(mode: &InterruptMode) -> &'static str {
         InterruptMode::InjectAudio { .. } => "server_vad",
         InterruptMode::InjectText { .. } => "early_barge",
     }
-}
-
-#[derive(Default)]
-pub(super) struct PostInterruptOutcome {
-    interrupted: bool,
-    barge_in_rtt_ms: Option<u64>,
-    tts_overrun_ms: Option<u64>,
-    recovery_ms: Option<u64>,
-    utterance_id: Option<u32>,
-}
-
-/// Outcome of the unified voice-barge-in collector: interrupt evidence
-/// plus everything the agent said after the interrupt.
-#[derive(Default)]
-pub(super) struct VoiceBargeOutcome {
-    pub(super) post: PostInterruptOutcome,
-    /// Agent text captured after the interrupt (residue + answer).
-    pub(super) response_text: Option<String>,
-    /// Provider transcription of the interrupting utterance, when echoed.
-    pub(super) stt_text: Option<String>,
-    /// Interrupt-audio start -> last completed reply turn.
-    pub(super) reply_e2e_ms: Option<f64>,
-    /// A non-interrupted `turn_metrics` arrived after the interrupt.
-    pub(super) reply_completed: bool,
-    /// The provider connection dropped mid-scenario (`clear_audio` with
-    /// reason `provider_closed`) — infrastructure failure, not a barge-in.
-    pub(super) provider_error: Option<String>,
-}
-
-/// Watch the stream after a voice (mic-audio) interrupt: record interrupt
-/// evidence (`clear_audio` / interrupted `turn_metrics` -> RTT, first
-/// `listening` -> recovery) and keep accumulating agent output until no
-/// *content* has arrived for `settle_timeout` (pings/pongs do not extend
-/// the window) or `scenario_timeout` elapses. Unlike
-/// [`collect_post_interrupt`], this does NOT stop at the flush `listening`
-/// -- the provider's answer to the interrupting utterance arrives after
-/// it, interleaved with any residue of the cancelled response.
-pub(super) async fn collect_voice_barge_in<St>(
-    stream: &mut St,
-    interrupt_sent_at: Instant,
-    config: &RunnerConfig,
-) -> VoiceBargeOutcome
-where
-    St: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
-{
-    let mut out = VoiceBargeOutcome::default();
-    let mut interrupted_at: Option<Instant> = None;
-    let mut overrun_bytes: u64 = 0;
-    let mut response_parts: Vec<String> = Vec::new();
-    let deadline = Instant::now() + config.scenario_timeout;
-    let mut last_content = Instant::now();
-
-    loop {
-        let now = Instant::now();
-        let quiet_deadline = last_content + config.settle_timeout;
-        let read_deadline = quiet_deadline.min(deadline);
-        if now >= read_deadline {
-            break;
-        }
-
-        match timeout(read_deadline - now, stream.next()).await {
-            Ok(Some(Ok(Message::Text(text)))) => {
-                last_content = Instant::now();
-                let Ok(env) = serde_json::from_str::<JsonEnvelope>(&text) else {
-                    continue;
-                };
-                match env.msg_type.as_str() {
-                    "message" | "text" => {
-                        // Only capture agent speech from after the interrupt;
-                        // pre-interrupt captions belong to the story turn.
-                        if !out.post.interrupted {
-                            continue;
-                        }
-                        let role = env
-                            .payload
-                            .get("role")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        let is_stt = env
-                            .payload
-                            .get("message_id")
-                            .and_then(|v| v.as_str())
-                            .is_some_and(|id| {
-                                id.starts_with("stt-")
-                                    || id.starts_with("utterance-")
-                                    || id.starts_with("bench-")
-                            });
-                        if let Some(t) = env.payload.get("text").and_then(|v| v.as_str()) {
-                            if role == "user" || is_stt {
-                                // The pipeline's echo of the transcribed
-                                // interrupt utterance.
-                                out.stt_text = Some(t.to_string());
-                            } else {
-                                response_parts.push(t.to_string());
-                            }
-                        }
-                    }
-                    "audio_meta" => {
-                        if !out.post.interrupted {
-                            continue;
-                        }
-                        if let Some(full) = env.payload.get("full_text").and_then(|v| v.as_str()) {
-                            response_parts.push(full.to_string());
-                        }
-                    }
-                    "control" => {
-                        let action = env
-                            .payload
-                            .get("action")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        match action {
-                            "clear_audio" | "text_truncated" => {
-                                // A `provider_closed` clear is the provider
-                                // connection dying (e.g. an ElevenLabs 1002
-                                // quota close), not the VAD interrupting —
-                                // counting it as barge-in evidence produced
-                                // convincing-but-fake RTT numbers.
-                                let reason = env
-                                    .payload
-                                    .get("reason")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                if reason == "provider_closed" {
-                                    if out.provider_error.is_none() {
-                                        out.provider_error = Some(
-                                            "provider connection closed mid-scenario".to_string(),
-                                        );
-                                    }
-                                } else if !out.post.interrupted {
-                                    out.post.interrupted = true;
-                                    let now = Instant::now();
-                                    interrupted_at = Some(now);
-                                    out.post.barge_in_rtt_ms =
-                                        Some(now.duration_since(interrupt_sent_at).as_millis()
-                                            as u64);
-                                    out.post.utterance_id = env
-                                        .payload
-                                        .get("utterance_id")
-                                        .and_then(serde_json::Value::as_u64)
-                                        .map(|v| v as u32);
-                                }
-                            }
-                            "turn_metrics" => {
-                                let interrupted_flag = env
-                                    .payload
-                                    .get("interrupted")
-                                    .and_then(serde_json::Value::as_bool)
-                                    .or_else(|| {
-                                        env.payload
-                                            .get("snapshot")
-                                            .and_then(|s| s.get("interrupted"))
-                                            .and_then(serde_json::Value::as_bool)
-                                    })
-                                    .unwrap_or(false);
-                                if interrupted_flag
-                                    && !out.post.interrupted
-                                    && out.provider_error.is_none()
-                                {
-                                    out.post.interrupted = true;
-                                    let now = Instant::now();
-                                    interrupted_at = Some(now);
-                                    out.post.barge_in_rtt_ms =
-                                        Some(now.duration_since(interrupt_sent_at).as_millis()
-                                            as u64);
-                                } else if !interrupted_flag && out.post.interrupted {
-                                    // A completed reply turn after the
-                                    // interrupt (answer, or a residue turn --
-                                    // `pipeline_must_say` disambiguates).
-                                    out.reply_completed = true;
-                                    out.reply_e2e_ms = Some(
-                                        Instant::now()
-                                            .duration_since(interrupt_sent_at)
-                                            .as_secs_f64()
-                                            * 1000.0,
-                                    );
-                                }
-                            }
-                            "state_changed" => {
-                                let state = env
-                                    .payload
-                                    .get("state")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                if state == "listening"
-                                    && out.post.recovery_ms.is_none()
-                                    && let Some(t0) = interrupted_at
-                                {
-                                    out.post.recovery_ms =
-                                        Some(Instant::now().duration_since(t0).as_millis() as u64);
-                                }
-                            }
-                            "closing" => break,
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Some(Ok(Message::Binary(bin)))) => {
-                // Agent audio (answer or residue) -- content, extends the
-                // quiescence window. Frames received before the interrupt takes
-                // effect count as post-interrupt TTS overrun (16 kHz mono i16 = 32 B/ms).
-                if !out.post.interrupted {
-                    overrun_bytes += bin.len() as u64;
-                }
-                last_content = Instant::now();
-            }
-            // Err: quiet for settle_timeout (or scenario deadline).
-            Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => break,
-            Ok(Some(Ok(_))) => {} // ping/pong: NOT content, window unchanged
-        }
-    }
-
-    if out.post.interrupted {
-        out.post.tts_overrun_ms = Some(overrun_bytes / 32);
-    }
-    if !response_parts.is_empty() {
-        out.response_text = Some(response_parts.join(""));
-    }
-    out
-}
-
-/// After firing the interrupt, watch the stream for evidence the
-/// pipeline interrupted (`clear_audio` / `text_truncated` / interrupted
-/// `turn_metrics`) and returned to Listening.
-pub(super) async fn collect_post_interrupt<St>(
-    stream: &mut St,
-    interrupt_sent_at: Instant,
-    config: &RunnerConfig,
-) -> PostInterruptOutcome
-where
-    St: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
-{
-    let mut out = PostInterruptOutcome::default();
-    let mut interrupted_at: Option<Instant> = None;
-    let mut overrun_bytes: u64 = 0;
-    let deadline = Instant::now() + config.settle_timeout;
-
-    while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(Message::Text(text)))) => {
-                let Ok(env) = serde_json::from_str::<JsonEnvelope>(&text) else {
-                    continue;
-                };
-                if env.msg_type != "control" {
-                    continue;
-                }
-                let action = env
-                    .payload
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                match action {
-                    "clear_audio" | "text_truncated" => {
-                        if !out.interrupted {
-                            out.interrupted = true;
-                            let now = Instant::now();
-                            interrupted_at = Some(now);
-                            out.barge_in_rtt_ms =
-                                Some(now.duration_since(interrupt_sent_at).as_millis() as u64);
-                            out.utterance_id = env
-                                .payload
-                                .get("utterance_id")
-                                .and_then(serde_json::Value::as_u64)
-                                .map(|v| v as u32);
-                        }
-                    }
-                    "turn_metrics" => {
-                        let interrupted_flag = env
-                            .payload
-                            .get("interrupted")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false);
-                        if interrupted_flag && !out.interrupted {
-                            out.interrupted = true;
-                            let now = Instant::now();
-                            interrupted_at = Some(now);
-                            out.barge_in_rtt_ms =
-                                Some(now.duration_since(interrupt_sent_at).as_millis() as u64);
-                            out.utterance_id = env
-                                .payload
-                                .get("utterance_id")
-                                .and_then(serde_json::Value::as_u64)
-                                .map(|v| v as u32);
-                        }
-                    }
-                    "state_changed" => {
-                        let state = env
-                            .payload
-                            .get("state")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if state == "listening" {
-                            if let Some(t0) = interrupted_at {
-                                out.recovery_ms =
-                                    Some(Instant::now().duration_since(t0).as_millis() as u64);
-                            }
-                            if out.interrupted {
-                                out.tts_overrun_ms = Some(overrun_bytes / 32);
-                            }
-                            return out;
-                        }
-                    }
-                    "closing" => {
-                        if out.interrupted {
-                            out.tts_overrun_ms = Some(overrun_bytes / 32);
-                        }
-                        return out;
-                    }
-                    _ => {}
-                }
-            }
-            Ok(Some(Ok(Message::Binary(bin)))) => {
-                // Assistant PCM frames still arriving after interrupt fired
-                // (16 kHz mono i16 PCM = 32 bytes/ms).
-                overrun_bytes += bin.len() as u64;
-            }
-            Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) | Err(_) => {
-                if out.interrupted {
-                    out.tts_overrun_ms = Some(overrun_bytes / 32);
-                }
-                return out;
-            }
-            Ok(Some(Ok(_))) => {}
-        }
-    }
-    if out.interrupted {
-        out.tts_overrun_ms = Some(overrun_bytes / 32);
-    }
-    out
 }
 
 /// Apply scenario-level barge-in assertions.
@@ -966,21 +654,15 @@ pub(super) fn score_barge_in(
             ));
         }
     }
-    if let (Some(cap), Some(actual)) = (expected.max_barge_in_rtt_ms, barge.barge_in_rtt_ms)
-        && actual > cap
-    {
-        failures.push(format!("max_barge_in_rtt_ms: got {actual}ms, cap {cap}ms"));
+    score_caps(expected, barge, failures);
+    if barge.fired_while_speaking == Some(false) {
+        failures.push(
+            "the agent was not speaking when the interrupt fired: ask for a longer reply \
+             or fire earlier"
+                .into(),
+        );
     }
-    if let (Some(cap), Some(actual)) = (expected.max_tts_overrun_ms, barge.tts_overrun_ms)
-        && actual > cap
-    {
-        failures.push(format!("max_tts_overrun_ms: got {actual}ms, cap {cap}ms"));
-    }
-    if let (Some(cap), Some(actual)) = (expected.max_recovery_ms, barge.recovery_ms)
-        && actual > cap
-    {
-        failures.push(format!("max_recovery_ms: got {actual}ms, cap {cap}ms"));
-    }
+    score_reaction(expected, barge, failures);
     if expected.follow_up_must_complete && !barge.follow_up_completed {
         failures.push("follow_up_must_complete: follow-up turn did not complete".into());
     }
@@ -1017,6 +699,52 @@ pub(super) fn score_barge_in(
     for t in turns {
         if let Some(err) = &t.error {
             failures.push(format!("turn {}: {err}", t.turn_id));
+        }
+    }
+}
+
+/// The timing caps.
+fn score_caps(expected: &ScenarioExpected, barge: &BargeInResult, failures: &mut Vec<String>) {
+    // A cap on something that was not measured has not been met.
+    for (name, cap, actual) in [
+        (
+            "max_barge_in_rtt_ms",
+            expected.max_barge_in_rtt_ms,
+            barge.barge_in_rtt_ms,
+        ),
+        (
+            "max_tts_overrun_ms",
+            expected.max_tts_overrun_ms,
+            barge.tts_overrun_ms,
+        ),
+        (
+            "max_recovery_ms",
+            expected.max_recovery_ms,
+            barge.recovery_ms,
+        ),
+    ] {
+        match (cap, actual) {
+            (Some(cap), Some(actual)) if actual > cap => {
+                failures.push(format!("{name}: got {actual}ms, cap {cap}ms"));
+            }
+            (Some(cap), None) => failures.push(format!("{name}: not measured, cap {cap}ms")),
+            _ => {}
+        }
+    }
+}
+
+/// What the agent did with its old reply.
+fn score_reaction(expected: &ScenarioExpected, barge: &BargeInResult, failures: &mut Vec<String>) {
+    if !expected.after_interrupt.is_empty() {
+        let want = &expected.after_interrupt;
+        match barge.reaction {
+            Some(got) if want.contains(&got) => {}
+            Some(got) => failures.push(format!(
+                "after_interrupt: want one of {want:?}, got {got:?}"
+            )),
+            None => failures.push(format!(
+                "after_interrupt: want one of {want:?}, not measured"
+            )),
         }
     }
 }

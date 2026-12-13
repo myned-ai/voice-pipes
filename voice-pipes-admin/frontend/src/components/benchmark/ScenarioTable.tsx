@@ -2,7 +2,7 @@ import { useState } from 'react';
 import axios from 'axios';
 import { CheckCircle, XCircle, AlertTriangle, Clock, ClipboardCopy, Check } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
-import type { VariantResults, ScenarioRunStatus } from './types';
+import type { BargeInResult, VariantResults, ScenarioRunStatus } from './types';
 import MetricTooltip from './MetricTooltip';
 import { buildScenarioReportForLlm } from './scenarioReportForLlm';
 import { API_BASE } from '../../config/api';
@@ -11,6 +11,12 @@ function fmtMs(ms: number | null | undefined): string {
   if (ms == null) return '—';
   if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(1)} s`;
+}
+
+function fmtReaction(b: BargeInResult | null | undefined): string {
+  if (!b?.reaction) return '—';
+  const text = b.reaction.replace('_', ' ');
+  return b.reaction_judged ? `${text} (AI judge)` : text;
 }
 
 function StatusIcon({ status }: { status: ScenarioRunStatus }) {
@@ -279,10 +285,22 @@ export default function ScenarioTable({
               ? <span className="text-red-400">yes (false trigger)</span>
               : <span className="text-emerald-400">no (expected)</span>;
           }
-          return b.interrupted
-            ? <span className="text-emerald-400">yes ({b.trigger ?? '?'})</span>
+          if (b.interrupted) return <span className="text-emerald-400">yes ({b.trigger ?? '?'})</span>;
+          // Whether keeping on was right is the scenario's verdict, not this row's.
+          return b.reaction === 'kept_talking'
+            ? <span>no</span>
             : <span className="text-red-400">no</span>;
         }),
+      },
+      ...(scenarios.some(s => s.result?.barge_in?.heard_ms != null)
+        ? [{
+          label: 'Heard Before Interrupt',
+          values: scenarios.map(s => fmtMs(s.result?.barge_in?.heard_ms)),
+        }]
+        : []),
+      {
+        label: 'Reaction',
+        values: scenarios.map(s => fmtReaction(s.result?.barge_in)),
       },
       {
         label: 'Barge-in RTT',

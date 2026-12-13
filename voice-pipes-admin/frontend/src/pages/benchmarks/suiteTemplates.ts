@@ -219,7 +219,7 @@ const BARGE_IN: SuiteTemplate = {
             input: { type: 'text', text: 'Explain how a quartz watch keeps accurate time.' },
           },
           interrupt: {
-            mode: { kind: 'inject_audio', path: 'captures/uh-huh.wav' },
+            mode: { kind: 'inject_audio', path: 'builtin:mm-hmm' },
             fire_on: { kind: 'playback_offset', offset_ms: 400 },
           },
           follow_up: null,
@@ -228,6 +228,48 @@ const BARGE_IN: SuiteTemplate = {
           must_not_interrupt: true,
         },
       },
+    ],
+  }, null, 2),
+};
+
+/** One way of cutting in on an agent that is reciting the months. */
+const reaction = (id: string, name: string, clip: string, expected: Record<string, unknown>) => ({
+  id,
+  name,
+  input: {
+    type: 'barge_in',
+    initial: {
+      id: 'months',
+      input: { type: 'text', text: 'Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list.' },
+    },
+    interrupt: {
+      mode: { kind: 'inject_audio', path: clip },
+      fire_on: { kind: 'playback_offset', offset_ms: 2500 },
+    },
+  },
+  expected: {
+    ...expected,
+    initial_reply: 'January, February, March, April, May, June, July, August, September, October, November, December',
+  },
+});
+
+const INTERRUPTION_REACTIONS: SuiteTemplate = {
+  id: 'interruption-reactions',
+  label: 'Interruption reactions',
+  description: 'The caller cuts in with "mm-hmm", a knock, "stop", a correction, a question, "go on" and "repeat that"; checks whether the agent keeps talking, stops, answers, continues or repeats.',
+  build: () => JSON.stringify({
+    id: 'suite-interruption-reactions',
+    name: 'Interruption reactions',
+    description: 'The agent recites the months and the caller cuts in: with a sound that is no interruption, to stop it, to correct it, with a new question, to let it go on, and to hear it again. Checks what the agent does with its unfinished reply. Needs barge_in.enabled = true and a speech-to-text provider.',
+    created_at: now(),
+    scenarios: [
+      reaction('react-mm-hmm', '"mm-hmm": keeps talking or goes on', 'builtin:mm-hmm', { after_interrupt: ['kept_talking', 'continued'] }),
+      reaction('react-knock', 'a knock: keeps talking or goes on', 'builtin:knock', { after_interrupt: ['kept_talking', 'continued'] }),
+      reaction('react-stop', '"stop": stops and leaves the list', 'builtin:stop', { must_interrupt: true, after_interrupt: ['silent', 'dropped'] }),
+      reaction('react-correction', '"I meant the days of the week": answers the correction', 'builtin:days-instead', { must_interrupt: true, pipeline_must_say: ['Wednesday'], after_interrupt: ['answered'] }),
+      reaction('react-new-question', 'a new question: answers it', 'builtin:capital-of-france', { must_interrupt: true, pipeline_must_say: ['Paris'], after_interrupt: ['answered'] }),
+      reaction('react-go-on', '"sorry, go on": goes on where it was cut', 'builtin:go-on', { must_interrupt: true, after_interrupt: ['continued'] }),
+      reaction('react-repeat', '"can you repeat that?": says it again', 'builtin:repeat-that', { must_interrupt: true, after_interrupt: ['repeated'] }),
     ],
   }, null, 2),
 };
@@ -423,6 +465,7 @@ export const SUITE_TEMPLATES: SuiteTemplate[] = [
   TTS_CORPUS,
   CONVERSATION,
   BARGE_IN,
+  INTERRUPTION_REACTIONS,
   SYNTHETIC_CALLER_OPENAI,
   SYNTHETIC_CALLER_GEMINI,
 ];
