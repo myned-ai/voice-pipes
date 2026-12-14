@@ -82,3 +82,19 @@ fn panicking_lock_holder_does_not_break_the_ring() {
     clear_playback_ring(&ring);
     assert!(ring.lock().is_empty());
 }
+
+/// Feeding and clearing count the samples of the audio fed, whatever the
+/// device's channel count, so their difference is what was played.
+#[test]
+fn feeding_and_clearing_the_ring_count_samples() {
+    let ring = ring();
+    let frame = AudioFrame {
+        samples: vec![100; 300],
+        sample_rate: 48_000,
+        channels: 1,
+    };
+    let channels = playback_device_channels();
+    assert_eq!(feed_playback_ring(&ring, &frame, channels), 300);
+    assert_eq!(clear_playback_ring(&ring), 300);
+    assert_eq!(clear_playback_ring(&ring), 0);
+}

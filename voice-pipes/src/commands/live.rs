@@ -22,6 +22,10 @@ use super::{AUDIT_SINK_CAP, HARDWARE_FLUSH_DELAY, REQUEST_COUNTER, TRACE_CHANNEL
 /// must not cost the whole session.
 const WARM_UP_BUDGET: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// How long a finished or interrupted turn may take to record its reply in
+/// history before it is aborted.
+const TURN_WIND_DOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
 // ── Live: mic -> STT -> TTS -> speaker ────────────────────────
 
 #[instrument(skip_all)]
@@ -421,9 +425,11 @@ pub async fn run_live(
             .as_ref()
             .map(|t| voice_pipes_sdk::SanitizeConfig::from_tts(Some(t), &t.provider, &[]));
         let utt_id = utterance.utterance_id;
+        let ledger = std::sync::Arc::new(parking_lot::Mutex::new(pipeline::AudioLedger::default()));
+        let turn_ledger = std::sync::Arc::clone(&ledger);
         // Discard event-channel messages in live mode (no transport to forward to).
         let (event_tx, _event_rx) = tokio::sync::mpsc::channel(8);
-        let utterance_handle = tokio::spawn(async move {
+        let mut utterance_handle = tokio::spawn(async move {
             pipeline::process_utterance(
                 &utterance,
                 proc_tx,
@@ -438,9 +444,8 @@ pub async fn run_live(
                     output_chunking,
                     audit: utt_audit,
                     pe_tx: None,
-                    ledger: std::sync::Arc::new(parking_lot::Mutex::new(
-                        pipeline::AudioLedger::default(),
-                    )), // Live mode does not benchmark cold-start; opt out semantically
+                    ledger: turn_ledger,
+                    // Live mode does not benchmark cold-start; opt out semantically
                     // by starting from `false` so every turn reports `cold_start = false`.
                     tts_cold_start: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     spec_manager: None,
@@ -455,6 +460,9 @@ pub async fn run_live(
         let mut first_audio = true;
         let cancel_playback = cancel.clone();
         let mut interrupted = false;
+        // Samples handed to the speaker, their rate, and how many of them an
+        // interruption cut off.
+        let (mut fed, mut fed_rate, mut unplayed) = (0, 0, 0);
 
         loop {
             tokio::select! {
@@ -462,7 +470,7 @@ pub async fn run_live(
                 () = cancel_playback.cancelled() => {
                     // Interrupted! Clear the ring buffer for immediate silence.
                     if let Some(ref ring) = playback_ring {
-                        audio::playback::clear_playback_ring(ring);
+                        unplayed = audio::playback::clear_playback_ring(ring);
                     }
                     interrupted = true;
                     tracing::info!("orchestrator: utterance interrupted");
@@ -504,7 +512,8 @@ pub async fn run_live(
                         // Feed ring buffer
                         if !c.samples.is_empty()
                             && let Some(ref ring) = playback_ring {
-                                audio::playback::feed_playback_ring(ring, &frame, audio::playback::playback_device_channels());
+                                fed += audio::playback::feed_playback_ring(ring, &frame, audio::playback::playback_device_channels());
+                                fed_rate = frame.sample_rate;
                             }
 
                         // Audit
@@ -530,9 +539,35 @@ pub async fn run_live(
             }
         }
 
-        // Wait for the utterance tasks to finish.
-        utterance_handle.abort();
-        let _ = utterance_handle.await;
+        if !interrupted {
+            // Drain remaining audio before going back to listening.
+            if let Some(ref ring) = playback_ring {
+                tokio::select! {
+                    () = audio::playback::drain_playback_ring(ring) => {}
+                    () = cancel_playback.cancelled() => {
+                        unplayed = audio::playback::clear_playback_ring(ring);
+                        interrupted = true;
+                        tracing::info!("orchestrator: utterance interrupted during drain");
+                    }
+                }
+            }
+        }
+
+        // The turn records its reply as it ends, and the next one reads it.
+        if tokio::time::timeout(TURN_WIND_DOWN_GRACE, &mut utterance_handle)
+            .await
+            .is_err()
+        {
+            utterance_handle.abort();
+            let _ = utterance_handle.await;
+        }
+        if interrupted {
+            let heard = heard_text(&ledger.lock(), fed.saturating_sub(unplayed), fed_rate);
+            // The first processor that keeps the conversation takes it.
+            let _ = text_processors
+                .iter()
+                .find_map(|p| p.truncate_history(&heard));
+        }
 
         // Drain stale audio chunks left in the shared channel.
         while utterance_audio_rx.try_recv().is_ok() {}
@@ -546,19 +581,6 @@ pub async fn run_live(
                 stt_provider: stt_name.clone(),
                 tts_provider: tts_name.clone(),
             });
-        }
-
-        if !interrupted {
-            // Drain remaining audio before going back to listening.
-            if let Some(ref ring) = playback_ring {
-                tokio::select! {
-                    () = audio::playback::drain_playback_ring(ring) => {}
-                    () = cancel_playback.cancelled() => {
-                        audio::playback::clear_playback_ring(ring);
-                        tracing::info!("orchestrator: utterance interrupted during drain");
-                    }
-                }
-            }
         }
 
         pipeline::set_turn_state(&turn_state, pipeline::TurnState::Listening);
@@ -585,6 +607,15 @@ pub async fn run_live(
 
     println!("\n👋 Stopped.");
     Ok(())
+}
+
+/// The part of a reply heard once `played` samples at `sample_rate` had
+/// left the speaker; empty when none had.
+fn heard_text(ledger: &pipeline::AudioLedger, played: usize, sample_rate: u32) -> String {
+    let played_ms = (played as u64 * 1000)
+        .checked_div(u64::from(sample_rate))
+        .unwrap_or(0);
+    ledger.text_at_offset(played_ms).unwrap_or_default()
 }
 
 // ── Listen: mic -> STT only ──────────────────────────────────
@@ -695,3 +726,7 @@ pub async fn run_listen(
     println!("\n👋 Stopped.");
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests/live.rs"]
+mod tests;

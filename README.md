@@ -65,12 +65,16 @@ cargo install --locked --git https://github.com/myned-ai/voice-pipes voice-pipes
 
 ## 4 Ways to Use Voice Pipes
 
-### 1. Run a Complete Local Voice Agent in 12 Lines of TOML
+### 1. Run a Complete Local Voice Agent in 16 Lines of TOML
 
 No Python environments, no cloud API keys, and nothing leaves your machine:
 
 ```toml
 # my-agent.toml — 100% local STT + LLM + TTS cascade
+[vad]
+mode = "auto"
+model = "models/silero_vad.onnx"
+
 [stt]
 provider = "parakeet-tdt"
 model_dir = "models/parakeet-tdt"

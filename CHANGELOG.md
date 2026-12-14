@@ -91,6 +91,8 @@ migration note.
 - **Audio dropped by the pacer was invisible:** speech that did not fit the pacing buffer was dropped at DEBUG. It is now counted, with one WARN per utterance that lost audio and the session total at session end.
 - **gRPC TTS latency sample included the consumer:** the time the pipeline took to accept each frame was counted as provider latency.
 - **Lost turn counts:** two turn events of one session arriving together (or a turn and the session end) could each overwrite the other's update of the session record.
+- **`live` keeps an interrupted reply in history only as far as it was heard:** the turn was aborted before its reply was recorded and the reply was never cut, so the next turn assumed the user had heard nothing, or all of it.
+- **The README's local agent answers:** its config had no `[vad]`, so nothing marked the end of the user's speech.
 - **Probe audio proxy:** the audio name is now restricted to a plain file name before it becomes part of the worker URL.
 - **Path traversal in the file-backed session store:** record ids were used as file names without validation.
 - **Task leak after a session ended:** with a session duration limit set, the duration watchdog and the pacer of a finished session ran on until the limit.

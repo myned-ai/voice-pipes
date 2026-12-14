@@ -104,8 +104,12 @@ fn fill_from_ring(buf: &mut VecDeque<f32>, data: &mut [f32]) {
 
 /// Push an `AudioFrame` into the playback ring buffer, bounded by
 /// `MAX_RING_SECONDS` of device audio. Samples past the cap are dropped
-/// (newest-first) with a warning.
-pub fn feed_playback_ring(ring: &PlaybackRing, frame: &AudioFrame, device_channels: usize) {
+/// (newest-first) with a warning. Returns how many samples were queued.
+pub fn feed_playback_ring(
+    ring: &PlaybackRing,
+    frame: &AudioFrame,
+    device_channels: usize,
+) -> usize {
     let cap = PLAYBACK_DEVICE_RATE
         .load(Ordering::Relaxed)
         .saturating_mul(device_channels.max(1))
@@ -119,6 +123,7 @@ pub fn feed_playback_ring(ring: &PlaybackRing, frame: &AudioFrame, device_channe
             "playback ring full (producer far ahead of playback); dropping newest audio"
         );
     }
+    frame.samples.len() - dropped
 }
 
 /// Push samples (fanned out to `device_channels`) until the ring holds
@@ -143,9 +148,11 @@ fn push_bounded(
 }
 
 /// Drop all queued samples from the playback ring buffer (used on
-/// barge-in / interruption to silence playback immediately).
-pub fn clear_playback_ring(ring: &PlaybackRing) {
-    ring.lock().clear();
+/// barge-in / interruption to silence playback immediately). Returns how
+/// many samples per channel had not been played.
+pub fn clear_playback_ring(ring: &PlaybackRing) -> usize {
+    let unplayed = ring.lock().drain(..).len();
+    unplayed / playback_device_channels().max(1)
 }
 
 /// Wait until the ring buffer is empty (all audio played).
