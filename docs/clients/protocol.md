@@ -277,7 +277,7 @@ Must be the first client control message after WebSocket open.
 
 Server behavior:
 
-- On success: sends `session_ready` with `resumed: true`, returns a rotated `session_token`, then replays buffered server messages for the resumed session.
+- On success: sends `session_ready` with `resumed: true`, and returns a rotated `session_token`. The session id and the `configure` values are restored. The conversation history is not: the agent starts with no memory of the earlier connection and speaks its configured greeting again. Messages sent while the client was away are lost.
 - On invalid/expired token: sends `action: "error"` (`code: 1002`, session resume failed) and closes.
 - Any non-`configure`/non-`resume` first message: sends `action: "error"` (`code: 1003`, invalid handshake) and closes.
 
@@ -307,8 +307,10 @@ actually played (sample-accurate barge-in support).
 }
 ```
 
-Used to compute `retained_text` in `HistoryModified` and to set
-`client_interrupted: true` in the per-utterance summary.
+The server computes `retained_text` in `HistoryModified` from
+`last_played_offset_ms` and its own record of the audio it sent, and sets
+`client_interrupted: true` in the per-utterance summary. `last_played_text` is
+informational: the server logs a mismatch and never writes it to the history.
 
 #### `action: "timing_report"` — client timing event
 
@@ -488,7 +490,7 @@ Notable server-emitted `kind`s:
 | `kind` | Description |
 |---|---|
 | `tool_call` / `tool_result` | Server/agent tool transparency — *facts about tool activity, not transcripts*; render as activity indicators, never as spoken content |
-| `trigger_action` | **Client-side tool command**: payload `{ call_id, name, arguments }`. The client executes the command and reports back with `action: "client_tool_result"` (§3.5). Issued silently — no spoken filler accompanies it |
+| `trigger_action` | **Client-side tool command**: payload `{ call_id, name, arguments, speak_on_result }`. The client executes the command and reports back with `action: "client_tool_result"` (§3.5). Issued silently — no spoken filler accompanies it, unless the worker has `[agent.tool_wait]` set, in which case the engine speaks the configured phrases as ordinary agent utterances while the call is in flight and the agent is quiet. Answer the empty end-of-utterance frame of the tool-call turn with `playback_complete` like any other, or the session never goes idle |
 
 ### 4.3 `"audio_annotation"` — time-aligned sideband annotations
 
@@ -564,7 +566,7 @@ Notes:
   next spoken id, or a single typed message moves the prediction past ten
   thousand and every spoken turn after it is mislabelled.
 - `resumed: false` indicates a new session created by `configure`.
-- `resumed: true` indicates session reattachment via `resume`.
+- `resumed: true` indicates a `resume`: the same session id and configuration, with an empty conversation.
 - The returned `session_token` is authoritative for the next reconnect attempt.
 
 #### `action: "state_changed"` — pipeline processing state
@@ -698,7 +700,8 @@ Sent when the session's fidelity `tier` changes, not on every measurement.
 `tier` is what the server decided from every link signal it has (ping RTT,
 the client's `net_report` and `playback_quality`, its own socket-write
 latency). It only ever leaves `full` when `[adaptive_quality]` is enabled on
-the worker. Clients should degrade in step: a deeper jitter buffer, a lower
+the worker. It is a signal for the client: the server sends the same audio and
+annotations at every tier. Clients should adapt: a deeper jitter buffer, a lower
 avatar update rate, a "poor connection" hint.
 
 #### `action: "error"` — pipeline error
@@ -788,6 +791,8 @@ of each TTS fragment.
 `total_fragment_duration_ms` is optional; present if the backend precalculated the entire fragment duration before starting audio transfer.
 `word_timings` is always present (set to `null` when unavailable) whenever a caption is attached, and populated with word-level alignment when the TTS provider supplies it (e.g. ElevenLabs with timestamps enabled).
 
+**Fragment update.** In a classic (STT, LLM, TTS) session each fragment is closed by a second `audio_meta` with the same `utterance_id`, `fragment_idx` and `text`, followed by a binary audio frame with **no samples**. It carries what was not known when the fragment opened: `total_fragment_duration_ms`, the fragment's measured length, and the complete `word_timings` when the provider timed words after the first audio. Treat it as an update to the caption already shown, not as a new caption: an `audio_meta` with a caption whose audio frame is empty, is not the end of the utterance, and has `total_fragment_duration_ms` set. A fragment that produced no audio sends its one caption the same way without `total_fragment_duration_ms`. Every `audio_meta` is followed by exactly one binary frame, in PCM and in Opus, so a client may pair them in order.
+
 ---
 
 ## 5. Internal pipeline events (`PipelineEvent`)
@@ -817,7 +822,7 @@ They are **not** sent to the client directly. They are consumed by:
 | `barge_in_resolved` | `utterance_id`, `trigger`, `played_ms?`, `retained_text`, `barge_in_rtt_ms?` | Resolved barge-in record, emitted once per interrupted turn after history truncation; supersedes `interrupted` |
 | `history_modified` | `modification` (see below) | Conversation history truncated after interruption |
 | `client_timing` | `utterance_id`, `timing_event`, `client_timestamp_ms` | Client-reported timing forwarded into the pipeline event bus |
-| `caption_emitted` | `utterance_id`, `fragment_idx`, `text` | Caption text emitted for an audio segment |
+| `caption_emitted` | `utterance_id`, `fragment_idx`, `text` | Caption text emitted for an audio segment, once per fragment (the fragment update is not a second caption) |
 | `pipeline_error` | `utterance_id?`, `component`, `message` | A pipeline component reported an error |
 | `turn_metrics_ready` | `utterance_id`, `metrics` (`TurnMetricsSnapshot`) | Per-turn latency breakdown, surfaced after the turn completes |
 

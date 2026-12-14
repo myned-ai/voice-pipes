@@ -108,6 +108,18 @@ pub(super) fn assemble(measured: TurnMeasurements<'_>) -> TurnMetricsSnapshot {
     if m.utterance.source.is_agent() {
         snapshot.initiator = crate::pipeline::metrics::TurnInitiator::Agent;
     }
+    snapshot.measurement_faults = super::measurement::measurement_faults(&snapshot.components);
+    for fault in &snapshot.measurement_faults {
+        tracing::warn!(
+            utterance_id = snapshot.utterance_id,
+            rule = %fault.rule,
+            component = %fault.component,
+            metric = %fault.metric,
+            value = fault.value,
+            bound = ?fault.bound,
+            "measurement fault on the turn record"
+        );
+    }
     snapshot
 }
 

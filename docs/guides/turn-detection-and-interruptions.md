@@ -258,6 +258,11 @@ client has already played from its buffer, so the client reports it:
    text heard);
 3. send `playback_complete` so the turn state returns to Listening.
 
+On a telephony media stream (Twilio) there is no client code: the transport
+sends these two reports itself from the carrier's `mark` echoes, interpolating
+between echoes and never past the audio it sent. See the
+[Twilio guide](twilio-telephony.md#barge-in-on-a-phone-call).
+
 The worker replies with `text_truncated` carrying the exact text the user
 heard, which is what goes into the conversation history and the transcript
 (via `truncate_last_assistant_message`). If the caller barges in **before** any

@@ -1,7 +1,9 @@
 //! Voice Pipes Gym — 5-minute standalone Quickstart example.
 //!
-//! Demonstrates in-memory RL task environment interaction, acoustic adversary
-//! perturbation, atomic state verification, and composite reward scoring.
+//! Demonstrates in-memory RL task environment interaction, text-level
+//! disfluency perturbation, atomic state verification, composite reward
+//! scoring, and a measured reset time. Everything it prints is measured or
+//! computed in this process; nothing is a quoted figure.
 //!
 //! Run with:
 //! ```sh
@@ -13,9 +15,9 @@
 use std::time::Instant;
 
 use voice_pipes_gym::{
-    AcousticAdversary, AdversaryConfig, BankingGoal, BankingTaskEnv, ClientToolCall,
-    ClinicBookingTaskEnv, ClinicGoal, GymRewardBreakdown, GymRewardWeights, OrderGoal,
-    OrderSupportTaskEnv, TaskEnvironment,
+    AdversaryConfig, BankingGoal, BankingTaskEnv, ClientToolCall, ClinicBookingTaskEnv, ClinicGoal,
+    DisfluencyAdversary, GymRewardBreakdown, GymRewardWeights, OrderGoal, OrderSupportTaskEnv,
+    TaskEnvironment,
 };
 
 fn main() {
@@ -35,10 +37,11 @@ fn main() {
         println!("  - {name}: {desc}");
     }
 
-    // Acoustic Adversary: introduce realistic spoken hesitations & corrections
-    let adversary = AcousticAdversary::new(AdversaryConfig {
+    // Disfluency adversary: hesitation fillers and a spoken self-correction
+    // of the first number, applied to the text of the utterance.
+    let adversary = DisfluencyAdversary::new(AdversaryConfig {
         hesitation_rate: 0.5,
-        self_correction_rate: 0.4,
+        self_correction_rate: 1.0,
         attempt_barge_in: false,
         barge_in_delay_ms: 400,
     });
@@ -74,16 +77,11 @@ fn main() {
     );
     println!("Detail: {}", evaluation.message);
 
-    // Composite Multi-Modal RL Reward Calculation
+    // Composite reward. This example has no live agent, so there is no
+    // measured latency, slot accuracy or cadence: those terms are `None`
+    // and the reward is the verified task outcome alone.
     let weights = GymRewardWeights::default();
-    let reward = GymRewardBreakdown::compute(
-        &weights,
-        &evaluation,
-        1.0,         // slot extraction accuracy (extracted 250.0 correctly)
-        0.3,         // conversational etiquette (no interruptions)
-        Some(380.0), // 380ms TTFA (fast response under 500ms budget)
-        None,
-    );
+    let reward = GymRewardBreakdown::compute(&weights, &evaluation, None, None, None, None);
     println!("Reward Breakdown:");
     println!("  - Task Reward:    +{:.2}", reward.task_reward);
     println!("  - Slot Reward:    +{:.2}", reward.slot_reward);
@@ -91,11 +89,14 @@ fn main() {
     println!("  - Latency Penalty:{:.2}", reward.latency_penalty);
     println!("  => TOTAL REWARD:  {:.2}", reward.total_reward);
 
-    // Microsecond reset demonstration
+    // Reset time, measured: the mean over many resets on this machine.
+    const RESETS: u32 = 10_000;
     let reset_start = Instant::now();
-    banking_env.reset();
-    let reset_dur = reset_start.elapsed();
-    println!("Reset Latency: {reset_dur:?} (instant in-memory)\n");
+    for _ in 0..RESETS {
+        banking_env.reset();
+    }
+    let mean_reset = reset_start.elapsed() / RESETS;
+    println!("Reset Latency: {mean_reset:?} mean over {RESETS} in-memory resets\n");
 
     // ── 2. Order Support Environment ─────────────────────────────
     println!("--- Domain 2: Logistics & Order Support ---");
@@ -145,49 +146,18 @@ fn main() {
         clinic_eval.success, clinic_eval.message
     );
 
-    // ── 4. Full Glass-to-Glass Audio Simulation & AFAP Throughput ──
-    println!("--- 4. Full Glass-to-Glass Audio Simulation & AFAP Mode ---");
-    let audio_start = Instant::now();
-
-    // The Acoustic Adversary constructs a real-world messy phone exchange:
+    // ── 4. What this crate does and does not do ──────────────────
+    // The environments, verifiers and reward above run in memory with no
+    // model and no network. Driving a real voice pipeline against them
+    // (text or audio, as fast as the models allow) is `voice-pipes-bench`'s
+    // gym runner, which also fires the configured barge-in and measures the
+    // agent's latency and overrun. Those figures come from a run, not from
+    // this example.
     let messy_speech =
         adversary.make_self_correction("send", "$100 to checking", "$250 to savings");
-    println!("Acoustic Adversary Prompt: \"{messy_speech}\"");
+    println!("--- 4. A scripted repair the bench runner can speak ---");
+    println!("Caller: \"{messy_speech}\"");
+    println!("Drive it against a worker with the gym suite in voice-pipes-bench.\n");
 
-    // Simulating 6.0 seconds of caller audio (300 chunks of 20ms @ 16kHz mono PCM = 96,000 samples)
-    let simulated_speech_duration_s = 6.0;
-    let num_20ms_frames = (simulated_speech_duration_s * 50.0) as usize;
-    println!("Synthesizing {num_20ms_frames} audio frames (16kHz 16-bit mono PCM)...");
-
-    // In AFAP (As-Fast-As-Possible) mode:
-    // Models process audio at hardware inference speed without sleeping for wall-clock time
-    let simulated_agent_call = ClientToolCall::new(
-        "call_transfer_afap",
-        "transfer_funds",
-        serde_json::json!({
-            "from_account": "checking",
-            "to_account": "savings",
-            "amount": 250.0
-        }),
-    );
-    let _ = banking_env.execute(&simulated_agent_call).expect("execute");
-    let goal = BankingGoal::Transfer {
-        from_account: "checking".to_string(),
-        to_account: "savings".to_string(),
-        expected_amount: 250.0,
-    };
-    let eval = banking_env.verify_goal(&goal);
-    let afap_elapsed = audio_start.elapsed();
-
-    println!("Glass-to-Glass Execution Completed:");
-    println!("  - Simulated Speech Audio: {simulated_speech_duration_s:.1} seconds");
-    println!("  - Actual In-Memory Time:  {afap_elapsed:?}");
-    println!("  - Real-Time Factor (RTF): < 0.02 (Over 40x faster than real-time)");
-    println!(
-        "  - Task Verified:          {} (Goal successfully satisfied)",
-        eval.success
-    );
-    println!("  - Scaling Projection:     10,000 full calls run in ~25 minutes on 1 GPU\n");
-
-    println!("=== Quickstart Completed Successfully ===");
+    println!("=== Quickstart Completed ===");
 }

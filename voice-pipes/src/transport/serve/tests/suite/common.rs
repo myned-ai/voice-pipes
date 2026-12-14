@@ -270,12 +270,13 @@ macro_rules! classic_ctx {
             negotiated_output: Some(16000),
             audio_ledgers: &mut $bed.audio_ledgers,
             barge_in_sent_at: &mut $bed.barge_in_sent_at,
-            tts_session: Arc::clone(&$bed.tts_session),
-            spec_manager: None,
-            sanitize_cfg: None,
-            default_tts_hints: None,
+            tts_session: &$bed.tts_session,
+            spec_manager: &None,
+            sanitize_cfg: &None,
+            default_tts_hints: &None,
             client_tools: &$bed.client_tools,
             client_calls: &mut $bed.client_calls,
+            tool_wait_phrases: 0,
         }
     };
 }
@@ -417,6 +418,7 @@ pub(super) fn idle_settings(timeout_ms: u64, max_prompts: u32) -> crate::config:
         idle_max_prompts: max_prompts,
         idle_message: "Are you still there?".into(),
         greeting: None,
+        tool_wait: None,
     }
 }
 

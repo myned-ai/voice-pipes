@@ -76,7 +76,7 @@ Use `voice-pipes bench-ab` (built directly into the Rust CLI, zero Python requir
 1. Allocates free ephemeral ports for workers and debug servers.
 2. Starts `voice-pipes orchestrate` with `--tts-scorer-config` for the requested `--judges` (`whisper`, `parakeet`, `moonshine`, or `none`) — or reuses an already-running orchestrator on `--orchestrator-url`.
 3. Generates lightweight TTS-only worker TOMLs (`[vad] mode = "energy"`, no `[stt]` block) so workers start in milliseconds without loading unused STT/VAD models, and captures stderr logs for immediate diagnostics if startup fails.
-4. Runs `--preset plain|hard-numerics|full-stress` (or `--corpus <path.toml>`), prints the winner summary table, and writes `--report <path.html>` with embedded playable WAV audio.
+4. Runs `--preset plain|hard-numerics|full-stress` (or `--corpus <path.toml>`), prints the summary table and verdict, and writes `--report <path.html>` with embedded playable WAV audio. A winner is named only when the gap exceeds the variation between repeated takes, so pass `--reps 3` or more for an A/B comparison.
 
 ---
 

@@ -79,8 +79,9 @@ New `ScenarioInput` variant `TtsOnlyCorpus { entries }` triggers
 
 1. Opens one WS per scenario, sends `Configure` (tags `["benchmark",
    "tts_only"]`), waits for `SessionReady`.
-2. Sends one `tts_only_synthesize` per `TtsCorpusEntry`, awaits the
-   matching response by `id`.
+2. Sends one `tts_only_synthesize` per `TtsCorpusEntry` and repetition
+   (the whole corpus, then the whole corpus again; later takes have the id
+   `<entry id>-take2`, `-take3`, ...), awaits the matching response by `id`.
 3. Optionally runs `apply_tts_scoring` (when `RunnerConfig.tts_scorer`
    is set) against each persisted WAV.
 4. Aggregates per-entry outcomes via `aggregate_tts_only_outcomes`.

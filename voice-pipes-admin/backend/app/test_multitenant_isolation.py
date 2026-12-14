@@ -254,7 +254,13 @@ class AuditRegressionTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.captures_dir = Path(self.temp_dir.name) / "captures"
         self.captures_dir.mkdir(parents=True, exist_ok=True)
-        self.main = _fresh_app({"ADMIN_MULTI_TENANT": "true"})
+        self.main = _fresh_app(
+            {
+                "ADMIN_MULTI_TENANT": "true",
+                "ADMIN_SESSION_SECRET": "test-secret-0123456789abcdef0123456789abcdef",
+                "ADMIN_ALLOW_GUEST": "true",
+            }
+        )
         self.patcher = mock.patch.object(config, "CAPTURES_DIR", self.captures_dir)
         self.patcher.start()
         _analytics_cache.clear()

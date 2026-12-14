@@ -127,13 +127,15 @@ impl std::error::Error for AudioPostProcessorError {
 
 // ── Chain runner ────────────────────────────────────────────
 
-/// Audio duration of a chunk in ms (0 for sentinels / unknown rate).
-fn chunk_audio_ms(chunk: &AudioChunk) -> u64 {
+/// Audio duration of a chunk (zero for sentinels / unknown rate).
+fn chunk_audio(chunk: &AudioChunk) -> std::time::Duration {
     if chunk.sample_rate == 0 || chunk.samples.is_empty() {
-        return 0;
+        return std::time::Duration::ZERO;
     }
-    (chunk.samples.len() as u64 / u64::from(chunk.channels.max(1))) * 1000
-        / u64::from(chunk.sample_rate)
+    let frames = chunk.samples.len() as u64 / u64::from(chunk.channels.max(1));
+    std::time::Duration::from_nanos(
+        frames.saturating_mul(1_000_000_000) / u64::from(chunk.sample_rate),
+    )
 }
 
 /// Run a chunk through every processor in order.  Failures are logged
@@ -151,7 +153,7 @@ pub async fn run_chain(
     event_tx: &mpsc::Sender<ServerMessage>,
     stats: &mut ChainStats,
 ) {
-    let audio_ms = chunk_audio_ms(chunk);
+    let audio = chunk_audio(chunk);
     for proc in processors {
         let started = std::time::Instant::now();
         let result = proc.process(chunk, event_tx).await;
@@ -170,7 +172,7 @@ pub async fn run_chain(
                 "audio post-processor failed; chunk continues unmodified",
             );
         }
-        if let Some(message) = stats.record(proc.name(), latency_ms, audio_ms, outcome) {
+        if let Some(message) = stats.record_audio(proc.name(), latency_ms, audio, outcome) {
             tracing::warn!(processor = proc.name(), "{message}");
         }
     }

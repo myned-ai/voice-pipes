@@ -627,6 +627,7 @@ async fn rescore_experiment_merges_multiple_judges_and_updates_rollups() {
                 barge_in: None,
                 synthetic_caller: None,
                 gym: None,
+                tool_wait: None,
             }],
             summary: VariantSummary::default(),
         }],
@@ -763,6 +764,7 @@ fn recompute_human_adjusted_wer_overrides_pass_and_fail_entries() {
             barge_in: None,
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         }],
         summary: VariantSummary::default(),
         config_summary: None,
@@ -805,4 +807,122 @@ fn extract_captures_rel_path_handles_windows_and_posix_paths() {
 
     assert!(extract_captures_rel_path("/app/captures/../etc/passwd").is_none());
     assert!(extract_captures_rel_path("/tmp/other/file.wav").is_none());
+}
+
+fn corpus_entry(id: &str, text: &str) -> TtsCorpusEntry {
+    TtsCorpusEntry {
+        id: id.into(),
+        text: text.into(),
+        language: None,
+        bucket: TtsLengthBucket::Short,
+        class: TtsContentClass::Plain,
+    }
+}
+
+#[test]
+fn takes_repeat_the_whole_corpus_under_unique_ids() {
+    let corpus = [corpus_entry("a", "one"), corpus_entry("b", "two")];
+    let takes = expand_takes(&corpus, 3);
+    let ids: Vec<&str> = takes.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["a", "b", "a-take2", "b-take2", "a-take3", "b-take3"],
+        "whole passes, first take under the corpus id"
+    );
+    assert_eq!(takes[4].text, "one");
+    assert_eq!(expand_takes(&corpus, 1).len(), 2);
+    assert_eq!(expand_takes(&corpus, 0).len(), 2, "0 still runs once");
+
+    let clashing = [corpus_entry("a", "one"), corpus_entry("a-take2", "two")];
+    let ids: std::collections::HashSet<String> = expand_takes(&clashing, 2)
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ids.len(), 4, "an id the corpus already uses is not reused");
+}
+
+/// A worker that answers every `tts_only_synthesize`, the n-th request with a
+/// TTFB of n x 100 ms, and returns the (id, text) pairs it was asked to speak.
+async fn fake_tts_worker() -> (String, tokio::task::JoinHandle<Vec<(String, String)>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let worker = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let mut spoken = Vec::new();
+        while let Some(Ok(msg)) = ws.next().await {
+            let Message::Text(text) = msg else { continue };
+            let req: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let payload = &req["payload"];
+            let reply = match payload["action"].as_str().unwrap() {
+                "configure" => serde_json::json!({"action": "session_ready", "session_id": "s"}),
+                "tts_only_synthesize" => {
+                    let id = payload["id"].as_str().unwrap().to_string();
+                    spoken.push((id.clone(), payload["text"].as_str().unwrap().to_string()));
+                    serde_json::json!({
+                        "action": "tts_only_result",
+                        "id": id,
+                        "metrics": {
+                            "ttfb_ms": spoken.len() * 100,
+                            "cold_start": spoken.len() == 1,
+                        },
+                        "audio_ref": {
+                            "path": format!("{id}.wav"), "format": "wav",
+                            "sample_rate": 16000, "channels": 1, "duration_ms": 1000,
+                        },
+                    })
+                }
+                other => panic!("unexpected action {other}"),
+            };
+            let envelope = serde_json::json!({"type": "control", "payload": reply});
+            ws.send(Message::Text(envelope.to_string().into()))
+                .await
+                .unwrap();
+        }
+        spoken
+    });
+    (url, worker)
+}
+
+/// The experiment's repetitions used to be dropped for a TTS-only corpus:
+/// three reps of two utterances spoke two takes and reported their median.
+#[tokio::test]
+async fn repetitions_reach_the_worker_and_the_summary() {
+    let (url, worker) = fake_tts_worker().await;
+    let scenario = TestScenario {
+        id: "tts-corpus".into(),
+        name: "tts-corpus".into(),
+        input: ScenarioInput::TtsOnlyCorpus {
+            entries: vec![corpus_entry("a", "one"), corpus_entry("b", "two")],
+        },
+        expected: None,
+    };
+    let variant: Variant = serde_json::from_value(serde_json::json!({
+        "id": "v", "name": "v", "config_path": "", "config_hash": "", "tags": [],
+    }))
+    .unwrap();
+    let progress = Arc::new(crate::progress::ActiveRunHandle::new());
+    let (_, mut events) = progress.subscribe();
+    let config = RunnerConfig {
+        progress: Some(progress),
+        ..RunnerConfig::default()
+    };
+
+    let result = crate::runner::run_scenario(&url, "exp", &variant, &scenario, 3, &config).await;
+
+    let spoken = worker.await.unwrap();
+    assert_eq!(spoken.len(), 6);
+    assert_eq!(spoken[4], ("a-take3".to_string(), "one".to_string()));
+    assert_eq!(result.latency_samples, [100., 200., 300., 400., 500., 600.]);
+    let entries = result.tts_entries.as_deref().unwrap();
+    assert_eq!(entries.len(), 6);
+    assert_eq!(entries.iter().filter(|e| e.cold_start).count(), 1);
+    let summary = compute_summary(std::slice::from_ref(&result));
+    assert_eq!(summary.avg_tts_ttfb_ms, Some(350.0));
+
+    let mut reps = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        reps.push((event.rep, event.reps_total));
+    }
+    assert_eq!(reps, [(1, 3), (1, 3), (2, 3), (2, 3), (3, 3), (3, 3)]);
 }

@@ -370,7 +370,7 @@ export class WebSocketAdapter implements TransportAdapter {
       } else if (header.msgType === MSG_TYPE_AUDIO_OPUS) {
         const pendingMeta = this.pendingAudioMetas.shift();
         if (this.opusDecoder) {
-          this.opusDecoder.decode(payload, { header, pendingMeta });
+          this.opusDecoder.decode(payload, { header, pendingMeta }, (header.flags & FLAG_END_OF_UTTERANCE) !== 0);
         } else {
           console.warn(`[ws-adapter] received opus binary frame (seqNum=${header.seqNum}) without an active Opus decoder`);
         }

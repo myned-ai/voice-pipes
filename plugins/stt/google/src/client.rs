@@ -42,7 +42,9 @@ pub mod proto {
         clippy::restriction,
         reason = "tonic-generated code"
     )]
-    tonic::include_proto!("google.cloud.speech.v2");
+    // Generated from `proto/google_speech_v2.proto` and committed, so building
+    // the plugin runs no code generator. `tests/generated_code.rs` checks it.
+    include!("generated/google.cloud.speech.v2.rs");
 }
 
 use proto::explicit_decoding_config::AudioEncoding;

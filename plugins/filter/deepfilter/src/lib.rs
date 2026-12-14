@@ -1,4 +1,9 @@
-//! Pure-Rust `DeepFilterNet` noise suppression plugin.
+//! Pure-Rust ERB Wiener noise suppression plugin.
+//!
+//! Classical DSP, not a neural model: a 32-band Equivalent Rectangular
+//! Bandwidth Wiener filter with an MCRA noise-floor tracker and
+//! decision-directed prior-SNR smoothing. The provider id `deepfilter` is
+//! kept for configuration compatibility; it is not `DeepFilterNet`.
 //!
 //! A voice-pipes audio filter plugin: the binary registers [`factory`] and
 //! [`wizard_choices`]; `[[audio_filter]] provider = "deepfilter"` selects it.
@@ -497,10 +502,6 @@ struct DeepFilterFactory;
 impl AudioFilterFactory for DeepFilterFactory {
     fn name(&self) -> &'static str {
         "deepfilter"
-    }
-
-    fn aliases(&self) -> &[&str] {
-        &["deepfilternet", "deepfilternet3"]
     }
 
     fn validate(&self, cfg: &FilterStageConfig) -> Vec<ConfigError> {

@@ -18,7 +18,7 @@ voice-pipes-sdk.workspace = true
 voice-pipes-onnx = { workspace = true, features = ["session"] }
 anyhow.workspace = true
 async-trait.workspace = true
-llama-cpp-2 = "0.1.161"
+llama-cpp-2.workspace = true
 ort.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }

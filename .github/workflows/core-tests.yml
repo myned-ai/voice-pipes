@@ -145,6 +145,10 @@ jobs:
         # By exclusion, so a new crate is tested the day it joins the
         # workspace. The engine, the CLI and the bench have their own steps.
         run: cargo test --workspace --exclude voice-pipes --exclude voice-pipes-cli --exclude voice-pipes-bench 2>&1 | tee -a test-output.txt
+      - name: the Google plugin's committed client matches its proto
+        # The generated code is committed so building the plugin runs no
+        # generator; this regenerates it and compares. protoc is vendored.
+        run: cargo test -p voice-pipes-stt-google --features proto-check --test generated_code 2>&1 | tee -a test-output.txt
       - name: the SDK's phonemiser against the real espeak-ng
         # Those tests are #[ignore]d so a machine without espeak-ng does not
         # fail them; here the program is installed and they are asked for.

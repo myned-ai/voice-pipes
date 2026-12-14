@@ -107,9 +107,12 @@ async fn metric_conformance() {
         Ok(())
     };
 
-    let res = voice_pipes_sdk::testing::assert_tts_metrics_conformance(
+    // The closure above stands in for the provider: this proves the
+    // helper sees its 5 ms first-frame delay, not the provider's.
+    let res = voice_pipes_sdk::testing::assert_tts_first_frame_conformance(
         run,
         std::time::Duration::from_millis(15),
+        std::time::Duration::from_millis(5),
     )
     .await;
     assert!(res.is_ok(), "{res:?}");

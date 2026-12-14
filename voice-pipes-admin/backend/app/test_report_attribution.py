@@ -150,6 +150,27 @@ class VerdictNamesTheRealCauseTests(unittest.TestCase):
         self.assertIn("a setting, not a slow component", v["headline"])
         self.assertNotIn("parakeet", v["headline"].lower())
 
+    def test_one_turn_ended_by_the_timeout_is_not_reported_as_every_turn(self):
+        # A session with a turn detector: seven turns it ended itself, a
+        # little over target, and one it left to the 1500 ms timeout.
+        turns = []
+        for i, e in enumerate([846.0, 830.0, 562.0, 530.0, 507.0, 620.0, 640.0]):
+            t = _turn(i + 1, e, e - 360.0, silence_timeout_ms=1500.0)
+            t["stt"]["turn_end_trigger"] = "detector"
+            turns.append(t)
+        late = _turn(8, 1597.0, 235.0, silence_timeout_ms=1500.0)
+        late["stt"]["turn_end_trigger"] = "timeout"
+        turns.append(late)
+
+        v = _compute_verdict(turns, [], _graded(turns),
+                             {"stt": {"model": "parakeet-tdt-v3"},
+                              "turn_detection": {"mode": "smart", "silence_timeout_ms": 1500.0}},
+                             model="v2")
+        self.assertEqual(v["primary_culprit"], "turn_detection")
+        self.assertIn("holds 1 of 8 turn(s) for 1500 ms", v["headline"])
+        self.assertIn("endpointing p50 1597 ms on those", v["headline"])
+        self.assertNotIn("each turn", v["headline"])
+
     def test_the_same_numbers_without_a_recorded_timeout_still_blame_stt(self):
         # An old capture: the report cannot know, so it says what it used to.
         turns = [_turn(i + 1, e, p, silence_timeout_ms=None)

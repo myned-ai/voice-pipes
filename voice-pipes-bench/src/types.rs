@@ -86,12 +86,12 @@ pub enum ScenarioInput {
     AudioFile { path: PathBuf },
     /// Text-only input (bypasses STT).
     TextPrompt { text: String },
-    /// TTS-only corpus: each entry drives one rep against the variant's
-    /// TTS provider directly, bypassing STT and LLM.  Used to compare
+    /// TTS-only corpus: each entry is spoken by the variant's TTS provider
+    /// directly, bypassing STT and LLM, once per repetition.  Used to compare
     /// TTS providers in isolation.
     TtsOnlyCorpus {
-        /// Stratified entries -- one rep per entry; the runner ignores the
-        /// scenario-level `repetitions` count for this variant.
+        /// Stratified entries. The experiment's `repetitions` is the number
+        /// of takes of each; every take is its own [`TtsEntryResult`].
         entries: Vec<TtsCorpusEntry>,
     },
     /// Multi-turn scripted conversation. Each turn drives the pipeline,
@@ -125,6 +125,55 @@ pub enum ScenarioInput {
         #[serde(rename = "config")]
         task: GymTaskConfig,
     },
+    /// Slow-task scenario: the caller asks for something the agent needs a
+    /// client tool for. The benchmark is the client: it declares the tool,
+    /// answers the call after `tool.delay_ms`, and listens meanwhile. What
+    /// the caller hears while waiting, and how long the silences are, is
+    /// the measurement. Optionally the caller says something during the
+    /// wait.
+    ToolWait {
+        request: ConversationTurn,
+        tool: SlowTool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        during_wait: Option<DuringWait>,
+    },
+}
+
+/// The client tool a `tool_wait` scenario declares and answers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlowTool {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema of the arguments; default: an object with no properties.
+    #[serde(default = "default_tool_parameters")]
+    pub parameters: serde_json::Value,
+    /// How long the benchmark holds the result after the call arrives.
+    pub delay_ms: u64,
+    /// What it answers with.
+    pub result: serde_json::Value,
+    /// Whether the engine speaks the result when it arrives (default
+    /// true). Off, the agent is told the result silently.
+    #[serde(default = "default_true")]
+    pub speak_on_result: bool,
+}
+
+fn default_tool_parameters() -> serde_json::Value {
+    serde_json::json!({ "type": "object", "properties": {} })
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Something the caller says while the tool runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DuringWait {
+    /// After the call arrived.
+    pub at_ms: u64,
+    /// Typed text, or a clip spoken as live microphone audio: a 16 kHz
+    /// mono WAV inside the orchestrator's working directory, or
+    /// `builtin:<name>` for one of [`crate::clips`].
+    pub input: TurnInput,
 }
 
 /// Configuration for a `GymTask` scenario.
@@ -330,10 +379,14 @@ pub struct InterruptSpec {
 pub enum InterruptMode {
     /// Send a `{action:"cancel"}` control message.
     ClientCancel,
-    /// Inject an audio clip while the pipeline is speaking; relies on
-    /// server-side VAD / barge-in to fire `Interrupted`.
+    /// Speak an audio clip while the pipeline is speaking; relies on
+    /// server-side VAD / barge-in to fire `Interrupted`. `path` is a 16 kHz
+    /// mono WAV inside the orchestrator's working directory, or
+    /// `builtin:<name>` for one of [`crate::clips`].
     InjectAudio { path: PathBuf },
-    /// Send a new text turn while the pipeline is speaking.
+    /// Send a new text turn while the pipeline is speaking. The engine marks
+    /// the whole interrupted reply unheard, so what the agent does with it
+    /// (`after_interrupt`) is not measured for this mode.
     InjectText { text: String },
 }
 
@@ -404,6 +457,10 @@ pub enum TtsContentClass {
 
 /// Optional expected outcomes for automated scoring.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent expectation with its own name in the suite JSON"
+)]
 pub struct ScenarioExpected {
     /// Substrings that must appear in the STT transcript.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -467,6 +524,40 @@ pub struct ScenarioExpected {
     /// context truncation).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub follow_up_must_not_mention: Vec<String>,
+    /// For `BargeIn` scenarios: what the agent may do with its old reply
+    /// after this interruption. Passes when the measured
+    /// [`BargeInResult::reaction`] is one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after_interrupt: Vec<InterruptReaction>,
+    /// For `BargeIn` scenarios: the text the initial prompt makes the agent
+    /// say (a recitation). Lets `continued` be told from new content past the
+    /// captions the client had received.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_reply: Option<String>,
+
+    // ── Slow-task additions ─────────────────────
+    /// For `ToolWait` scenarios: the caller must hear the agent within this
+    /// of sending the request, whether a reply before the call, a waiting
+    /// phrase or the result itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_phrase_within_ms: Option<u64>,
+    /// For `ToolWait` scenarios: the longest stretch without agent audio
+    /// between the request and the spoken result (or the result being sent,
+    /// when it is not spoken) may not exceed this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_silence_ms: Option<u64>,
+    /// For `ToolWait` scenarios: nothing may be said between the call and
+    /// the result. A quick tool needs no "one moment".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_wait_phrase: bool,
+    /// For `ToolWait` scenarios: the result must be spoken (`true`) or must
+    /// not be (`false`, after the caller called it off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_spoken: Option<bool>,
+    /// For `ToolWait` scenarios: substrings (case-insensitive) that may not
+    /// appear in anything the agent said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_not_say: Vec<String>,
 
     // ── Synthetic-caller additions ──────────────
     /// For `SyntheticCaller` scenarios: the conversation must reach at
@@ -720,6 +811,68 @@ pub struct ScenarioResult {
     /// RL evaluation and composite reward for `GymTask` scenarios.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gym: Option<GymResult>,
+    /// What the caller heard while a slow client tool ran, for `ToolWait`
+    /// scenarios.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_wait: Option<ToolWaitResult>,
+}
+
+/// Measurements of a `ToolWait` scenario. Times are milliseconds since the
+/// request was sent, as the caller experiences them; `None` when the event
+/// did not happen or could not be timed.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolWaitResult {
+    /// The agent called the declared tool.
+    #[serde(default)]
+    pub tool_called: bool,
+    /// The tool the agent called, when it called a different one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_tool: Option<String>,
+    /// Request sent to the `trigger_action` arriving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called_at_ms: Option<u64>,
+    /// How long the benchmark held the result.
+    pub delay_ms: u64,
+    /// Request sent to the result being sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_sent_at_ms: Option<u64>,
+    /// Everything the agent said between the request and the result being
+    /// sent: a reply before the call, waiting phrases, and the answer to
+    /// anything the caller said meanwhile.
+    #[serde(default)]
+    pub heard_while_waiting: Vec<HeardWhileWaiting>,
+    /// Request sent to the first agent audio, whatever it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_heard_ms: Option<u64>,
+    /// The longest stretch without agent audio playing, from the request
+    /// to the spoken result (or to the result being sent when it is not
+    /// spoken).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longest_silence_ms: Option<u64>,
+    /// The agent spoke after the result was sent.
+    #[serde(default)]
+    pub result_spoken: bool,
+    /// Result sent to the first audio of what the agent said about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_heard_ms: Option<u64>,
+    /// What the agent said about the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_text: Option<String>,
+    /// Request sent to the caller's words during the wait going out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interjected_at_ms: Option<u64>,
+}
+
+/// One thing the agent said while the caller waited.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HeardWhileWaiting {
+    /// Since the request was sent.
+    pub at_ms: u64,
+    /// Its text, when any reached the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Audio length.
+    pub duration_ms: u64,
 }
 
 /// Per-turn result inside a `Conversation` scenario.
@@ -764,8 +917,32 @@ fn is_zero_u32(n: &u32) -> bool {
     *n == 0
 }
 
+/// What the agent did with its old reply after the caller cut in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptReaction {
+    /// It was not interrupted and went on speaking.
+    KeptTalking,
+    /// It said the part the caller had heard again.
+    Repeated,
+    /// It went on with the part the caller had not heard.
+    Continued,
+    /// It said what `pipeline_must_say` asks for and left the old reply.
+    Answered,
+    /// It left the old reply and said something else.
+    Dropped,
+    /// It stopped and said nothing more.
+    Silent,
+    /// The new reply shares words with the old one, but no run of them.
+    Unclear,
+}
+
 /// Measurements specific to a `BargeIn` scenario.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent measurement with its own name on the wire"
+)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BargeInResult {
     /// True when `Interrupted` was observed.
     #[serde(default)]
@@ -776,8 +953,8 @@ pub struct BargeInResult {
     /// Time from firing the interrupt to receiving `Interrupted`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub barge_in_rtt_ms: Option<u64>,
-    /// Duration (ms) of assistant PCM audio still received after the interrupt
-    /// was fired (stop-latency / buffer-flush overrun).
+    /// Duration (ms) of assistant PCM audio received between firing the
+    /// interrupt and the pipeline's interruption reaching the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tts_overrun_ms: Option<u64>,
     /// Time from `Interrupted` until the pipeline returned to
@@ -792,6 +969,23 @@ pub struct BargeInResult {
     /// used to separate false-trigger rate from positive barge-in success rate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expected_no_interrupt: bool,
+    /// Whether the agent was audible when the interrupt fired. When it was
+    /// not, there was nothing to interrupt and the scenario proves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fired_while_speaking: Option<bool>,
+    /// How much of the interrupted reply the client had played (ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_ms: Option<u64>,
+    /// The text of it the engine kept in the conversation as heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_text: Option<String>,
+    /// What the agent did with the old reply. `None` when that could not be
+    /// told, for one because the engine reported no heard text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaction: Option<InterruptReaction>,
+    /// True when a language-model judge settled `reaction`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reaction_judged: bool,
 }
 
 /// Per-entry result for a single `TtsCorpusEntry` within a
@@ -800,6 +994,8 @@ pub struct BargeInResult {
 /// play back individual clips.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TtsEntryResult {
+    /// The corpus entry's id for its first take; later takes append `-take2`,
+    /// `-take3` and so on, so each has its own audio, score and review.
     pub entry_id: String,
     pub text: String,
     pub bucket: TtsLengthBucket,

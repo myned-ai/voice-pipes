@@ -174,17 +174,18 @@ Every provider listed below is implemented, tested, and ready to run today. Any 
 | **Text-to-Speech (TTS)** | [Piper](docs/guides/providers/tts/piper.md) · [Kokoro](docs/guides/providers/tts/kokoro.md) · [Pocket-TTS](docs/guides/providers/tts/pocket.md) · [VibeVoice (GPU)](docs/guides/providers/tts/vibevoice.md) | [ElevenLabs](docs/guides/providers/tts/elevenlabs.md) (word timestamps) · [OpenAI TTS](docs/guides/providers/tts/openai.md) · [Gemini TTS](docs/guides/providers/tts/gemini.md) |
 | **Speech-to-Speech (S2S)** | — | [OpenAI Realtime](docs/guides/providers/s2s/openai-realtime.md) · [Gemini Live](docs/guides/providers/s2s/gemini-live.md) · [ElevenLabs Agents](docs/guides/providers/s2s/elevenlabs-agents.md) |
 | **VAD & Turn Detection** | Silero VAD · Energy VAD · [Smart Turn](docs/guides/turn-detection-and-interruptions.md) · Layered / Silence · [VAP Anticipatory (Experimental)](docs/guides/turn-detection-and-interruptions.md#vap-anticipatory-experimental) | Provider-native turn signals |
-| **Ingress Audio Filter** | [DeepFilter](docs/guides/vad.md#ingress-noise-suppression-audio_filter) (pure-Rust ERB Wiener noise suppression, `8..96 kHz`) | — |
+| **Ingress Audio Filter** | [ERB Wiener noise filter](docs/guides/vad.md#ingress-noise-suppression-audio_filter) (`deepfilter`: pure-Rust classical DSP, no model, `8..96 kHz`) | — |
 
 ---
 
 ## Voice Pipes Gym (RL & Regression Harness)
 
-[`voice-pipes-gym`](voice-pipes-gym/) is an ultra-low-latency, in-memory reinforcement learning environment (`<30 µs` state resets) and deterministic regression harness purpose-built for conversational voice agents:
+[`voice-pipes-gym`](voice-pipes-gym/) is a pure-Rust crate of in-memory task environments and a reward evaluator, driven against a live pipeline by `voice-pipes-bench`, so an agent is scored on the state it produced rather than on its reply text:
 
-- **Realistic Acoustic Adversaries:** Test and train agents against hesitation pauses, mid-utterance self-corrections, background babble noise, and network packet loss.
-- **Stateful Multi-Turn Environments:** Built-in domain verifiers (Banking, Clinic, Order Management) with strict ground-truth database state verification.
-- **Out-of-the-Box RL Training:** Ready-to-run GRPO and DPO training recipes integrated with Hugging Face TRL and vLLM.
+- **Stateful task environments:** Banking, Order Support and Clinic Booking, each with client tools, in-memory state, goal verification and an instant in-memory reset.
+- **Disfluency adversary:** deterministic text perturbation of the caller's prompt with hesitation fillers and spoken self-corrections ("240... wait, actually make that 250"). It works on text, not audio.
+- **Measured reward:** verified outcome plus penalties for turn latency over budget and for audio the agent kept sending after a barge-in, which the bench runner measures by cancelling mid-response. Terms nothing measured are `None`, never a placeholder.
+- **No training loop ships:** the reward and group-relative advantage arithmetic are demonstrated in `scripts/gym_grpo_reward_demo.py`; a trainer and model bindings are yours to write.
 
 Read the [Voice Pipes Gym Guide](docs/guides/voice-pipes-gym.md) and [Architecture Explanation](docs/explanation/voice-pipes-gym.md).
 

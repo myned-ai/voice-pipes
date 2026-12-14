@@ -57,7 +57,7 @@ You can run any pipeline component independently without running a full conversa
 * **Advanced Engine Features** in [`features/`](features/):
   - [`features/turn-vap.toml`](features/turn-vap.toml): Voice Activity Projection (VAP) anticipatory turn taking.
   - [`features/speculative-execution.toml`](features/speculative-execution.toml): Speculative LLM execution on partial transcripts.
-  - [`features/adaptive-quality.toml`](features/adaptive-quality.toml): Dynamic model tier switching based on network conditions.
+  - [`features/adaptive-quality.toml`](features/adaptive-quality.toml): Link-quality tiers reported to the client.
 
 * **Fleet Orchestration & Distributed Workers** in [`orchestrate/`](orchestrate/):
   - [`orchestrate/orchestrator.toml`](orchestrate/orchestrator.toml): Fleet orchestrator configuration.

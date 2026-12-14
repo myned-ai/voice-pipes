@@ -22,7 +22,7 @@
         "must_interrupt": true,
         "interruption_trigger": "early_barge",
         "max_barge_in_rtt_ms": 800,
-        "max_recovery_ms": 1500
+        "pipeline_must_say": ["hi"]
       }
     }
   ]

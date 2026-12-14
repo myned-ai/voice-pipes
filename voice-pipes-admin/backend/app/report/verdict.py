@@ -215,6 +215,12 @@ def _critical_path_percentiles(turns: list[dict]) -> tuple[float | None, float |
     return _pct(0.5), _pct(0.9)
 
 
+# Findings that say a turn failed: the caller spoke and was not answered, or
+# what they said was lost. One of these degrades a session by itself; a turn
+# that was only late needs company (see `_verdict_level_v2`).
+_FAILED_TURN_KINDS = frozenset({"turn.unanswered_wait", "stt.utterance_dropped"})
+
+
 def _verdict_level_v2(
     warn_anoms: list[dict],
     *,
@@ -234,7 +240,19 @@ def _verdict_level_v2(
     healthy" rule.
     """
     crit_anoms = [a for a in warn_anoms if a.get("on_critical_path") is not False]
-    n_severe = sum(1 for a in crit_anoms if a.get("severity") == "severe")
+    # One slow turn is an incident, not the session's character: a severe
+    # breach marks the session degraded when it happened on more than one
+    # turn. A single severe turn still counts below as a material finding
+    # (fair), and still degrades the session when it is slow enough to move
+    # the critical-path p90 past the poor band. Two things count on their
+    # own: a severe finding that belongs to no turn (it describes the
+    # session), and a turn that failed instead of running late.
+    severe = [a for a in crit_anoms if a.get("severity") == "severe"]
+    severe_turns = {a.get("utt") for a in severe if a.get("utt") is not None}
+    severe_alone = any(
+        a.get("utt") is None or a.get("kind") in _FAILED_TURN_KINDS for a in severe
+    )
+    repeated_severe = severe_alone or len(severe_turns) > 1
     n_material = sum(
         1 for a in crit_anoms if a.get("severity") in ("minor", "moderate", "severe")
     )
@@ -248,7 +266,7 @@ def _verdict_level_v2(
         return "broken"
     if crit_p90 is not None and crit_p90 > unusable:
         return "broken"
-    if n_severe > 0 or (crit_p90 is not None and crit_p90 > poor):
+    if repeated_severe or (crit_p90 is not None and crit_p90 > poor):
         return "degraded"
     if n_material > 0 or (crit_p90 is not None and crit_p90 > good):
         return "fair"
@@ -607,17 +625,30 @@ def _compute_verdict(
                 # A setting, not a component that ran slowly: say what it is
                 # set to and what that costs, so nobody goes looking for a
                 # slow recogniser.
-                p50 = _kind_p50(warn_anoms, "stt.endpointing_high")
-                floors = [
-                    a.get("silence_timeout_ms") for a in warn_anoms
-                    if isinstance(a.get("silence_timeout_ms"), (int, float))
+                # Only the turns the timeout ended: with a detector that
+                # judges the end of a turn, most turns never wait for it,
+                # and neither the count nor the median may borrow from the
+                # turns the detector ended on its own.
+                timed_out = [
+                    a for a in warn_anoms
+                    if a.get("kind") == "stt.endpointing_high"
+                    and isinstance(a.get("silence_timeout_ms"), (int, float))
                 ]
-                floor = f"{floors[0]:.0f} ms" if floors else "its configured timeout"
+                p50 = _kind_p50(timed_out, "stt.endpointing_high")
+                floor = (
+                    f"{timed_out[0]['silence_timeout_ms']:.0f} ms" if timed_out
+                    else "its configured timeout"
+                )
+                held = len({a.get("utt") for a in timed_out})
+                which = (
+                    "each turn" if not timed_out or held >= n_turns
+                    else f"{held} of {n_turns} turn(s)"
+                )
                 verb = (
-                    f"holds each turn for {floor} of silence before committing "
-                    f"(endpointing p50 {p50:.0f} ms) — a setting, not a slow component"
+                    f"holds {which} for {floor} of silence before committing "
+                    f"(endpointing p50 {p50:.0f} ms on those) — a setting, not a slow component"
                     if p50 is not None else
-                    f"holds each turn for {floor} of silence before committing — "
+                    f"holds {which} for {floor} of silence before committing — "
                     f"a setting, not a slow component"
                 )
             else:

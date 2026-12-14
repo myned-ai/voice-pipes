@@ -9,6 +9,7 @@ pub mod extras;
 pub mod filter;
 mod interrupt;
 mod llm;
+pub mod measurement;
 pub mod metrics;
 mod orchestrate;
 #[cfg(feature = "audio-device")]

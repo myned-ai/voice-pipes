@@ -1,5 +1,6 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { BrowserOpusEncoder, BrowserOpusDecoder } from "./opus-codec";
+import { StreamingResampler } from "../audio/resampler";
 
 describe("BrowserOpusEncoder & BrowserOpusDecoder", () => {
   const g = globalThis as unknown as Record<string, unknown>;
@@ -149,5 +150,66 @@ describe("BrowserOpusEncoder & BrowserOpusDecoder", () => {
     expect(delivered[1].tag).toBe("pkt-2");
     expect(delivered[2]).toEqual({ samples: 0, tag: "eou" });
     dec.close();
+  });
+
+  it("resets the resampler at the end of an utterance, not after a caption update's empty frame", () => {
+    // Decoded audio is delivered when the test says so, at 48 kHz, so the
+    // decoder resamples to 16 kHz and has a resampler to reset.
+    const decodes: (() => void)[] = [];
+    g.EncodedAudioChunk = class {
+      readonly data: Uint8Array;
+      constructor(init: { data: Uint8Array }) {
+        this.data = init.data;
+      }
+    };
+    g.AudioDecoder = class {
+      state = "unconfigured";
+      private readonly out: (ad: unknown) => void;
+      constructor(init: { output: (ad: unknown) => void }) {
+        this.out = init.output;
+      }
+      configure() {
+        this.state = "configured";
+      }
+      decode() {
+        decodes.push(() =>
+          this.out({
+            numberOfFrames: 960,
+            sampleRate: 48_000,
+            copyTo: (dst: Float32Array) => dst.fill(0.25),
+            close: () => {},
+          }),
+        );
+      }
+      close() {
+        this.state = "closed";
+      }
+    };
+    const reset = vi.spyOn(StreamingResampler.prototype, "reset");
+    try {
+      const delivered: string[] = [];
+      const dec = new BrowserOpusDecoder<string>(
+        16_000,
+        (_pcm, tag) => delivered.push(tag),
+        (err) => { throw err; },
+      );
+
+      // Fragment 0's audio, then the empty frame of its closing caption update.
+      dec.decode(new Uint8Array([0xf8, 0x11]), "frag-0");
+      dec.decode(new Uint8Array(0), "frag-0-update", false);
+      decodes.shift()!();
+      expect(delivered).toEqual(["frag-0", "frag-0-update"]);
+      expect(reset).not.toHaveBeenCalled();
+
+      // Fragment 1's audio, then the utterance's end.
+      dec.decode(new Uint8Array([0xf8, 0x22]), "frag-1");
+      dec.decode(new Uint8Array(0), "eou", true);
+      decodes.shift()!();
+      expect(delivered).toEqual(["frag-0", "frag-0-update", "frag-1", "eou"]);
+      expect(reset).toHaveBeenCalledTimes(1);
+      dec.close();
+    } finally {
+      reset.mockRestore();
+    }
   });
 });

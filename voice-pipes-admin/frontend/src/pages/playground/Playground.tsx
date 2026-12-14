@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { useAutoStartMic } from "./hooks/useAutoStartMic";
 import axios from "axios";
 import { type PlaygroundSession, type PlaybackOptions, type TurnMetricsEntry } from "./usePlaygroundSession";
 import { DEFAULT_PREBUFFER_MS } from "./session/types";
@@ -413,6 +414,21 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
 
   const connected = session.sessionState === "active";
 
+  // The microphone, with the browser processing the settings ask for.
+  const sessionStartMic = session.startMic;
+  const browserAudioProcessing = settings.browserAudioProcessing;
+  const startMic = useCallback(
+    () =>
+      sessionStartMic(undefined, {
+        echoCancellation: browserAudioProcessing,
+        noiseSuppression: browserAudioProcessing,
+        autoGainControl: browserAudioProcessing,
+      }),
+    [sessionStartMic, browserAudioProcessing],
+  );
+
+  useAutoStartMic(connected, sessionMode === "voice", startMic);
+
   // Client tools of the worker the session landed on, read once per session
   // from the config it registered with the orchestrator (admin API; the voice
   // protocol is untouched). A direct-URL session names no worker, so shows
@@ -633,11 +649,7 @@ export default function Playground({ session }: { session: PlaygroundSession }) 
             connected={connected}
             micActive={session.micActive}
             agentSpeaking={session.pipelineState === "speaking" || session.pipelineState === "processing"}
-            onStartMic={() => session.startMic(undefined, {
-              echoCancellation: settings.browserAudioProcessing,
-              noiseSuppression: settings.browserAudioProcessing,
-              autoGainControl: settings.browserAudioProcessing,
-            })}
+            onStartMic={startMic}
             onStopMic={session.stopMic}
             onSendText={session.sendText}
             onCancelAgent={session.cancelAgent}

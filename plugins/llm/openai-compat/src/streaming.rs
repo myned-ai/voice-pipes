@@ -287,12 +287,15 @@ impl OpenAiCompatProcessor {
         let read_timeout = self.config.read_timeout();
         let mut stream = resp.bytes_stream();
         loop {
+            // Counted from the last reply data, not the last bytes: a server
+            // that has stopped replying can still send keep-alives.
+            let deadline = turn.last_data_at + read_timeout;
             let next = tokio::select! {
                 () = cancel.cancelled() => {
                     tracing::info!("OpenAI-compat stream cancelled by user");
                     break;
                 }
-                next = tokio::time::timeout(read_timeout, stream.next()) => next,
+                next = tokio::time::timeout_at(deadline, stream.next()) => next,
             };
             let read = match next {
                 Ok(Some(Ok(bytes))) => turn.on_bytes(self, &mut sse_lines, &bytes, &tx).await,
@@ -538,12 +541,12 @@ impl OpenAiCompatProcessor {
     }
 }
 
-/// The turn's error for a stream that went quiet.
+/// The turn's error for a stream that stopped carrying the reply.
 fn stalled(read_timeout: std::time::Duration) -> TextProcessorError {
     TextProcessorError::new(
         "openai-compat",
         format!(
-            "no data from upstream for {}s mid-response",
+            "no reply data from upstream for {}s mid-response",
             read_timeout.as_secs()
         ),
     )
@@ -553,6 +556,10 @@ fn stalled(read_timeout: std::time::Duration) -> TextProcessorError {
 /// What one streamed turn has produced so far.
 struct StreamTurn {
     t0: Instant,
+    /// When the last completion chunk was handled (the start of the read
+    /// before the first). Comments, pings and blank lines do not count; a
+    /// chunk with nothing to speak, such as a model's reasoning, does.
+    last_data_at: tokio::time::Instant,
     sentence_buffer: String,
     full_response: String,
     /// Client-side tool calls streamed by the model, assembled across
@@ -579,6 +586,7 @@ impl StreamTurn {
     fn new(t0: Instant) -> Self {
         Self {
             t0,
+            last_data_at: tokio::time::Instant::now(),
             sentence_buffer: String::new(),
             full_response: String::new(),
             tool_calls: Vec::new(),
@@ -614,6 +622,9 @@ impl StreamTurn {
                     if self.on_chunk(processor, chunk, tx).await {
                         return Ok(true);
                     }
+                    // After the chunk is handled, so time spent waiting for
+                    // speech to take the text is not charged to the server.
+                    self.last_data_at = tokio::time::Instant::now();
                 }
                 Ok(SseLine::Done) => return Ok(true),
                 Ok(SseLine::Error(e)) => {

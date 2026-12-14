@@ -33,6 +33,7 @@ fn summary_uses_per_rep_latencies_for_percentiles() {
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }];
 
     let summary = compute_summary(&scenarios);
@@ -80,6 +81,7 @@ fn summary_merges_repetitions_across_scenarios() {
             barge_in: None,
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
         ScenarioResult {
             scenario_id: "s2".into(),
@@ -108,6 +110,7 @@ fn summary_merges_repetitions_across_scenarios() {
             barge_in: None,
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
     ];
 
@@ -156,6 +159,7 @@ fn summary_falls_back_to_scenario_avg_when_no_samples() {
             barge_in: None,
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
         ScenarioResult {
             scenario_id: "s2".into(),
@@ -184,6 +188,7 @@ fn summary_falls_back_to_scenario_avg_when_no_samples() {
             barge_in: None,
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
     ];
 
@@ -224,6 +229,7 @@ fn summary_aggregates_conversation_and_barge_in() {
             barge_in: None,
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
         ScenarioResult {
             scenario_id: "barge1".into(),
@@ -245,9 +251,11 @@ fn summary_aggregates_conversation_and_barge_in() {
                 recovery_ms: Some(300),
                 follow_up_completed: true,
                 expected_no_interrupt: false,
+                ..Default::default()
             }),
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
         ScenarioResult {
             scenario_id: "barge2".into(),
@@ -269,9 +277,11 @@ fn summary_aggregates_conversation_and_barge_in() {
                 recovery_ms: None,
                 follow_up_completed: false,
                 expected_no_interrupt: false,
+                ..Default::default()
             }),
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
         ScenarioResult {
             scenario_id: "backchannel1".into(),
@@ -293,9 +303,11 @@ fn summary_aggregates_conversation_and_barge_in() {
                 recovery_ms: Some(150),
                 follow_up_completed: false,
                 expected_no_interrupt: true,
+                ..Default::default()
             }),
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         },
     ];
 
@@ -383,6 +395,7 @@ fn summary_uses_raw_tts_entries_for_p95_audible_ttfb_and_cold_warm() {
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }];
 
     let summary = compute_summary(&scenarios);

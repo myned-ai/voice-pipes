@@ -12,6 +12,7 @@ use super::types::Utterance;
 ///
 /// Checks `cancel` before each utterance and passes it into the
 /// processing chain so token generation can be interrupted.
+#[tracing::instrument(name = "llm_task", skip_all, fields(processors = processors.len()))]
 pub async fn llm_task(
     mut text_rx: mpsc::Receiver<Utterance>,
     frag_tx: mpsc::Sender<TextFragment>,

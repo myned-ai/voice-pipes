@@ -77,21 +77,24 @@ its output to one file, which the gate near the end reads:
 3. `cargo test --workspace --exclude voice-pipes --exclude voice-pipes-cli --exclude voice-pipes-bench`:
    the SDK, the shared crates and every plugin crate, by exclusion, so a new
    crate is tested the day it joins the workspace.
-4. `cargo test -p voice-pipes-sdk --lib -- --ignored espeak` with espeak-ng
+4. `cargo test -p voice-pipes-stt-google --features proto-check --test generated_code`:
+   regenerates the Google plugin's committed client from its proto and fails
+   when they differ.
+5. `cargo test -p voice-pipes-sdk --lib -- --ignored espeak` with espeak-ng
    installed: the phonemiser tests that are `#[ignore]`d for machines without
    the program.
-5. `cargo doc --no-deps` with `RUSTDOCFLAGS=-D warnings` over the crates of
+6. `cargo doc --no-deps` with `RUSTDOCFLAGS=-D warnings` over the crates of
    step 3: a link to a private or missing item is an error.
-6. `cargo test -p voice-pipes-bench --features turn-vap`, then
+7. `cargo test -p voice-pipes-bench --features turn-vap`, then
    `cargo test -p voice-pipes-cli`.
-7. `no test passed by skipping`: fails if the kept output holds
+8. `no test passed by skipping`: fails if the kept output holds
    `test result: FAILED` or `error: test failed` (the `tee` in the steps above
    hides their exit codes), or the word "skipping" or "skipped" in any case.
    A test that prints "skipping" and returns has passed without running; make
    it `#[ignore]` and fail on the missing prerequisite (rule T1 in
    [Engineering rules](engineering-rules.md)). Only this job's output is
    scanned; the `bare-engine` and `image-features` jobs' test output is not.
-8. `python3 scripts/gen-reference.py --check --bin target/debug/voice-pipes`:
+9. `python3 scripts/gen-reference.py --check --bin target/debug/voice-pipes`:
    renders `docs/reference/cli.md`, `cargo-features.md` and `providers.md`
    from the code and compares them with the committed pages; also checks the
    hand-written reference for providers, events, features and config drift.

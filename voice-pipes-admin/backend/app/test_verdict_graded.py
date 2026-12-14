@@ -101,12 +101,37 @@ class GradedVerdictTests(unittest.TestCase):
         self.assertEqual(v["level"], "fair")
 
     def test_severe_critical_breach_degrades(self):
-        # A genuine severe TTS breach on the critical path → degraded.
+        # A genuine severe TTS breach on the critical path, on two turns → degraded.
         turns = [_turn(1500) for _ in range(5)]
-        anoms = [_anom("tts.ttfb_high", 1400, 400)]  # 3.5x severe, on critical path
+        anoms = [_anom("tts.ttfb_high", 1400, 400), _anom("tts.ttfb_high", 1300, 400)]
+        anoms[0]["utt"], anoms[1]["utt"] = 2, 4
         v = self._v2(turns, anoms)
         self.assertEqual(v["level"], "degraded")
         self.assertEqual(v["primary_culprit"], "tts")
+
+    def test_one_severe_turn_is_an_incident_not_a_degraded_session(self):
+        # Seven ordinary turns and one that ran far over target: the session
+        # is fair, and the finding still names its component.
+        turns = [_turn(1400) for _ in range(8)]
+        anoms = [_anom("tts.ttfb_high", 1400, 400)]
+        anoms[0]["utt"] = 3
+        v = self._v2(turns, anoms)
+        self.assertEqual(v["level"], "fair")
+        self.assertEqual(v["primary_culprit"], "tts")
+
+    def test_two_severe_findings_on_the_same_turn_are_still_one_turn(self):
+        turns = [_turn(1400) for _ in range(8)]
+        anoms = [_anom("tts.ttfb_high", 1400, 400), _anom("llm.ttft_high", 1200, 300)]
+        anoms[0]["utt"] = anoms[1]["utt"] = 3
+        self.assertEqual(self._v2(turns, anoms)["level"], "fair")
+
+    def test_one_severe_turn_slow_enough_to_move_the_p90_still_degrades(self):
+        # Two turns, one of them past the poor band: the latency rule, which
+        # needs no count of findings, still applies.
+        turns = [_turn(1400), _turn(3500)]
+        anoms = [_anom("tts.ttfb_high", 1400, 400)]
+        anoms[0]["utt"] = 2
+        self.assertEqual(self._v2(turns, anoms)["level"], "degraded")
 
     def test_poor_critical_path_degrades_without_anomalies(self):
         # No anomalies, but the user waited too long → degraded, culprit from the

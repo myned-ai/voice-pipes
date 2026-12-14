@@ -380,3 +380,31 @@ fn empty_eou_marker_is_always_admitted() {
         RateDecision::Admit
     );
 }
+
+/// Every `audio_meta` is followed by a binary frame, also over Opus, where a
+/// chunk with no samples encodes to no packet.
+#[test]
+fn a_chunk_with_metadata_and_no_opus_packet_still_sends_a_frame() {
+    let caption = crate::pipeline::CaptionMeta {
+        text: "Hello there.".into(),
+        fragment_idx: 0,
+        is_final: false,
+        total_fragment_duration_ms: Some(900),
+        word_timings: None,
+        spoken_text: None,
+        tts_directives: Vec::new(),
+        stripped_directives: Vec::new(),
+    };
+    let update = crate::pipeline::AudioChunk::audio(vec![], 16_000).with_caption(Some(caption));
+    assert_eq!(
+        empty_frame_for(&update),
+        Some(false),
+        "not the utterance's end"
+    );
+    assert_eq!(empty_frame_for(&audio_chunk(0, true)), Some(true));
+    assert_eq!(
+        empty_frame_for(&audio_chunk(0, false)),
+        None,
+        "no metadata was sent"
+    );
+}

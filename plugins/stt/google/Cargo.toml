@@ -13,6 +13,12 @@ categories.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Turns on `tests/generated_code.rs`, which regenerates the client from the proto
+# and compares. Off by default: some antivirus products quarantine a freshly
+# built program that links the code generator. CI turns it on.
+proto-check = []
+
 [dependencies]
 voice-pipes-sdk.workspace = true
 anyhow.workspace = true
@@ -32,13 +38,12 @@ tokio-stream.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
-[build-dependencies]
-tonic-build.workspace = true
-protoc-bin-vendored.workspace = true
-
 [dev-dependencies]
 voice-pipes-sdk = { workspace = true, features = ["testing"] }
 futures-util.workspace = true
+protoc-bin-vendored.workspace = true
+tempfile.workspace = true
+tonic-build.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 # `net` gives TcpListenerStream for the in-process fake Speech server.
 tokio-stream = { workspace = true, features = ["net"] }

@@ -19,7 +19,9 @@
 
 pub mod audio_perturb;
 pub mod audio_verify;
+pub mod clips;
 pub mod progress;
+pub mod reaction;
 pub mod runner;
 pub mod scoring;
 pub mod store;
@@ -71,5 +73,19 @@ pub fn router_with_scorers(
     benchmarks_dir: &Path,
     scorers: scoring::ScorerRegistry,
 ) -> Router<Arc<OrchestratorState>> {
-    http::routes(store::BenchmarkStore::new(benchmarks_dir), scorers)
+    router_with_judges(benchmarks_dir, scorers, None)
+}
+
+/// As [`router_with_scorers`], with an optional [`reaction::ReactionJudge`] for
+/// the interruption reactions that word overlap leaves unclear.
+pub fn router_with_judges(
+    benchmarks_dir: &Path,
+    scorers: scoring::ScorerRegistry,
+    reaction_judge: Option<Arc<dyn reaction::ReactionJudge>>,
+) -> Router<Arc<OrchestratorState>> {
+    http::routes(
+        store::BenchmarkStore::new(benchmarks_dir),
+        scorers,
+        reaction_judge,
+    )
 }
