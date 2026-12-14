@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from codehealth.repo import ROOT, glob_regex, kind_of, known_long_functions, percentile  # noqa: E402
+from codehealth.repo import ROOT, _rule_list, glob_regex, kind_of, known_long_functions, known_metric_debt, percentile  # noqa: E402
 from codehealth.source import count_params, mask, measure  # noqa: E402
 
 
@@ -145,6 +145,29 @@ class AgreesWithTheWorkspaceRule(unittest.TestCase):
                 if not f.is_test and f.code_lines > 100:
                     found.add((path, f.name))
         self.assertEqual(found, set(listed))
+
+
+class RuleLists(unittest.TestCase):
+    def test_entries_keep_their_strings_and_the_comment_above_them(self):
+        text = (
+            'const ONE: &[&str] = &["a_key"];\n'
+            "const PAIRS: &[(&str, &str)] = &[\n"
+            "    // Why the first\n    // is listed.\n"
+            '    ("a.rs", "first"),\n'
+            '    (\n        "long/path/b.rs",\n        "second",\n    ),\n'
+            "];\n"
+        )
+        self.assertEqual(_rule_list(text, "ONE"), [("", ["a_key"])])
+        self.assertEqual(
+            _rule_list(text, "PAIRS"),
+            [("Why the first is listed.", ["a.rs", "first"]), ("", ["long/path/b.rs", "second"])],
+        )
+        self.assertEqual(_rule_list(text, "ABSENT"), [])
+
+    def test_the_metric_lists_in_this_repo_are_read(self):
+        debt = known_metric_debt()
+        self.assertTrue(all(len(e) == 2 for _, e in debt["ZERO_DEFAULTS_IN_METRIC_WRITERS"]))
+        self.assertTrue(all(e[0].startswith("voice-pipes-") for _, e in debt["STAND_IN_CONFORMANCE"]))
 
 
 if __name__ == "__main__":

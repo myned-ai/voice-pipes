@@ -216,7 +216,8 @@ const changed = (name) => data.change && data.change.components.find((c) => c.na
 function allFindings() {
   const out = [];
   for (const f of (data.health || {}).findings || []) out.push({ ...f, source: "health", action: "advisory",
-    message: f.rule + (f.symbol ? ": " + f.symbol : "") + " measures " + f.measured + " (limit " + f.limit + ")" });
+    message: f.detail ? f.rule + (f.symbol ? ": " + f.symbol : "") + ". " + f.detail
+      : f.rule + (f.symbol ? ": " + f.symbol : "") + " measures " + f.measured + " (limit " + f.limit + ")" });
   for (const f of (data.change || {}).findings || []) out.push({ ...f, source: "change",
     component: f.file ? ((data.change.files.find((x) => x.path === f.file) || {}).component || null) : null,
     functionality: f.file ? ((data.change.files.find((x) => x.path === f.file) || {}).functionality || null) : null });
@@ -469,7 +470,7 @@ function viewFindings(stage) {
     && (!filters.component || f.component === filters.component) && (!filters.functionality || f.functionality === filters.functionality)
     && (!filters.text || (f.file + " " + f.message).toLowerCase().includes(filters.text.toLowerCase())));
   const order = { ask_human: 0, fix: 1, note: 2, advisory: 3 };
-  shown.sort((a, b) => order[a.action] - order[b.action] || String(a.rule_id).localeCompare(b.rule_id) || (b.measured || 0) - (a.measured || 0));
+  shown.sort((a, b) => order[a.action] - order[b.action] || (b.detail ? 1 : 0) - (a.detail ? 1 : 0) || String(a.rule_id).localeCompare(b.rule_id) || (b.measured || 0) - (a.measured || 0));
   put(stage, h("div", { class: "toolbar" }, opts("source", "From"), opts("rule", "Rule"), opts("component", "Crate"), opts("functionality", "Functionality"),
     h("label", {}, "Text", h("input", { type: "text", value: filters.text, onchange: (e) => { filters.text = e.target.value; render(); } })),
     h("span", { class: "note" }, shown.length + " of " + all.length)));

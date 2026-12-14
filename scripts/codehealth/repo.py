@@ -247,6 +247,57 @@ def known_long_functions(root: Path = ROOT) -> frozenset[tuple[str, str]]:
     return frozenset(re.findall(r'\(\s*"([^"]+)",\s*"([^"]+)",?\s*\)', block))
 
 
+def _rule_list(text: str, name: str) -> list[tuple[str, list[str]]]:
+    """A `const NAME: &[..] = &[ .. ];` list from the rule file: each entry's
+    strings, with the comment written above it."""
+    try:
+        block = text[text.index(f"const {name}") :]
+        block = block[block.index("= &[") + 4 : block.index("];")]
+    except ValueError:
+        return []
+    entries: list[tuple[str, list[str]]] = []
+    note: list[str] = []
+    code = ""
+
+    def flush() -> None:
+        nonlocal code, note
+        # One entry ends at each comma outside a tuple's parentheses.
+        depth, start = 0, 0
+        for i, ch in enumerate(code + ","):
+            depth += (ch == "(") - (ch == ")")
+            if ch == "," and depth == 0:
+                strings = re.findall(r'"([^"]+)"', code[start:i])
+                if strings:
+                    entries.append((" ".join(note), strings))
+                    note = []
+                start = i + 1
+        code = ""
+
+    for line in block.split("\n"):
+        if line.strip().startswith("//"):
+            flush()
+            note.append(line.strip().lstrip("/").strip())
+        else:
+            code += line
+    flush()
+    return entries
+
+
+def known_metric_debt(root: Path = ROOT) -> dict[str, list[tuple[str, list[str]]]]:
+    """What `workspace_rules.rs` lists as not yet meeting the metric rules:
+    descriptors nothing writes, functions that write a missing value as zero,
+    and providers whose conformance test hands the helper a stand-in closure."""
+    path = root / "voice-pipes-cli" / "tests" / "workspace_rules.rs"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    doc = {}
+    for name in ("UNWRITTEN_DESCRIPTORS", "ZERO_DEFAULTS_IN_METRIC_WRITERS", "STAND_IN_CONFORMANCE"):
+        doc[name] = _rule_list(text, name)
+    return doc
+
+
 def change_size(files: dict[str, tuple[int, int]], crates: list[Crate], config: Config | None = None) -> dict:
     """How big one change is: production files, crates, lines and functionalities, and test lines."""
     generated = config.generated if config else []
