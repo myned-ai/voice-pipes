@@ -187,6 +187,7 @@ rule_files = [
     "scripts/dep-budget.json",
     "scripts/code-health.toml",
     "scripts/change-check.py",
+    "scripts/agent-stop-check.py",
     "scripts/code-health.py",
     "scripts/codehealth/**",
     "voice-pipes-cli/tests/workspace_rules.rs",

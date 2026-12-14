@@ -157,3 +157,35 @@ When implementing a new AI model provider (e.g. STT, TTS, or LLM):
   - Per-session factories (`VadFactory`, `TurnDetectorFactory`, `TextProcessorFactory`) that load heavy model files must share a process-wide `SessionPool` or weight cache so WebSocket handshakes do not reload models from disk.
   - Set `VP_ORT_THREADS=1..2` and `VP_PHONEMIZE_JOBS=16` on high-density CPU hosts to prevent OpenMP thread-spinning and `espeak-ng` fork-storm contention.
 - **Model Cold-Start Latency Spike**: Local ONNX models (2+ GB) may be paged out by the OS during idle periods. Configure `keep_warm_interval_s = 60..300` in deployment configurations.
+
+---
+
+## 6. Before You Say You Are Done
+
+Two scripts measure the code and your change. Both are plain Python 3 and read only the sources and `git`.
+
+```bash
+# What you changed, against the size of a normal change here and the rules below
+py -3 scripts/change-check.py                  # uncommitted work (add --staged, --base main or --commit <sha>)
+py -3 scripts/change-check.py --scope "Speech to text"   # name the area the task is about; anything outside it is flagged
+
+# The state of the code you are about to touch: long functions, deep nesting, files that change together
+py -3 scripts/code-health.py --component voice-pipes-sdk
+```
+
+Run the change check before you report a task as finished, and act on its exit code:
+
+| Exit | Meaning | What you do |
+|---|---|---|
+| `0` | Pass | Carry on. |
+| `1` | Fix | Fix what it lists (formatting-only edits, renames nobody asked for, a new test that asserts nothing). |
+| `2` | Ask a human | Stop. Put each question to the person with the file and your reason. Do not answer it yourself. |
+| `3` | The tool failed | Say so. Do not treat it as a pass. |
+
+It asks a human when a change: is larger than nine in ten past changes (files, crates or lines); touches an area outside the stated scope; removes or weakens an existing test assertion; adds `#[allow]` for a protected lint or without a reason; adds a dependency; or edits a rule, a threshold or an allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/code-health.toml`, this file). Never edit those to make a finding go away. The smallest change that does the task is the right one: no drive-by refactors, renames or reformatting.
+
+To have Claude Code run it by itself when it is about to stop, add this to `.claude/settings.json` (the folder is git-ignored, so each checkout opts in):
+
+```json
+{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "py -3 scripts/agent-stop-check.py", "timeout": 150 } ] } ] } }
+```
