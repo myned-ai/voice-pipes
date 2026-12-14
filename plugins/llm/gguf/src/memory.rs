@@ -210,6 +210,8 @@ impl ConversationMemoryWrapper {
             .store(false, std::sync::atomic::Ordering::Release);
         let mut history = self.history.write();
         Self::close_interrupted_turn(&mut history);
+        // Turns cut off one after the other record no reply to trim it after.
+        Self::evict_oldest_turns(&mut history, self.history_max_turns);
         // Append user's input to history
         history.push(Message {
             role: "user".to_string(),
@@ -564,6 +566,7 @@ impl TextProcessor for ConversationMemoryWrapper {
             .store(false, std::sync::atomic::Ordering::Release);
         let prompt = {
             let mut history = self.history.write();
+            Self::close_interrupted_turn(&mut history);
             history.push(Message {
                 role: "system".to_string(),
                 content: context.to_string(),
@@ -622,6 +625,7 @@ impl TextProcessor for ConversationMemoryWrapper {
     async fn append_assistant_message(&self, text: &str) {
         // Agent `Say` turn spoken via the TTS-only path: record it so
         // history stays complete (and barge-in truncation can find it).
+        Self::close_interrupted_turn(&mut self.history.write());
         self.append_assistant_response(text);
     }
 

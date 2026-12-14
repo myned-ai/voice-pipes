@@ -500,6 +500,8 @@ impl SpeculativeSessionManager {
                     .is_err()
             {
                 h.abort();
+                // Ended, not just told to: it must not write history later.
+                let _ = h.await;
             }
         }
 
