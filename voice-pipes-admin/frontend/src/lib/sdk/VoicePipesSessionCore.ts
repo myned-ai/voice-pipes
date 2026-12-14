@@ -22,6 +22,11 @@ import {
 import { ClockSync } from "../transport/clock-sync";
 import { AudioCaptureService } from "../audio/capture";
 import { UtteranceIdPredictor } from "./utteranceIds";
+import { SessionReadyGate } from "./sessionReadyGate";
+
+/** How long a microphone start waits for `session_ready` before going on
+ *  with the rate it proposed. */
+const SESSION_READY_WAIT_MS = 3000;
 import type { AudioProcessingOptions } from "../audio/capture";
 import { EnergyEndpointer, type EndpointingEvent } from "../audio/endpointing";
 import { AudioPlaybackService, type PlaybackChunk } from "../audio/playback";
@@ -100,6 +105,14 @@ export class VoicePipesSessionCore {
   /** Input rate the server chose in `session_ready`, if it named one.
    *  `startMic` prefers this over the caller's request. */
   private negotiatedInputRate: number | null = null;
+  /** Open once `session_ready` has arrived on this connection. */
+  private readonly sessionReady = new SessionReadyGate();
+  /** A microphone start that has not finished yet, so a second call joins
+   *  it instead of opening a second capture. */
+  private micStarting: Promise<number> | null = null;
+  /** Bumped by `stopMic` and by a new connection, so a start that was
+   *  waiting knows it has been called off. */
+  private micGeneration = 0;
   private netReportIntervalId: number | null = null;
   private _qualityTier: QualityTier = "full";
   /** Overridable per-tier jitter-buffer depths (see
@@ -309,6 +322,10 @@ export class VoicePipesSessionCore {
       this.remoteAudioEl = null;
     }
     this.resetSessionState();
+    // What the previous connection negotiated says nothing about this one.
+    this.negotiatedInputRate = null;
+    this.sessionReady.reset();
+    this.micGeneration++;
     this.seqNum = INITIAL_SEQUENCE_NUMBER;
 
     if (playbackOptions) {
@@ -702,6 +719,30 @@ export class VoicePipesSessionCore {
     requestedRate = DEFAULT_MIC_SAMPLE_RATE,
     processing?: AudioProcessingOptions,
   ): Promise<number> {
+    if (this.micStarting) return this.micStarting;
+    const starting = this.startMicOnce(requestedRate, processing);
+    this.micStarting = starting;
+    try {
+      return await starting;
+    } finally {
+      if (this.micStarting === starting) this.micStarting = null;
+    }
+  }
+
+  private async startMicOnce(
+    requestedRate: number,
+    processing?: AudioProcessingOptions,
+  ): Promise<number> {
+    // The session is "active" as soon as the socket connects, which is
+    // before the server has said which input rate it chose. Capturing at
+    // the proposed rate in that gap sends the whole session's audio at the
+    // wrong rate, so wait for `session_ready` first. The limit is for a
+    // server that never sends it.
+    if (this.transport && !this.sessionReady.isReady) {
+      const generation = this.micGeneration;
+      await this.sessionReady.wait(SESSION_READY_WAIT_MS);
+      if (generation !== this.micGeneration) return requestedRate;
+    }
     const sampleRate = this.negotiatedInputRate ?? requestedRate;
     if (this.capture?.active) return this.capture.actualSampleRate || sampleRate;
 
@@ -762,6 +803,7 @@ export class VoicePipesSessionCore {
 
   // Stop capture microphone audio
   stopMic(): void {
+    this.micGeneration++;
     if (this.transport?.attachMicStream) {
       void this.transport.attachMicStream(null);
     }
@@ -1396,7 +1438,16 @@ export class VoicePipesSessionCore {
     this._currentAudioMeta = msg.meta;
     this.logEvent("in", "audio", `${msg.samples.length} samples, seq=${msg.seqNum}`, msg.meta);
 
-    if (msg.meta.caption && this.playback?.currentChunk) {
+    // The server closes each fragment with a caption that carries no audio:
+    // the same text again, with the fragment's measured length and any word
+    // timings that came after its first audio. It corrects the caption the
+    // client already has and must not be shown or scheduled as a new one.
+    const closingFragmentMs = msg.meta.total_fragment_duration_ms ?? 0;
+    const isFragmentUpdate = this.webrtcMonitor
+      ? isWebRtcMetaUpdate && closingFragmentMs > 0
+      : msg.samples.length === 0 && closingFragmentMs > 0;
+
+    if (msg.meta.caption && this.playback?.currentChunk && !isFragmentUpdate) {
       const chunk = this.playback.currentChunk;
       const durationSec = chunk.endTime - chunk.startTime;
       this.captionSync?.addSentence(msg.meta.caption, chunk.startTime, durationSec);
@@ -1408,26 +1459,30 @@ export class VoicePipesSessionCore {
         const totalFragmentMs = msg.meta.total_fragment_duration_ms ?? 0;
         const anchorMs = preEnqueueMs;
         if (msg.meta?.caption) {
+          const isMetadataOnlyDurationUpdate = isFragmentUpdate;
           // Server-authoritative word timings (realtime alignment):
           // the first such caption evicts any estimate-seeded table
           // for this utterance so exact and estimated fragments never
-          // mix.
+          // mix. An update that closes a fragment is not one of those:
+          // it corrects the fragment it closes and leaves the rest.
           if (
+            !isMetadataOnlyDurationUpdate &&
             (msg.meta.caption.word_timings?.length ?? 0) > 0 &&
             !this.authoritativeTimingUtts.has(msg.meta.utteranceId)
           ) {
             this.tables.delete(msg.meta.utteranceId);
             this.authoritativeTimingUtts.add(msg.meta.utteranceId);
           }
-          const isMetadataOnlyDurationUpdate = this.webrtcMonitor
-            ? isWebRtcMetaUpdate && totalFragmentMs > 0
-            : msg.samples.length === 0 && totalFragmentMs > 0;
           if (isMetadataOnlyDurationUpdate) {
             // This is a metadata-only chunk sent at the end of synthesis.
-            // Do not record the caption text again to avoid duplication,
-            // just update the duration.
+            // Do not record the caption text again to avoid duplication:
+            // take the fragment's measured word timings when it has them,
+            // and its measured length otherwise.
             const table = this.tables.get(msg.meta.utteranceId);
-            if (table) {
+            const measured = msg.meta.caption.word_timings ?? [];
+            if (table && measured.length > 0 && captionText.trim().length > 0) {
+              table.replaceLastFragmentTimings(measured, totalFragmentMs);
+            } else if (table) {
               table.updateLastFragmentDuration(totalFragmentMs);
             }
           } else {
@@ -1448,6 +1503,7 @@ export class VoicePipesSessionCore {
       // text deltas, so their text never feeds the bubble.
       const captionUttId = msg.meta.utteranceId ?? this._speakingUtteranceId;
       if (
+        !isFragmentUpdate &&
         this._speakingUtteranceId != null &&
         (msg.meta.utteranceId == null || msg.meta.utteranceId === this._speakingUtteranceId) &&
         !(
@@ -1735,6 +1791,8 @@ export class VoicePipesSessionCore {
       this.transitionFsm({ type: "SESSION_READY", outputRate: outRate });
       this.emit("sessionReady", ctrl.negotiated);
     }
+    // After the rate is recorded: a microphone start waiting on this reads it.
+    this.sessionReady.markReady();
     this.setSessionState("active");
   }
 

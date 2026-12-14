@@ -14,7 +14,8 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
 use voice_pipes_sdk::testing::{
-    assert_llm_metrics_conformance, assert_stt_metrics_conformance, assert_tts_metrics_conformance,
+    assert_llm_metrics_conformance, assert_stt_metrics_conformance,
+    assert_tts_first_frame_conformance,
 };
 
 use crate::audio::AudioFrame;
@@ -102,18 +103,20 @@ async fn grpc_tts_keeps_a_slow_first_chunk_and_leaves_out_a_slow_consumer() {
     let component = client.as_component().expect("the client is a component");
 
     let consumer_delay = Duration::from_millis(60);
-    let (compute, delivery_wait) = assert_tts_metrics_conformance(
+    let measured = assert_tts_first_frame_conformance(
         move |tx, cancel| async move {
             client
                 .synthesize_stream(SynthesisRequest::new("hello there"), tx, cancel)
                 .await
         },
         consumer_delay,
+        INJECTED,
     )
     .await
-    .expect("conformant");
+    .expect("the first-chunk delay shows at the seam");
 
-    assert_eq!(delivery_wait, consumer_delay * 3);
+    let compute = measured.active_compute;
+    assert_eq!(measured.delivery_wait, consumer_delay * 3);
     assert!(
         compute >= INJECTED.saturating_sub(Duration::from_millis(15)),
         "the first-chunk delay is missing from synthesis time: {compute:?}"

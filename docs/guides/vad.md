@@ -23,7 +23,7 @@ Decision-Directed (Ephraim-Malah) prior SNR smoothing:
 
 ```toml
 [[audio_filter]]
-provider = "deepfilter"        # aliases: "deepfilternet", "deepfilternet3"
+provider = "deepfilter"        # classical DSP; the id is historical, this is not DeepFilterNet
 attenuation_limit_db = 30.0    # maximum noise suppression in dB (0.0..=100.0, default 30.0)
 ```
 

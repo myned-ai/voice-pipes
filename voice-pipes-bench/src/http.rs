@@ -24,6 +24,10 @@ use voice_pipes::api::types::{ApiResponse, OrchestratorState};
 #[derive(Clone)]
 pub(crate) struct BenchTtsScorers(crate::scoring::ScorerRegistry);
 
+/// Judge of unclear interruption reactions, when the orchestrator has one.
+#[derive(Clone)]
+pub(crate) struct BenchReactionJudge(Option<Arc<dyn crate::reaction::ReactionJudge>>);
+
 /// All benchmark routes as one mergeable router (state applied by the caller).
 ///
 /// The [`BenchmarkStore`] is attached as a request extension so the handlers
@@ -33,6 +37,7 @@ pub(crate) struct BenchTtsScorers(crate::scoring::ScorerRegistry);
 pub(crate) fn routes(
     store: BenchmarkStore,
     scorers: crate::scoring::ScorerRegistry,
+    reaction_judge: Option<Arc<dyn crate::reaction::ReactionJudge>>,
 ) -> Router<Arc<OrchestratorState>> {
     Router::new()
         .route(
@@ -81,6 +86,7 @@ pub(crate) fn routes(
         .route("/api/v1/benchmark/scorers", get(list_scorers))
         .layer(Extension(store))
         .layer(Extension(BenchTtsScorers(scorers)))
+        .layer(Extension(BenchReactionJudge(reaction_judge)))
         .layer(Extension(crate::progress::ActiveRuns::new()))
 }
 
@@ -483,6 +489,7 @@ pub async fn update_suite(
 pub async fn run_experiment(
     Extension(store): Extension<BenchmarkStore>,
     Extension(tts_scorers): Extension<BenchTtsScorers>,
+    Extension(reaction_judge): Extension<BenchReactionJudge>,
     Extension(active_runs): Extension<crate::progress::ActiveRuns>,
     State(state): State<Arc<OrchestratorState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -555,6 +562,7 @@ pub async fn run_experiment(
         scenario_filter,
         target_worker_id: q.worker_id.filter(|s| !s.is_empty()),
         tts_scorers: (!tts_scorers.0.is_empty()).then(|| tts_scorers.0.clone()),
+        reaction_judge: reaction_judge.0,
         progress: Some(Arc::clone(&progress_handle)),
         ..Default::default()
     };

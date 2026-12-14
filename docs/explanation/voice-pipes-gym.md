@@ -1,173 +1,137 @@
-# Voice Pipes Gym — Architecture & Specification
+# Voice Pipes Gym — Architecture
 
 **Status:** active
-**Last verified:** 2026-10-24
+**Last verified:** 2026-12-12
 **Owner:** Docs
 
-## 1. Overview
+## 1. What it is
 
-**Voice Pipes Gym** is an interactive, native Reinforcement Learning (RL) environment and automated regression testing suite for real-time voice agents. 
+**Voice Pipes Gym** is a pure-Rust crate (`voice-pipes-gym`) of in-memory task environments and a reward evaluator, plus a runner in `voice-pipes-bench` that drives those environments against a live pipeline worker. It exists so a voice agent is scored on the state it produced (a transfer made, an address changed, a slot booked) rather than on its reply text, and so a pipeline change can be regression-tested on outcomes and latency.
 
-Unlike traditional LLM agent gyms (such as Eigent AI's `toolathlon_gym`, `AgentGym`, or `SWE-gym`) that evaluate agents on static, discrete text turns, Voice Pipes Gym evaluates and trains agents under real-world, full-duplex conversational voice conditions.
+It is deliberately small:
 
-The system is designed **standalone and zero-dependency first**:
-- **Pure In-Memory State**: Native in-tree task state machines requiring zero external databases, Docker containers, or Python dependencies.
-- **Microsecond Resets**: Fast snapshot rollback between episodes.
-- **Voice-Native Perturbations**: Simulates caller hesitations, mid-sentence self-corrections, background noise, and barge-in interruptions.
-- **Cascaded & S2S Support**: Native support for open-source cascaded pipelines (STT + LLM + TTS) as well as end-to-end Speech-to-Speech (S2S) models.
-- **Self-Hostable on 1–2 Consumer/Pro GPUs**: Trainable locally using GRPO/DPO with open-source models (Parakeet, Qwen 2.5 7B, Piper).
-- **Optional MCP / Toolathlon Bridge**: Built on standard `ClientToolSpec` schemas so external MCP servers (like Toolathlon) can be attached as optional adapters without changing the core engine.
+- **In-memory state**: three task state machines, no database, no container, no Python dependency.
+- **Deterministic text perturbation**: a disfluency adversary that adds hesitation fillers and spoken self-corrections to the caller's text, from a seed.
+- **A composite reward** of verified outcome, measured latency and measured barge-in overrun, with optional slot and etiquette terms for callers that measure them.
+- **Built on the SDK**: environments speak `ClientToolSpec` and `ClientToolCall`, the same schemas any Voice Pipes client uses to advertise tools, so an external tool server could be adapted to the `TaskEnvironment` trait without touching the engine.
+
+This document also says what the gym is **not**, because earlier drafts described more than was built. There is no Python or Gymnasium binding, no training loop, no virtual clock in the gym runner, and the adversary does not produce audio.
 
 ---
 
-## 2. Core Workspace Architecture
+## 2. Layers
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│                   Layer 3: Python RL Bridge (Optional)                 │
-│      voice-pipes-gym-ffi (PyO3) -> Gymnasium Env API for TRL / Ray    │
+│                    Your trainer or CI job (not in this repo)           │
+│   samples candidates, calls the bench API or the crate, updates policy │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│         Layer 2: Voice Pipes Bench & Virtual-Clock Rollout             │
-│   • Accelerated Virtual Clock (inject_speed = 0.0 AFAP, 10x-50x speed)  │
-│   • Acoustic & Disfluency Adversary (hesitation, accents, barge-in)    │
-│   • Composite Multi-Modal Reward Evaluator (Task + Perception + Timing)│
+│                 voice-pipes-bench: gym runner                           │
+│   • WebSocket client that advertises the environment's tools           │
+│   • Sends perturbed caller text, answers tool calls from the env       │
+│   • Optional barge-in probe: cancel after a delay, count audio overrun  │
+│   • Builds GymResult: evaluation + reward + tool-call count            │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│                   Layer 1: Native Task Environment Seam                │
-│                     trait TaskEnvironment                             │
-│       ├── Native In-Memory Tasks (Banking, Orders, Clinic) [Default]  │
-│       └── McpBridge (Optional adapter for external MCP / Toolathlon)   │
+│                 voice-pipes-gym: trait TaskEnvironment                 │
+│   Banking, Order Support, Clinic Booking (in-memory, reset())          │
+│   DisfluencyAdversary (text), GymRewardBreakdown                        │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│                    Layer 0: Voice Pipes Core Runtime                   │
-│         16kHz PCM audio routing, VAD, Smart Turn, VAP, Single Clock     │
+│                    Voice Pipes worker under test                        │
+│         LLM + TTS (+ STT / VAD, which gym text turns do not exercise)   │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-### New / Extended Crates:
-1. **`voice-pipes-gym`**:
-   - Defines the `TaskEnvironment` trait and houses the 3 native, in-memory voice task environments.
-   - Self-contained, `#![forbid(unsafe_code)]`, zero external network calls.
-2. **`voice-pipes-bench`**:
-   - Extended with the virtual-clock simulation driver (`inject_speed = 0.0` AFAP).
-   - Acoustic adversary for synthetic callers (speech hesitations, self-corrections, background noise).
-   - Composite reward evaluator.
-3. **`voice-pipes-gym-ffi` (Optional FFI crate)**:
-   - PyO3 wrapper exposing Gymnasium-compliant bindings (`voicepipes_gym`) for Python-based RL trainers (TRL, NeMo Gym, Ray/RLlib).
-4. **`voice-pipes-mcp-bridge` (Future / Optional)**:
-   - Adapter that implements `TaskEnvironment` over external stdio / HTTP MCP servers (e.g. Toolathlon).
+### Crates involved
+1. **`voice-pipes-gym`**: the `TaskEnvironment` trait, the three environments, `DisfluencyAdversary`, `GymRewardWeights` and `GymRewardBreakdown`. `#![forbid(unsafe_code)]`, no network.
+2. **`voice-pipes-bench`**: the gym runner (`runner/gym.rs`), `GymTaskConfig` (domain, goal, scripted prompts, adversary config, reward weights) and `GymResult`.
+
+Nothing else. In particular there is no `voice-pipes-gym-ffi` crate and no MCP bridge; both were proposals that did not ship.
 
 ---
 
-## 3. Native Task Environments (Zero External Dependencies)
+## 3. Task Environments
 
-All tasks implement the standard `voice-pipes-sdk::agent::ClientToolSpec` and `ClientToolCall` interfaces:
+All environments implement `voice_pipes_sdk::agent::ClientToolSpec` / `ClientToolCall`.
 
-### Domain A: Banking & Transfers (`VoiceGym-Banking`)
-- **Tools**:
-  - `get_balance(account_id)`
-  - `transfer_funds(from_account, to_account, amount)`
-  - `lock_card(card_last4)`
-- **Acoustic Challenge**: Mid-utterance corrections (*"Send \$150 to account 302... wait, no, cancel that, make it account 305"*).
-- **Verification**: In-memory balance balances match exact expectation with no orphaned transactions.
+### Banking (`BankingTaskEnv`)
+- **Tools**: `get_balance(account)`, `transfer_funds(from_account, to_account, amount)`, `lock_card(card_last4)`.
+- **Goals**: `BankingGoal::Transfer { from_account, to_account, expected_amount }`, card lock.
+- **Verification**: balances match the expected delta; a transfer that would overdraw fails with `insufficient_funds`.
 
-### Domain B: Logistics & Order Support (`VoiceGym-OrderSupport`)
-- **Tools**:
-  - `lookup_order(order_id)`
-  - `update_shipping_address(order_id, new_address)`
-  - `cancel_order(order_id, reason)`
-- **Acoustic Challenge**: Alphanumeric spelling with background noise (*"Order ID is B-as-in-Boy, 7, 9, K"*).
-- **Verification**: Target order reflects modified address with correct casing and zero corruption.
+### Order Support (`OrderSupportTaskEnv`)
+- **Tools**: `lookup_order(order_id)`, `update_shipping_address(order_id, new_address)`, `cancel_order(order_id, reason)`.
+- **Verification**: the target order carries the new address text exactly; a shipped order refuses an address change.
 
-### Domain C: Clinic & Appointments (`VoiceGym-ClinicBooking`)
-- **Tools**:
-  - `find_slots(doctor_id, date_range)`
-  - `book_appointment(doctor_id, date, time, patient_name)`
-  - `reschedule_appointment(appointment_id, new_date, new_time)`
-- **Acoustic Challenge**: Multi-turn slot negotiation where initial requested slot is unavailable.
-- **Verification**: Exactly one confirmed slot reserved matching patient preference.
+### Clinic Booking (`ClinicBookingTaskEnv`)
+- **Tools**: `find_slots(doctor, date)`, `book_appointment(doctor, date, time, patient_name)`.
+- **Verification**: exactly one appointment matches doctor, date and time; a taken slot cannot be booked twice.
+
+The scripted prompts for each goal come from `GymTaskConfig.prompts` in the bench suite; the adversary perturbs them before they are sent.
 
 ---
 
-## 4. Multi-Modal Composite Reward Function
+## 4. Composite Reward
 
-$$\mathcal{R} = R_{\text{task}} + R_{\text{args}} + R_{\text{turn}} - P_{\text{latency}} - P_{\text{barge\_in}}$$
+$$\mathcal{R} = R_{\text{task}} + R_{\text{slot}} + R_{\text{turn}} - P_{\text{latency}} - P_{\text{barge\_in}}$$
 
-1. **$R_{\text{task}} \in \{0.0, 1.0\}$ (Outcome Reward)**:
-   Verifiable state mutation in the task environment (e.g., account balance delta matches expected transfer).
-2. **$R_{\text{args}} \in [0.0, 1.0]$ (Perception Reward)**:
-   Accuracy of extracted slot values despite acoustic noise or accents.
-3. **$R_{\text{turn}} \in [-0.5, 0.5]$ (Conversational Etiquette)**:
-   Turn-taking score rewarding natural pauses and penalizing speaking over user speech.
-4. **$P_{\text{latency}}$ (Speed Penalty)**:
-   $$\max\left(0, \frac{\text{TTFA} - 500\text{ms}}{1000\text{ms}}\right)$$
-   Penalizes Time-to-First-Audio exceeding the 500ms real-time conversational budget.
-5. **$P_{\text{barge\_in}}$ (Interruption Overrun Penalty)**:
-   Penalizes agent audio generation that fails to stop within $200\text{ms}$ of user interruption.
+1. **$R_{\text{task}}$**: `TaskEvaluation.score` (0 or 1) times `task_success_weight` (default 1.0).
+2. **$R_{\text{slot}}$**: slot accuracy in $[0,1]$ times `slot_accuracy_weight` (0.5), **only when the caller measured it**. The bench runner does not, and passes `None`.
+3. **$R_{\text{turn}}$**: etiquette in $[-1,1]$ times `turn_etiquette_weight` (0.2), **only when measured**. The bench runner does not, and passes `None`.
+4. **$P_{\text{latency}}$**: $\max(0, \text{latency} - 500\text{ ms}) \times 0.002$ on the average turn latency the runner observed (prompt sent to turn completed).
+5. **$P_{\text{barge\_in}}$**: $\max(0, \text{overrun} - 200\text{ ms}) \times 0.005$ on the largest overrun the barge-in probe measured. `None` when no barge-in was attempted or none took effect.
+
+An unmeasured term is `None` and contributes nothing; the evaluator never substitutes a placeholder score for something nobody observed. This is the same rule the engine applies to metrics: missing is `null`, never `0`.
 
 ---
 
-## 5. Faster-Than-Real-Time (AFAP) Audio Simulation
+## 5. What the runner measures, and what it does not
 
-While live phone calls are pinned to real-time wall-clock physics ($1.0\times$ Real-Time Factor / RTF), computers have no vocal cords. Voice Pipes operates in **As-Fast-As-Possible (AFAP)** mode (`inject_speed = 0.0`):
+The gym runner's caller is **text**. Each scripted turn is sent as a `text` control message after the adversary has perturbed it. The worker then runs its LLM and streams TTS audio back, so:
 
-- **Silero VAD**: Evaluates audio chunks at $\text{RTF} = 0.005$ ($25\text{ms}$ for $5\text{s}$ of speech).
-- **Parakeet STT**: Streaming acoustic encoder transcribes at $\text{RTF} = 0.020$ ($100\text{ms}$ for $5\text{s}$).
-- **Piper TTS**: Synthesizes speech at $\text{RTF} = 0.015$ ($75\text{ms}$ for $5\text{s}$).
-- **Gym State Machine**: Transactional in-memory state transition executes in $<30\mu\text{s}$.
+- **Measured**: turn latency (text sent to `turn_completed`), tool calls and their arguments, the final environment state, and when `attempt_barge_in` is set, the audio the agent kept sending after a cancel until the pipeline confirmed the interruption (`clear_audio`, `text_truncated`, or `turn_completed` with `interrupted`), in ms at 32 bytes per ms of 16 kHz mono PCM.
+- **Not exercised**: STT, VAD and turn detection. A gym scenario tells you nothing about the recogniser's handling of hesitations, because no audio of a hesitation is produced. The bench's recorded-audio and barge-in scenarios (which can replay faster than real time with `inject_speed = 0.0`) are the tools for that.
+- **Not measured**: slot extraction accuracy and turn etiquette. Both are `None` in the reward.
 
-A full 10-second spoken phone conversation executes glass-to-glass in **$\sim 275\text{ms}$ total** ($35\times$ to $40\times$ faster than real time). This enables:
-- **10,000 simulated phone calls in ~40 minutes** on a single workstation GPU.
-- High-throughput parallel rollouts ($K=4\text{ to }8$) per prompt for **GRPO / DPO** reinforcement learning.
-- Training models directly on noisy phonetic transcripts with hesitation pauses and speech repairs, eliminating the gap between text-only training and acoustic reality.
+The reset of an environment is a struct re-initialisation and takes microseconds; the quickstart example measures and prints it rather than this document quoting a figure. Throughput of a gym run is bounded by the worker's LLM and TTS, not by the gym.
 
 ---
 
-## 6. Local Hardware Footprint & Cascaded Open-Source Deployment
+## 6. Using it for training
 
-Voice Pipes Gym does not require enterprise clusters or proprietary APIs. It runs efficiently on **1 or 2 workstation/consumer GPUs** (e.g. RTX 4090 24GB or A100 40/80GB):
+The crate supplies deterministic prompts, verifiable outcomes and a scalar reward. It does not supply a training loop, a sampler, or model bindings, and nothing in this repository calls TRL, vLLM or any trainer. A GRPO or DPO job that uses the gym would be written outside the repository and would:
 
-| Component | Recommended Model | Execution Target | VRAM Footprint |
-| :--- | :--- | :--- | :--- |
-| **STT** | Parakeet TDT 0.6B / Moonshine | CPU / CUDA (ONNX) | ~1.2 GB (or 0 GB on CPU) |
-| **TTS** | Piper VITS / Kokoro | CPU / CUDA (ONNX) | ~0.4 GB (or 0 GB on CPU) |
-| **VAD / Turn** | Silero VAD + Smart Turn | CPU (ONNX) | ~0.1 GB (0 GB on GPU) |
-| **Policy LLM** | Qwen 2.5 7B / Llama 3.1 8B (4-bit) | GPU (vLLM / llama-server) | ~6.5 GB |
-| **KV Cache & Rollouts** | 8 concurrent virtual rollouts | GPU | ~4.0 GB |
-| **Total** | | | **~12.2 GB / 24 GB VRAM** |
+1. Sample $K$ candidate responses for a perturbed prompt.
+2. Apply each to a fresh environment (directly in Rust, or through the bench runner for real pipeline latency) and compute the reward.
+3. Normalise within the group, $A_i = (\mathcal{R}_i - \mu)/(\sigma + \epsilon)$, and update the policy.
 
-> **CPU Offloading Advantage:** Because STT, TTS, and VAD run comfortably on multi-core CPUs via ONNX Runtime without latency degradation, almost the entire GPU VRAM is dedicated to the policy LLM and active RL training gradients.
+[`scripts/gym_grpo_reward_demo.py`](../../scripts/gym_grpo_reward_demo.py) demonstrates steps 2 and 3 on four hardcoded candidates with the crate's default weights. It performs no training and contacts no model.
+
+Hardware and throughput claims for such a job depend on the models you pick and are not something this crate can promise.
 
 ---
 
-## 7. How We Use It Ourselves
+## 7. Regression use
 
-### Use Case A: Train a Voice-Aligned Open LLM via GRPO / LoRA
-- Standard text LLMs write long paragraphs and fail on speech disfluencies.
-- Using **Group Relative Policy Optimization (GRPO)** with LoRA on an open 7B/8B model, the Gym runs 4–8 virtual-time rollouts per prompt.
-- Rewards incentivize concise spoken dialogue, correct tool execution despite noisy phonetics, and instant mid-sentence correction handling.
+Before a prompt, tool or model change:
 
-### Use Case B: Turn-Taking & VAD Calibration
-- Calibrate `voice-pipes-turn-smart` and `voice-pipes-turn-vap` (Voice Activity Projection) thresholds against adversarial hesitations (300–600ms pauses) in under 30 minutes.
+```sh
+cargo test -p voice-pipes-gym
+cargo test -p voice-pipes-bench --test gym_task
+```
 
-### Use Case C: Automated Voice CI/CD Regression Testing
-- Prior to deploying any prompt, tool, or audio model update:
-  ```sh
-  cargo test -p voice-pipes-bench --test gym_eval
-  ```
-- Evaluates 100 simulated calls in under 60 seconds with synthetic acoustic perturbations, asserting that pass rates and latency bounds ($<500\text{ms}$) do not regress.
+and, against a running worker, post `voice-pipes-bench/examples/benchmark/gym-suite.json` to the orchestrator's benchmark API (see the [guide](../guides/voice-pipes-gym.md)). Compare pass rate, turn latency and barge-in overrun with the previous run.
 
 ---
 
-## 8. Architectural Invariants
+## 8. Invariants
 
-In accordance with Voice Pipes standards:
-- `#![forbid(unsafe_code)]` in all new crates.
-- Compiles with `-D warnings` and zero warnings.
-- Non-test code strictly denies indexing slicing and panicking unwraps.
-- Missing metrics are `null`, never `0`. Trait-seam single clock is used for latency measurement.
-- Reset time per episode must remain $< 100\mu\text{s}$ in-memory.
+- `#![forbid(unsafe_code)]`; compiles under `-D warnings`; non-test code denies indexing slicing and panicking unwraps.
+- Unmeasured reward terms are `None`, never `0`; a barge-in the pipeline never confirmed yields no overrun figure.
+- The adversary is deterministic for a given `(text, seed)`; the same seed produces the same utterance on every platform.
+- Environments reset to their exact initial state; `reset()` is in-memory and allocates nothing beyond the initial state.

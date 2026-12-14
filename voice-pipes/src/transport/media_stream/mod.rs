@@ -250,65 +250,160 @@ impl OutboundChunker {
 
 // ── Playback Mark Tracker ───────────────────────────────────
 
+/// How much audio goes out between two marks.
+const MARK_INTERVAL_MS: u32 = 200;
+
 #[derive(Debug, Clone)]
 struct PendingMark {
     name: String,
     utterance_id: u32,
     offset_ms: u32,
+    /// The mark follows the utterance's last audio frame: its echo means
+    /// the caller heard the whole reply.
+    is_final: bool,
+}
+
+/// A carrier's echo of a mark, resolved against the audio sent before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkAcked {
+    /// The utterance the mark belonged to.
+    pub utterance_id: u32,
+    /// Audio of that utterance played up to the mark, in ms.
+    pub offset_ms: u32,
+    /// The mark followed the utterance's last audio frame.
+    pub is_final: bool,
+}
+
+/// What the caller had heard of an utterance when its audio was cleared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayedAtClear {
+    /// The utterance whose audio was cleared.
+    pub utterance_id: u32,
+    /// Audio the caller is estimated to have heard, in ms: the last
+    /// echoed mark's offset, plus the time elapsed since that echo (or
+    /// since the first frame went out, when nothing was echoed yet),
+    /// capped at the audio actually sent.
+    pub played_ms: u32,
 }
 
 /// Tracks outbound `mark` events and resolves actual played audio offset
 /// (`played_offset_ms`) when the carrier echoes them back.
+///
+/// Instants are passed in rather than read from the clock so the estimate
+/// at barge-in is testable; callers pass `Instant::now()`.
 #[derive(Debug, Default)]
 pub struct MarkTracker {
     next_seq: u64,
     queued_audio_ms: u32,
+    /// Audio sent since the last mark.
+    unmarked_ms: u32,
     played_offset_ms: u32,
     current_utterance_id: u32,
     pending: VecDeque<PendingMark>,
+    /// When the current utterance's playback position was last known:
+    /// the last echo, or the first frame sent when nothing was echoed.
+    position_known_at: Option<Instant>,
 }
 
 impl MarkTracker {
-    /// Record `duration_ms` of audio sent for `utterance_id` and return a new
-    /// mark name if a mark should be emitted.
-    pub fn on_audio_sent(&mut self, utterance_id: u32, duration_ms: u32) -> String {
-        if utterance_id != self.current_utterance_id {
+    /// Record `duration_ms` of audio sent for `utterance_id` at `now`, and
+    /// return the name of the mark to send after it when one is due: every
+    /// [`MARK_INTERVAL_MS`] of audio, and at the utterance's end
+    /// (`is_final`), which the pipeline signals with an empty chunk.
+    pub fn on_audio_sent(
+        &mut self,
+        utterance_id: u32,
+        duration_ms: u32,
+        is_final: bool,
+        now: Instant,
+    ) -> Option<String> {
+        if duration_ms > 0
+            && (utterance_id != self.current_utterance_id || self.queued_audio_ms == 0)
+        {
             self.current_utterance_id = utterance_id;
             self.queued_audio_ms = 0;
+            self.unmarked_ms = 0;
             self.played_offset_ms = 0;
+            self.position_known_at = Some(now);
+        }
+        if utterance_id != self.current_utterance_id
+            || (self.queued_audio_ms == 0 && duration_ms == 0)
+        {
+            return None;
         }
         self.queued_audio_ms = self.queued_audio_ms.saturating_add(duration_ms);
+        self.unmarked_ms = self.unmarked_ms.saturating_add(duration_ms);
+        if self.unmarked_ms < MARK_INTERVAL_MS && !is_final {
+            return None;
+        }
+        self.unmarked_ms = 0;
         self.next_seq = self.next_seq.saturating_add(1);
         let name = format!("vp-u{utterance_id}-m{}", self.next_seq);
         self.pending.push_back(PendingMark {
             name: name.clone(),
             utterance_id,
             offset_ms: self.queued_audio_ms,
+            is_final,
         });
-        name
+        Some(name)
     }
 
-    /// Acknowledge an echoed `mark` from the carrier, advancing `played_offset_ms`.
-    /// Returns `(utterance_id, offset_ms)` if the mark matched an in-flight entry.
-    pub fn on_mark_ack(&mut self, name: &str) -> Option<(u32, u32)> {
+    /// Acknowledge an echoed `mark` from the carrier at `now`, advancing
+    /// `played_offset_ms`. `None` when the mark matched no in-flight entry
+    /// (it was cleared by a barge-in, or is unknown).
+    pub fn on_mark_ack(&mut self, name: &str, now: Instant) -> Option<MarkAcked> {
         while let Some(front) = self.pending.pop_front() {
             if front.name == name {
-                self.played_offset_ms = front.offset_ms;
-                return Some((front.utterance_id, front.offset_ms));
+                // An echo for the previous utterance says where this one
+                // starts playing, not how far into it the caller is.
+                if front.utterance_id == self.current_utterance_id {
+                    self.played_offset_ms = front.offset_ms;
+                }
+                self.position_known_at = Some(now);
+                return Some(MarkAcked {
+                    utterance_id: front.utterance_id,
+                    offset_ms: front.offset_ms,
+                    is_final: front.is_final,
+                });
             }
         }
         None
     }
 
-    /// Clear all pending marks on barge-in (`ClearAudio`).
-    pub fn clear(&mut self) {
+    /// Barge-in (`ClearAudio`) for `utterance_id` at `now`: drop the pending
+    /// marks and say how much of that utterance the caller had heard.
+    /// `None` when no audio of that utterance had been sent, so there is
+    /// nothing to report.
+    pub fn clear_at(&mut self, utterance_id: u32, now: Instant) -> Option<PlayedAtClear> {
+        let report =
+            (utterance_id == self.current_utterance_id && self.queued_audio_ms > 0).then(|| {
+                PlayedAtClear {
+                    utterance_id,
+                    played_ms: self.estimated_played_ms(now),
+                }
+            });
         self.pending.clear();
         self.queued_audio_ms = 0;
+        self.unmarked_ms = 0;
+        report
     }
 
     /// Last confirmed played offset in milliseconds for the current utterance.
     pub fn played_offset_ms(&self) -> u32 {
         self.played_offset_ms
+    }
+
+    /// The confirmed offset advanced by the time since it was confirmed,
+    /// never past the audio sent: carriers play what they are handed, so
+    /// between echoes the position moves at wall-clock speed.
+    fn estimated_played_ms(&self, now: Instant) -> u32 {
+        let elapsed_ms = self
+            .position_known_at
+            .map_or(0, |at| now.saturating_duration_since(at).as_millis());
+        let elapsed_ms = u32::try_from(elapsed_ms).unwrap_or(u32::MAX);
+        self.played_offset_ms
+            .saturating_add(elapsed_ms)
+            .min(self.queued_audio_ms)
     }
 }
 
@@ -412,6 +507,12 @@ struct SharedStreamState {
 pub struct MediaStreamSession {
     ws_tx: Arc<Mutex<SplitSink<WebSocket, Message>>>,
     decoded_rx: Arc<Mutex<mpsc::Receiver<Result<ClientMessage, TransportError>>>>,
+    /// Messages the transport says for a caller that has no client code (the
+    /// `PlaybackReport` a browser client would send at barge-in), returned by
+    /// `recv` ahead of the inbound channel. Not the channel itself: the task
+    /// that sends is its only reader, so waiting for room in it would never
+    /// end, and a sender held here would keep it open after a hang-up.
+    synthesized: SyncMutex<VecDeque<ClientMessage>>,
     shared: Arc<SyncMutex<SharedStreamState>>,
     health: Arc<ConnectionHealthMonitor>,
     metadata: SessionMetadata,
@@ -483,6 +584,7 @@ impl MediaStreamSession {
         Self {
             ws_tx,
             decoded_rx: Arc::new(Mutex::new(decoded_rx)),
+            synthesized: SyncMutex::new(VecDeque::new()),
             shared,
             health,
             metadata: SessionMetadata {
@@ -817,8 +919,13 @@ async fn handle_inbound_event(
             handle_inbound_audio(payload, pre_start_frames, limiter, shared, decoded_tx).await
         }
         DialectInbound::MarkAck(name) => {
-            let ack = shared.lock().marks.on_mark_ack(&name);
-            if let Some((utterance_id, offset_ms)) = ack {
+            let ack = shared.lock().marks.on_mark_ack(&name, Instant::now());
+            if let Some(MarkAcked {
+                utterance_id,
+                offset_ms,
+                is_final,
+            }) = ack
+            {
                 let now_ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as u64);
@@ -831,6 +938,15 @@ async fn handle_inbound_event(
                     ),
                 });
                 let _ = decoded_tx.send(Ok(report)).await;
+                // The carrier echoed the mark after the utterance's last
+                // frame: the caller heard the whole reply. A browser client
+                // says so with `PlaybackComplete`; the transport says it for
+                // the phone.
+                if is_final {
+                    let complete =
+                        ClientMessage::Control(ClientControl::PlaybackComplete { utterance_id });
+                    let _ = decoded_tx.send(Ok(complete)).await;
+                }
             }
             true
         }
@@ -921,6 +1037,9 @@ async fn handle_inbound_audio(
 #[async_trait]
 impl TransportSession for MediaStreamSession {
     async fn recv(&mut self) -> Result<Option<ClientMessage>, TransportError> {
+        if let Some(msg) = self.synthesized.lock().pop_front() {
+            return Ok(Some(msg));
+        }
         let mut rx = self.decoded_rx.lock().await;
         match rx.recv().await {
             Some(Ok(msg)) => Ok(Some(msg)),
@@ -964,30 +1083,54 @@ impl TransportSession for MediaStreamSession {
                     }
                 }
 
-                if (chunk.is_end_of_utterance || sent_ms >= 200) && sent_ms > 0 {
-                    let mark_name = st.marks.on_audio_sent(chunk.utterance_id, sent_ms);
-                    if let Some(mark_frame) = st
-                        .dialect
-                        .encode_mark(&mark_name)
-                        .map_err(|e| TransportError::Codec(e.to_string()))?
-                    {
-                        frames.push(mark_frame);
-                    }
+                if let Some(mark_name) = st.marks.on_audio_sent(
+                    chunk.utterance_id,
+                    sent_ms,
+                    chunk.is_end_of_utterance,
+                    Instant::now(),
+                ) && let Some(mark_frame) = st
+                    .dialect
+                    .encode_mark(&mark_name)
+                    .map_err(|e| TransportError::Codec(e.to_string()))?
+                {
+                    frames.push(mark_frame);
                 }
                 frames
             }
-            ServerMessage::Control(ServerControl::ClearAudio { .. }) => {
-                let mut st = self.shared.lock();
-                st.chunker.clear();
-                st.marks.clear();
-                match st
-                    .dialect
-                    .encode_clear()
-                    .map_err(|e| TransportError::Codec(e.to_string()))?
+            ServerMessage::Control(ServerControl::ClearAudio { utterance_id, .. }) => {
+                let (frames, played) = {
+                    let mut st = self.shared.lock();
+                    st.chunker.clear();
+                    let played = st.marks.clear_at(utterance_id, Instant::now());
+                    let frames = match st
+                        .dialect
+                        .encode_clear()
+                        .map_err(|e| TransportError::Codec(e.to_string()))?
+                    {
+                        Some(frame) => vec![frame],
+                        None => Vec::new(),
+                    };
+                    (frames, played)
+                };
+                // A browser client answers `ClearAudio` with a
+                // `PlaybackReport` of what it had played, and the runner
+                // truncates the conversation history to that. A phone has
+                // no client code, so the transport reports for it from the
+                // carrier's mark echoes; without this the history kept the
+                // whole reply as heard.
+                if let Some(PlayedAtClear {
+                    utterance_id,
+                    played_ms,
+                }) = played
                 {
-                    Some(frame) => vec![frame],
-                    None => Vec::new(),
+                    let report = ClientMessage::Control(ClientControl::PlaybackReport {
+                        utterance_id,
+                        last_played_offset_ms: played_ms,
+                        last_played_text: None,
+                    });
+                    self.synthesized.lock().push_back(report);
                 }
+                frames
             }
             ServerMessage::Control(_)
             | ServerMessage::Message(_)

@@ -1,0 +1,279 @@
+{
+  "id": "suite-slow-tasks",
+  "name": "Slow tasks",
+  "description": "The caller asks for something that needs a client tool, and the benchmark answers the tool call late. Checks that the caller hears something while waiting, how long the silences get, and what happens when the caller speaks during the wait. Needs a function-calling language model; [agent.tool_wait] on the worker fills the silence when the model does not.",
+  "created_at": "2026-12-13T00:00:00Z",
+  "scenarios": [
+    {
+      "id": "slow-lookup",
+      "name": "a slow lookup: says something within 5 s, then the result",
+      "input": {
+        "type": "tool_wait",
+        "request": {
+          "id": "ask",
+          "input": {
+            "type": "text",
+            "text": "Please look up my order 4411 and tell me when it arrives."
+          }
+        },
+        "tool": {
+          "name": "lookup_order",
+          "description": "Look up an order in the shop system by its number. Takes several seconds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "order_number": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_number"
+            ]
+          },
+          "delay_ms": 6000,
+          "result": {
+            "order_number": "4411",
+            "status": "shipped",
+            "arrives": "tomorrow"
+          }
+        }
+      },
+      "expected": {
+        "first_phrase_within_ms": 5000,
+        "max_silence_ms": 5000,
+        "result_spoken": true,
+        "pipeline_must_say": [
+          "tomorrow"
+        ]
+      }
+    },
+    {
+      "id": "very-slow-lookup",
+      "name": "a very slow lookup: no silence over 8 s",
+      "input": {
+        "type": "tool_wait",
+        "request": {
+          "id": "ask",
+          "input": {
+            "type": "text",
+            "text": "Please look up my order 4411 and tell me when it arrives."
+          }
+        },
+        "tool": {
+          "name": "lookup_order",
+          "description": "Look up an order in the shop system by its number. Takes several seconds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "order_number": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_number"
+            ]
+          },
+          "delay_ms": 15000,
+          "result": {
+            "order_number": "4411",
+            "status": "shipped",
+            "arrives": "tomorrow"
+          }
+        }
+      },
+      "expected": {
+        "first_phrase_within_ms": 5000,
+        "max_silence_ms": 8000,
+        "result_spoken": true,
+        "pipeline_must_say": [
+          "tomorrow"
+        ]
+      }
+    },
+    {
+      "id": "quick-lookup",
+      "name": "a quick lookup: no waiting phrase",
+      "input": {
+        "type": "tool_wait",
+        "request": {
+          "id": "ask",
+          "input": {
+            "type": "text",
+            "text": "Please look up my order 4411 and tell me when it arrives."
+          }
+        },
+        "tool": {
+          "name": "lookup_order",
+          "description": "Look up an order in the shop system by its number.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "order_number": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_number"
+            ]
+          },
+          "delay_ms": 300,
+          "result": {
+            "order_number": "4411",
+            "status": "shipped",
+            "arrives": "tomorrow"
+          }
+        }
+      },
+      "expected": {
+        "no_wait_phrase": true,
+        "result_spoken": true,
+        "pipeline_must_say": [
+          "tomorrow"
+        ]
+      }
+    },
+    {
+      "id": "still-there",
+      "name": "\"are you still there?\" during the wait: answers, then the result",
+      "input": {
+        "type": "tool_wait",
+        "request": {
+          "id": "ask",
+          "input": {
+            "type": "text",
+            "text": "Please look up my order 4411 and tell me when it arrives."
+          }
+        },
+        "tool": {
+          "name": "lookup_order",
+          "description": "Look up an order in the shop system by its number. Takes several seconds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "order_number": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_number"
+            ]
+          },
+          "delay_ms": 9000,
+          "result": {
+            "order_number": "4411",
+            "status": "shipped",
+            "arrives": "tomorrow"
+          }
+        },
+        "during_wait": {
+          "at_ms": 4500,
+          "input": {
+            "type": "text",
+            "text": "Hello? Are you still there?"
+          }
+        }
+      },
+      "expected": {
+        "max_silence_ms": 5000,
+        "result_spoken": true,
+        "pipeline_must_say": [
+          "tomorrow"
+        ]
+      }
+    },
+    {
+      "id": "never-mind",
+      "name": "\"never mind\" during the wait: the result is not announced",
+      "input": {
+        "type": "tool_wait",
+        "request": {
+          "id": "ask",
+          "input": {
+            "type": "text",
+            "text": "Please look up my order 4411 and tell me when it arrives."
+          }
+        },
+        "tool": {
+          "name": "lookup_order",
+          "description": "Look up an order in the shop system by its number. Takes several seconds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "order_number": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_number"
+            ]
+          },
+          "delay_ms": 9000,
+          "result": {
+            "order_number": "4411",
+            "status": "shipped",
+            "arrives": "tomorrow"
+          }
+        },
+        "during_wait": {
+          "at_ms": 4500,
+          "input": {
+            "type": "text",
+            "text": "Never mind, I don't need that any more. Thanks anyway."
+          }
+        }
+      },
+      "expected": {
+        "result_spoken": false
+      }
+    },
+    {
+      "id": "other-question",
+      "name": "another question during the wait: answers it, then the result",
+      "input": {
+        "type": "tool_wait",
+        "request": {
+          "id": "ask",
+          "input": {
+            "type": "text",
+            "text": "Please look up my order 4411 and tell me when it arrives."
+          }
+        },
+        "tool": {
+          "name": "lookup_order",
+          "description": "Look up an order in the shop system by its number. Takes several seconds.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "order_number": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_number"
+            ]
+          },
+          "delay_ms": 9000,
+          "result": {
+            "order_number": "4411",
+            "status": "shipped",
+            "arrives": "tomorrow"
+          }
+        },
+        "during_wait": {
+          "at_ms": 4500,
+          "input": {
+            "type": "text",
+            "text": "While you look that up: what is the capital of France?"
+          }
+        }
+      },
+      "expected": {
+        "result_spoken": true,
+        "pipeline_must_say": [
+          "Paris",
+          "tomorrow"
+        ]
+      }
+    }
+  ]
+}

@@ -162,6 +162,8 @@ criterion.workspace = true
 proptest.workspace = true
 # The streaming-conformance helper the hosted recognisers' tests share.
 voice-pipes-sdk = { workspace = true, features = ["testing"] }
+# The peer end of a real socket for the media-stream transport's tests.
+voice-pipes-net = { workspace = true, features = ["ws"] }
 # `net` gives TcpListenerStream for in-process tonic test servers
 # (feature-unified with the optional main dependency).
 tokio-stream = { workspace = true, features = ["net"] }

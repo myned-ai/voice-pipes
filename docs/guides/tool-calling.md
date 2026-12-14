@@ -83,6 +83,34 @@ Results are fenced to the turn that requested them, in-flight calls are
 bounded, and a result that arrives after the turn moved on is dropped rather
 than confusing a later turn.
 
+### Filling the wait
+
+A client tool that takes seconds leaves the caller in silence unless someone
+says something. Who does depends on the engine:
+
+- **Cascade with an LLM plugin.** The model may say "let me check" before it
+  calls the tool, and the engine can cover the rest:
+  [`[agent.tool_wait]`](../reference/config.md#agenttool_wait) speaks
+  configured phrases after `after_ms` of silence while a call is in flight,
+  then every `repeat_ms`, until the phrases run out or the result arrives.
+  The idle prompt is held back meanwhile. Each phrase is a `tool_wait_phrase`
+  audit event, and the `client_tool_result` event says how long the call took
+  (`since_call_ms`) and how many phrases were spoken (`wait_phrases`).
+- **Cascade with a gRPC agent.** The agent phrases the wait itself with the
+  smart-filler flow below; the engine's phrases do not apply.
+- **Speech-to-speech.** The model speaks a filler in its own voice when the
+  agent acks the call as pending (below); the engine's phrases do not apply.
+
+```toml
+[agent.tool_wait]
+after_ms = 2500
+repeat_ms = 6000
+phrases = ["One moment, I'm looking that up.", "Still working on it, thanks for your patience."]
+```
+
+The [slow-tasks benchmark](benchmarking-and-evals.md#slow-tasks) measures what
+a caller hears during such a wait, with or without the engine's phrases.
+
 ### Engine notes
 
 - **Speech-to-speech.** OpenAI Realtime and Gemini Live receive the tool
@@ -223,4 +251,8 @@ blocks audio, and can return `ToolOutcome::Pending { ack }` for long jobs.
 Tool calls and results appear in the session's event log and in the admin
 console's transcript, and the health model re-anchors post-tool latency so a
 slow tool is not blamed on TTS. The per-turn metrics carry a
-`client_tools` component when client tools were used.
+`client_tools` component when client tools were used. The
+`client_tool_result` event carries `since_call_ms` (the call going out to this
+result or interim ack arriving) and `wait_phrases` (engine phrases spoken by
+then), and each engine phrase is a `tool_wait_phrase` event; see
+[Client tool waits](../reference/metrics-glossary.md#client-tool-waits).

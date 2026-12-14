@@ -22,7 +22,12 @@ pub mod env;
 pub mod orders;
 pub mod reward;
 
-pub use adversary::{AcousticAdversary, AdversaryConfig};
+#[expect(
+    deprecated,
+    reason = "the old name stays exported for one release so callers can migrate"
+)]
+pub use adversary::AcousticAdversary;
+pub use adversary::{AdversaryConfig, DisfluencyAdversary};
 pub use banking::{BankingGoal, BankingTaskEnv};
 pub use clinic::{AppointmentBooking, ClinicBookingTaskEnv, ClinicGoal};
 pub use env::{TaskEnvironment, TaskEvaluation};

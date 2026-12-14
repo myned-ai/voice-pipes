@@ -576,6 +576,11 @@ impl std::fmt::Debug for SynthesisContext {
 /// audio is resampled chunk-by-chunk using `StreamingResampler`.
 ///
 /// Checks `cancel` before each fragment; exits early when cancelled.
+#[tracing::instrument(
+    name = "tts_task",
+    skip_all,
+    fields(utterance_id = ctx.utterance_id, provider = ctx.tts.name())
+)]
 pub async fn tts_task(
     mut frag_rx: mpsc::Receiver<TextFragment>,
     audio_tx: mpsc::Sender<AudioChunk>,

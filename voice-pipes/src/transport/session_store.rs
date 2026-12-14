@@ -1,10 +1,11 @@
 //! Session store -- server-side session preservation and reconnection.
 //!
 //! Maintains a registry of active and recently-disconnected sessions.
-//! When a client reconnects within the grace period, it can resume
-//! its existing pipeline session and receive any buffered messages.
+//! When a client reconnects within the grace period, it gets back its
+//! session id and the configuration it negotiated from. The pipeline ended
+//! with the old connection: the conversation history and any message sent
+//! while the client was away are not kept.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,8 +23,6 @@ use super::{ServerMessage, SessionConfig};
 pub struct SessionStoreConfig {
     /// How long to keep a disconnected session before reaping.
     pub reconnect_grace_period: Duration,
-    /// Maximum number of messages to buffer during disconnect.
-    pub replay_buffer_size: usize,
     /// Maximum total sessions (active + disconnected).
     pub max_sessions: usize,
     /// How often the reaper task runs.
@@ -32,9 +31,6 @@ pub struct SessionStoreConfig {
 
 /// Default grace period: 30 seconds.
 const DEFAULT_GRACE_PERIOD_SECS: u64 = 30;
-
-/// Default replay buffer size: 100 messages.
-const DEFAULT_REPLAY_BUFFER_SIZE: usize = 100;
 
 /// Default maximum sessions.
 const DEFAULT_MAX_SESSIONS: usize = 1000;
@@ -46,7 +42,6 @@ impl Default for SessionStoreConfig {
     fn default() -> Self {
         Self {
             reconnect_grace_period: Duration::from_secs(DEFAULT_GRACE_PERIOD_SECS),
-            replay_buffer_size: DEFAULT_REPLAY_BUFFER_SIZE,
             max_sessions: DEFAULT_MAX_SESSIONS,
             reap_interval: Duration::from_secs(DEFAULT_REAP_INTERVAL_SECS),
         }
@@ -79,10 +74,6 @@ pub struct SessionSlot {
     pub last_connected_at: Instant,
     /// Current connection state.
     pub state: SessionState,
-    /// Messages buffered while disconnected (bounded).
-    pub replay_buffer: VecDeque<ServerMessage>,
-    /// Maximum replay buffer size.
-    pub replay_buffer_max: usize,
 }
 
 /// Connection state of a session.
@@ -104,20 +95,6 @@ impl SessionSlot {
             SessionState::Connected => false,
             SessionState::Disconnected { since } => since.elapsed() > grace_period,
         }
-    }
-
-    /// Buffer a message for replay on reconnection.
-    /// Drops the oldest message if the buffer is full.
-    pub fn buffer_message(&mut self, msg: ServerMessage) {
-        if self.replay_buffer.len() >= self.replay_buffer_max {
-            self.replay_buffer.pop_front();
-        }
-        self.replay_buffer.push_back(msg);
-    }
-
-    /// Drain all buffered messages for replay.
-    pub fn drain_replay_buffer(&mut self) -> Vec<ServerMessage> {
-        self.replay_buffer.drain(..).collect()
     }
 }
 
@@ -178,8 +155,6 @@ impl SessionStore {
             created_at: Instant::now(),
             last_connected_at: Instant::now(),
             state: SessionState::Connected,
-            replay_buffer: VecDeque::new(),
-            replay_buffer_max: self.config.replay_buffer_size,
         };
 
         self.token_index
@@ -204,10 +179,7 @@ impl SessionStore {
     ///
     /// On success, returns the session ID, marks it connected, and
     /// issues a new token (the old one is consumed).
-    pub fn reconnect(
-        &self,
-        old_token: &str,
-    ) -> Result<(String, String, Vec<ServerMessage>), TransportError> {
+    pub fn reconnect(&self, old_token: &str) -> Result<(String, String), TransportError> {
         // Look up session_id by token.
         let session_id = self
             .token_index
@@ -243,34 +215,19 @@ impl SessionStore {
             }
         }
 
-        // Reconnect: mark connected, issue new token, drain replay buffer.
+        // Reconnect: mark connected, issue new token.
         entry.state = SessionState::Connected;
         entry.last_connected_at = Instant::now();
 
         let new_token = generate_token();
         entry.session_token.clone_from(&new_token);
 
-        let replay = entry.drain_replay_buffer();
-
         self.token_index
             .insert(new_token.clone(), session_id.clone());
 
-        info!(
-            session_id = %session_id,
-            replay_count = replay.len(),
-            "session reconnected"
-        );
+        info!(session_id = %session_id, "session reconnected");
 
-        Ok((session_id, new_token, replay))
-    }
-
-    /// Buffer a server message for a disconnected session.
-    pub fn buffer_message(&self, session_id: &str, msg: ServerMessage) {
-        if let Some(mut entry) = self.sessions.get_mut(session_id)
-            && matches!(entry.state, SessionState::Disconnected { .. })
-        {
-            entry.buffer_message(msg);
-        }
+        Ok((session_id, new_token))
     }
 
     /// Remove a session entirely.

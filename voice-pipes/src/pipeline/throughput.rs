@@ -20,7 +20,7 @@
 //! > 1.0 = slower than real time, lower is better.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::metrics::{
     ComponentMetricDescriptor, MetricFieldDescriptor, MetricUnit, SeverityBands,
@@ -49,6 +49,10 @@ pub struct OutputThroughput {
     first_emit: Option<Instant>,
     last_emit: Option<Instant>,
     audio_ms: u64,
+    /// What [`on_source_frames`](Self::on_source_frames) has not yet turned
+    /// into a whole millisecond: `frames x 1000 mod rate`, at `carry_rate`.
+    carry: u64,
+    carry_rate: u32,
 }
 
 impl OutputThroughput {
@@ -62,6 +66,28 @@ impl OutputThroughput {
         self.first_source.get_or_insert(now);
         self.last_source = Some(now);
         self.audio_ms += chunk_audio_ms;
+    }
+
+    /// A chunk of `frames` sample frames at `sample_rate` was received
+    /// (pre-chain). Use this where the chunk's length is known in samples:
+    /// the part of a millisecond a chunk ends on is carried to the next one,
+    /// so the total is the audio's real length and not the sum of each
+    /// chunk rounded down (22.05 kHz audio in 1,024-sample chunks would
+    /// otherwise lose 0.44 ms a chunk, 1 % of the turn).
+    pub fn on_source_frames(&mut self, frames: u64, sample_rate: u32) {
+        if frames == 0 || sample_rate == 0 {
+            return;
+        }
+        if self.carry_rate != sample_rate {
+            self.carry = 0;
+            self.carry_rate = sample_rate;
+        }
+        let now = Instant::now();
+        self.first_source.get_or_insert(now);
+        self.last_source = Some(now);
+        let scaled = self.carry + frames.saturating_mul(1000);
+        self.audio_ms += scaled / u64::from(sample_rate);
+        self.carry = scaled % u64::from(sample_rate);
     }
 
     /// A chunk with audio was handed to the transport (post-chain).
@@ -196,7 +222,7 @@ struct ProcessorStats {
     timeouts: u64,
     failures: u64,
     /// Σ chunk audio durations the processor was called with.
-    audio_ms_sum: u64,
+    audio_sum: Duration,
     consecutive_over_budget: u32,
     /// `budget_ratio` at the last warning; warn again only when it doubles.
     warned_ratio: Option<f64>,
@@ -226,13 +252,13 @@ impl ProcessorStats {
         if self.calls == 0 {
             0.0
         } else {
-            self.audio_ms_sum as f64 / self.calls as f64
+            self.audio_sum.as_secs_f64() * 1000.0 / self.calls as f64
         }
     }
 
     /// Mean latency ÷ mean chunk audio duration (> 1 = cannot keep up).
     fn budget_ratio(&self) -> Option<f64> {
-        (self.audio_ms_sum > 0).then(|| round2(self.mean_latency_ms() / self.mean_chunk_ms()))
+        (!self.audio_sum.is_zero()).then(|| round2(self.mean_latency_ms() / self.mean_chunk_ms()))
     }
 }
 
@@ -263,13 +289,31 @@ impl ChainStats {
         chunk_audio_ms: u64,
         outcome: CallOutcome,
     ) -> Option<String> {
+        self.record_audio(
+            processor,
+            latency_ms,
+            Duration::from_millis(chunk_audio_ms),
+            outcome,
+        )
+    }
+
+    /// [`record`](Self::record) with the chunk's audio duration as it is,
+    /// not rounded down to a millisecond: `budget_ratio` divides by the mean
+    /// of these, and a 22.05 kHz chunk of 1,024 samples is 46.44 ms, not 46.
+    pub fn record_audio(
+        &mut self,
+        processor: &str,
+        latency_ms: u64,
+        chunk_audio: Duration,
+        outcome: CallOutcome,
+    ) -> Option<String> {
         if !self.per.contains_key(processor) {
             self.order.push(processor.to_string());
         }
         let s = self.per.entry(processor.to_string()).or_default();
         let now = Instant::now();
         let call_start = now
-            .checked_sub(std::time::Duration::from_millis(latency_ms))
+            .checked_sub(Duration::from_millis(latency_ms))
             .unwrap_or(now);
         s.first_call.get_or_insert(call_start);
         s.last_finish = Some(now);
@@ -284,7 +328,7 @@ impl ChainStats {
             }
             s.recent_next = (s.recent_next + 1) % LATENCY_RING;
         }
-        s.audio_ms_sum += chunk_audio_ms;
+        s.audio_sum += chunk_audio;
         match outcome {
             CallOutcome::Ok => {}
             CallOutcome::Timeout => s.timeouts += 1,
@@ -293,7 +337,7 @@ impl ChainStats {
 
         // Sustained slowness: N consecutive chunks where the call took
         // longer than the audio it processed.
-        if chunk_audio_ms > 0 && latency_ms > chunk_audio_ms {
+        if !chunk_audio.is_zero() && Duration::from_millis(latency_ms) > chunk_audio {
             s.consecutive_over_budget += 1;
         } else {
             s.consecutive_over_budget = 0;

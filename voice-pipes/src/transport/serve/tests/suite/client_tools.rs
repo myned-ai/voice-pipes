@@ -282,14 +282,12 @@ impl crate::text::TextProcessorFactory for WireStubLlmFactory {
 /// Full-session cascade wire test (the plan's acceptance flow, over a real
 /// session loop, with a session LLM registered as a plugin):
 /// typed input → the LLM reports a client-tool call and says nothing
-/// → the client receives `trigger_action` with NO speech → its
-/// `ClientToolResult { speak: true }` produces a spoken
-/// confirmation turn generated from the injected result context.
-#[tokio::test]
-async fn cascade_client_tool_round_trip_over_the_wire() {
-    use crate::transport::direct::channel_pair;
-    use crate::transport::serve::{TransportState, run_session};
-    use crate::transport::{ClientControl, ClientMessage, MessageRole, PipelineMessage};
+/// A worker whose session LLM is [`WireStubLlm`], with `navigate` declared
+/// as a client tool, under the given `[agent]` settings.
+fn wire_stub_state(
+    agent: Option<crate::config::AgentSettings>,
+) -> Arc<crate::transport::serve::TransportState> {
+    use crate::transport::serve::TransportState;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -297,14 +295,11 @@ async fn cascade_client_tool_round_trip_over_the_wire() {
         crate::text::register_text_processor_factory(|| Box::new(WireStubLlmFactory))
             .expect("test name is free");
     });
-    let calls_before = WIRE_STUB_CALLS.load(std::sync::atomic::Ordering::SeqCst);
-
-    // A state whose session LLM is the stub, with `navigate` declared as
-    // a client tool.
     let base = test_state();
     let mut config = (*base.config).clone();
     config.text_processor = vec![crate::config::TextProcessorConfig::new("wire-stub-llm")];
-    let state = Arc::new(TransportState {
+    config.agent = agent;
+    Arc::new(TransportState {
         config: Arc::new(config),
         stt: base.stt.clone(),
         tts: base.tts.clone(),
@@ -323,7 +318,176 @@ async fn cascade_client_tool_round_trip_over_the_wire() {
         param_registry: Arc::clone(&base.param_registry),
         component_registry: Arc::clone(&base.component_registry),
         client_tools: Arc::new(vec![navigate_tool(false)]),
+    })
+}
+
+/// Open a session on `state`, ask for the settings screen, and return once
+/// the `trigger_action` is out and its empty end-of-utterance frame is
+/// acknowledged: the pipeline listens with the call in flight.
+async fn dispatch_navigate_call(client: &crate::transport::direct::DirectTransport) -> String {
+    use crate::transport::{ClientControl, ClientMessage, MessageRole, PipelineMessage};
+
+    handshake(client).await;
+    client
+        .send_client(ClientMessage::Message(PipelineMessage::text(
+            "open the settings screen",
+            MessageRole::User,
+        )))
+        .await
+        .unwrap();
+    let deadline = std::time::Duration::from_secs(10);
+    let mut trigger: Option<PipelineMessage> = None;
+    let mut eou_utterance: Option<u32> = None;
+    while trigger.is_none() || eou_utterance.is_none() {
+        let msg = tokio::time::timeout(deadline, client.recv_server())
+            .await
+            .expect("timed out waiting for trigger_action + EOU")
+            .expect("recv failed")
+            .expect("stream ended");
+        match msg {
+            ServerMessage::Message(m) if m.kind == "trigger_action" => trigger = Some(m),
+            ServerMessage::Audio(c) if c.is_end_of_utterance => {
+                eou_utterance = Some(c.utterance_id);
+            }
+            _ => {}
+        }
+    }
+    client
+        .send_client(ClientMessage::Control(ClientControl::PlaybackComplete {
+            utterance_id: eou_utterance.unwrap(),
+        }))
+        .await
+        .unwrap();
+    trigger.unwrap().payload.expect("payload")["call_id"]
+        .as_str()
+        .expect("call id")
+        .to_string()
+}
+
+/// Everything the session said on its own until it has been quiet for
+/// `quiet`: the full text of each utterance, from its end-of-utterance
+/// frame, played out like a browser so the next turn can begin.
+async fn agent_turn_texts(
+    client: &crate::transport::direct::DirectTransport,
+    quiet: std::time::Duration,
+) -> Vec<String> {
+    use crate::transport::{ClientControl, ClientMessage};
+    let mut texts = Vec::new();
+    loop {
+        match tokio::time::timeout(quiet, client.recv_server()).await {
+            Ok(Ok(Some(ServerMessage::Audio(c)))) if c.is_end_of_utterance => {
+                texts.push(c.full_text.clone().unwrap_or_default());
+                client
+                    .send_client(ClientMessage::Control(ClientControl::PlaybackComplete {
+                        utterance_id: c.utterance_id,
+                    }))
+                    .await
+                    .unwrap();
+            }
+            Ok(Ok(Some(_))) => {}
+            Ok(Ok(None) | Err(_)) | Err(_) => return texts,
+        }
+    }
+}
+
+/// `[agent.tool_wait]`: with a client tool call in flight and the agent
+/// quiet, the engine speaks the first phrase after `after_ms`, the next
+/// after `repeat_ms`, and no more once the list is spent. The idle prompt,
+/// due far earlier, is held back for the whole wait: the caller is waiting
+/// on us. The result then ends the wait, and the spoken confirmation
+/// follows as before.
+#[tokio::test]
+async fn tool_wait_phrases_cover_a_slow_client_tool() {
+    use crate::transport::direct::channel_pair;
+    use crate::transport::serve::run_session;
+    use crate::transport::{ClientControl, ClientMessage};
+
+    let state = wire_stub_state(Some(crate::config::AgentSettings {
+        endpoint: None,
+        idle_timeout_ms: Some(100),
+        idle_max_prompts: 2,
+        idle_message: "Are you still there?".into(),
+        greeting: None,
+        tool_wait: Some(crate::config::ToolWaitSettings {
+            after_ms: 300,
+            repeat_ms: Some(300),
+            phrases: vec!["One moment.".into(), "Still working on it.".into()],
+        }),
+    }));
+    let (client, server) = channel_pair();
+    let state2 = Arc::clone(&state);
+    let handle = tokio::spawn(async move {
+        run_session(Box::new(server), state2).await;
     });
+    let call_id = dispatch_navigate_call(&client).await;
+
+    // Two phrases, in order, and then silence: no third phrase and no
+    // idle prompt, although its timeout passed many times over.
+    let said = agent_turn_texts(&client, std::time::Duration::from_millis(1500)).await;
+    assert_eq!(
+        said,
+        vec![
+            "One moment.".to_string(),
+            "Still working on it.".to_string()
+        ],
+        "the waiting phrases, and only them"
+    );
+
+    // The result ends the wait; its confirmation is a generated turn.
+    client
+        .send_client(ClientMessage::Control(ClientControl::ClientToolResult {
+            call_id,
+            phase: ClientToolPhase::Completed,
+            result: Some(serde_json::json!({"screen": "settings"})),
+            speak: true,
+        }))
+        .await
+        .unwrap();
+    let after = agent_turn_texts(&client, std::time::Duration::from_millis(1500)).await;
+    assert!(
+        !after
+            .iter()
+            .any(|t| t == "One moment." || t == "Still working on it."),
+        "no waiting phrase after the result: {after:?}"
+    );
+
+    drop(client);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+}
+
+/// Without `[agent.tool_wait]` a call in flight still holds back the idle
+/// prompt: "Are you still there?" is the wrong thing to say to a caller
+/// who is waiting on a result.
+#[tokio::test]
+async fn a_call_in_flight_holds_back_the_idle_prompt() {
+    use crate::transport::direct::channel_pair;
+    use crate::transport::serve::run_session;
+
+    let state = wire_stub_state(Some(idle_settings(100, 2)));
+    let (client, server) = channel_pair();
+    let state2 = Arc::clone(&state);
+    let handle = tokio::spawn(async move {
+        run_session(Box::new(server), state2).await;
+    });
+    let _call_id = dispatch_navigate_call(&client).await;
+    let said = agent_turn_texts(&client, std::time::Duration::from_millis(800)).await;
+    assert!(said.is_empty(), "no agent turn during the wait: {said:?}");
+
+    drop(client);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+}
+
+/// → the client receives `trigger_action` with NO speech → its
+/// `ClientToolResult { speak: true }` produces a spoken
+/// confirmation turn generated from the injected result context.
+#[tokio::test]
+async fn cascade_client_tool_round_trip_over_the_wire() {
+    use crate::transport::direct::channel_pair;
+    use crate::transport::serve::run_session;
+    use crate::transport::{ClientControl, ClientMessage, MessageRole, PipelineMessage};
+
+    let calls_before = WIRE_STUB_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    let state = wire_stub_state(None);
 
     let (client, server) = channel_pair();
     let state2 = Arc::clone(&state);

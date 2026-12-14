@@ -301,7 +301,8 @@ pub enum ClientControl {
     },
     /// Audio/session configuration during handshake.
     Configure(SessionConfig),
-    /// Resume a previous session after reconnection.
+    /// Take up a previous session's id and configuration after a
+    /// reconnection. The conversation history is not kept.
     Resume {
         /// Opaque token issued by the server on the previous connection.
         session_token: String,
@@ -544,9 +545,9 @@ pub enum ServerControl {
     QualityUpdate {
         /// Current assessed quality level (the ping/pong bucket).
         quality: ConnectionQuality,
-        /// The fidelity tier the session is now running at. Clients should
-        /// degrade in step: a smaller avatar update rate, a deeper jitter
-        /// buffer, a "poor connection" hint in the UI.
+        /// The tier the server now assigns the link. The server sends the
+        /// same data at every tier; the client adapts: a smaller avatar
+        /// update rate, a deeper jitter buffer, a "poor connection" hint.
         #[serde(default)]
         tier: QualityTier,
     },
@@ -926,11 +927,11 @@ pub enum ConnectionQuality {
     Lost,
 }
 
-/// How much fidelity the session should currently spend on the wire.
+/// How well the link is carrying the session.
 ///
 /// The single actionable output of the adaptive controller
-/// ([`crate::transport::adaptive`]). Consumers read this and ignore the raw
-/// signals unless they want to be clever.
+/// ([`crate::transport::adaptive`]). The client acts on it; the server sends
+/// the same audio and annotations at every tier.
 ///
 /// Ordered worst-last, so `<` means "better": `Full < Reduced < Minimal <
 /// Critical`. The controller relies on that ordering to decide whether an
@@ -943,11 +944,11 @@ pub enum QualityTier {
     /// ever sees while adaptive quality is disabled.
     #[default]
     Full,
-    /// The link is struggling: shed the cheap fidelity first.
+    /// The link is struggling.
     Reduced,
-    /// The link cannot carry a full-fidelity session.
+    /// The link cannot keep up with the session.
     Minimal,
-    /// Barely usable: protect intelligible speech and nothing else.
+    /// Barely usable.
     Critical,
 }
 
@@ -1033,7 +1034,8 @@ pub struct SessionInfo {
     pub session_id: String,
     /// Token for reconnection.
     pub session_token: String,
-    /// Whether this is a resumed session.
+    /// Whether the id and configuration come from a previous connection.
+    /// The conversation starts empty either way.
     pub resumed: bool,
     /// Echo of the client's original request (for debugging / logging).
     #[serde(skip_serializing_if = "Option::is_none")]

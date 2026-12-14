@@ -46,7 +46,7 @@ _METRIC_META: dict[str, dict] = {
 _LEVELS: dict[str, dict] = {
     "healthy":  {"rank": 0,  "icon": "✅", "meaning": "All metrics within target; no user-visible issues."},
     "fair":     {"rank": 1,  "icon": "\U0001F7E1", "meaning": "Minor/moderate on-critical-path breaches or slightly-high critical-path latency; usable but not ideal."},
-    "degraded": {"rank": 2,  "icon": "⚠️", "meaning": "A severe on-critical-path breach or poor critical-path latency; user-visible slowness."},
+    "degraded": {"rank": 2,  "icon": "⚠️", "meaning": "Severe on-critical-path breaches on more than one turn, a turn that went unanswered or was lost, or poor critical-path latency; user-visible slowness."},
     "broken":   {"rank": 3,  "icon": "❌", "meaning": "Session terminated mid-flight, or critical-path latency is unusable."},
     "unknown":  {"rank": -1, "icon": "❓", "meaning": "Verdict could not be computed."},
 }

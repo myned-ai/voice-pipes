@@ -726,12 +726,24 @@ impl WsSession {
             let is_eou = chunk.is_end_of_utterance && i == last_idx;
             frames.push(encode_opus_frame(&packet, seq, is_eou));
         }
-        if frames.is_empty() && chunk.is_end_of_utterance {
+        if frames.is_empty()
+            && let Some(is_eou) = empty_frame_for(chunk)
+        {
             let seq = self.outbound_seq.fetch_add(1, Ordering::Relaxed);
-            frames.push(encode_opus_frame(&[], seq, true));
+            frames.push(encode_opus_frame(&[], seq, is_eou));
         }
         Ok(Some(frames))
     }
+}
+
+/// Whether a chunk the Opus encoder made no packet from still sends a binary
+/// frame, and with which end-of-utterance flag.
+///
+/// The client pairs every `audio_meta` with the next binary frame. A chunk
+/// that carried metadata and produced no packet (the end of the utterance, or
+/// a caption update with no samples) sends one, empty, so the pairing holds.
+fn empty_frame_for(chunk: &crate::pipeline::AudioChunk) -> Option<bool> {
+    (chunk.is_end_of_utterance || chunk.caption.is_some()).then_some(chunk.is_end_of_utterance)
 }
 
 // ── Tests ───────────────────────────────────────────────────

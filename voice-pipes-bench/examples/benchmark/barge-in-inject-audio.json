@@ -16,7 +16,7 @@
         "interrupt": {
           "mode": {
             "kind": "inject_audio",
-            "path": "examples/benchmark/audio/user-stop.wav"
+            "path": "builtin:stop"
           },
           "fire_on": { "kind": "playback_offset", "offset_ms": 800 }
         },

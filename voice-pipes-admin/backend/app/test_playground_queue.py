@@ -19,6 +19,7 @@ class PlaygroundQueueTests(unittest.TestCase):
         env = {
             "ADMIN_MULTI_TENANT": "true" if multi_tenant else "false",
             "ADMIN_SESSION_SECRET": "test-secret-0123456789abcdef0123456789abcdef",
+            "ADMIN_ALLOW_GUEST": "true",
             "ADMIN_UI_AUTH_REQUIRED": "false",
             "PLAYGROUND_ADMISSION_ENABLED": "true",
         }

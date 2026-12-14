@@ -162,7 +162,9 @@ fn filter_supports_multiple_sample_rates_and_rejects_invalid_rates() {
 fn filter_factory_validation() {
     let f = factory();
     assert_eq!(f.name(), "deepfilter");
-    assert!(f.matches("deepfilternet3"));
+    // No alias names a neural model this filter is not.
+    assert!(!f.matches("deepfilternet3"));
+    assert!(!f.matches("deepfilternet"));
 
     let valid_cfg = FilterStageConfig::new("deepfilter");
     assert!(f.validate(&valid_cfg).is_empty());

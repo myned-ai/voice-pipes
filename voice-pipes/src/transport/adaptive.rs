@@ -1,7 +1,8 @@
 //! Adaptive-quality controller -- fuses link signals into a [`QualityTier`].
 //!
-//! Consumers (the annotator hub, the wire encoder, the client) act on the
-//! tier; everything else in [`NetworkConditions`] is diagnostics. The
+//! The tier is advice to the client, sent as `quality_update`; the server
+//! sends the same audio and annotations at every tier. Everything else in
+//! [`NetworkConditions`] is diagnostics. The
 //! controller itself is pure logic with no I/O: observations go in, a tier
 //! comes out, and the result is published on a `watch` channel. That is
 //! deliberate -- it makes the hysteresis testable against synthetic input with

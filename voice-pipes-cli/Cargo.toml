@@ -127,7 +127,7 @@ cuda = ["llm-gguf", "voice-pipes-llm-gguf/cuda", "voice-pipes-tts-pocket-candle?
 vad-silero = ["dep:voice-pipes-vad-silero"]
 
 # ── Plugin filters ───────────────────────────────────────────
-# DeepFilterNet3 noise suppression.
+# ERB Wiener noise suppression (classical DSP, no model).
 filter-deepfilter = ["dep:voice-pipes-filter-deepfilter"]
 
 # ── Plugin turn detectors ────────────────────────────────────
@@ -153,7 +153,7 @@ s2s-elevenlabs = ["realtime", "dep:voice-pipes-s2s-elevenlabs"]
 transport-twilio = ["dep:voice-pipes-transport-twilio"]
 
 # ── Plugin audio codecs ──────────────────────────────────────
-# Pure-Rust Opus audio codec (mousiki) for compressed WebSocket / edge audio.
+# Opus audio codec (libopus via `opus2`, C) for compressed WebSocket / edge audio.
 codec-opus = ["dep:voice-pipes-codec-opus"]
 
 [dependencies]

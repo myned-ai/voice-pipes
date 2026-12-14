@@ -1,20 +1,34 @@
-//! Acoustic adversary & speech perturbation generator for voice agent stress-testing.
+//! Disfluency adversary: text-level perturbation of a scripted caller
+//! utterance for voice-agent stress tests.
 //!
-//! Generates natural phone dialogue patterns including hesitation fillers
-//! ("um", "uh"), mid-utterance self-corrections, and interruption timing specs.
+//! It works on the words of the utterance, not on audio. It can prefix a
+//! hesitation filler ("um, ", "uh, ") and it can turn the first number in
+//! the utterance into a spoken self-correction ("240... wait, actually make
+//! that 250"), where the intended value is the one said last, so the task's
+//! goal is unchanged and the agent has to resolve the repair.
+//!
+//! Acoustic perturbations (phone codec, noise, clipping, reverb) are not
+//! here: `voice-pipes-bench` applies them to recorded audio scenarios. The
+//! barge-in fields are read by the bench gym runner, which sends a cancel
+//! `barge_in_delay_ms` after the agent's first audio when
+//! `attempt_barge_in` is set, and reports how much audio the agent kept
+//! sending after it.
 
 use serde::{Deserialize, Serialize};
 
-/// Acoustic and disfluency configuration for a simulated caller.
+/// Disfluency and interruption settings for a simulated caller.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct AdversaryConfig {
-    /// Probability of inserting a hesitation filler or thinking pause (0.0 to 1.0).
+    /// Probability of prefixing a hesitation filler (0.0 to 1.0).
     pub hesitation_rate: f32,
-    /// Probability of the caller self-correcting mid-utterance (0.0 to 1.0).
+    /// Probability of turning the first number in the utterance into a
+    /// spoken self-correction (0.0 to 1.0). Applies only when the text has
+    /// a number.
     pub self_correction_rate: f32,
-    /// Whether barge-in interruption should be attempted mid-response.
+    /// Whether the bench gym runner interrupts the agent mid-response.
     pub attempt_barge_in: bool,
-    /// Delay in milliseconds after agent starts speaking before firing the interruption.
+    /// How long after the agent's first audio the runner interrupts (ms).
     pub barge_in_delay_ms: u64,
 }
 
@@ -29,19 +43,28 @@ impl Default for AdversaryConfig {
     }
 }
 
-/// Helper that transforms clean scenario scripts into realistic, disfluent voice utterances.
+/// Transforms clean scenario scripts into disfluent spoken utterances,
+/// deterministically from a seed.
 #[derive(Debug, Clone)]
-pub struct AcousticAdversary {
+pub struct DisfluencyAdversary {
     config: AdversaryConfig,
 }
 
-impl Default for AcousticAdversary {
+/// The adversary's former name. It never touched audio; the new name says
+/// what it does.
+#[deprecated(
+    since = "0.5.0",
+    note = "renamed to `DisfluencyAdversary`: it perturbs text, not audio"
+)]
+pub type AcousticAdversary = DisfluencyAdversary;
+
+impl Default for DisfluencyAdversary {
     fn default() -> Self {
         Self::new(AdversaryConfig::default())
     }
 }
 
-impl AcousticAdversary {
+impl DisfluencyAdversary {
     /// Create a new adversary with the given configuration.
     pub fn new(config: AdversaryConfig) -> Self {
         Self { config }
@@ -52,22 +75,32 @@ impl AcousticAdversary {
         &self.config
     }
 
-    /// Apply disfluencies to a prompt: inserts hesitations or pauses.
+    /// Apply disfluencies to a prompt: a hesitation filler, a
+    /// self-correction of its first number, both or neither, decided by
+    /// `seed`. The same seed always gives the same text.
     pub fn perturb_prompt(&self, text: &str, seed: u64) -> String {
-        // Deterministic pseudo-random choice without external random crates
-        let hash = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-        let roll = ((hash >> 32) as u32 % 100) as f32 / 100.0;
+        // Deterministic pseudo-random rolls without external random crates:
+        // two independent bytes of one LCG step.
+        let hash = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let roll_hesitation = ((hash >> 56) % 100) as f32 / 100.0;
+        let roll_correction = ((hash >> 40) % 100) as f32 / 100.0;
 
-        if roll < self.config.hesitation_rate {
+        let mut out = if roll_correction < self.config.self_correction_rate {
+            Self::correct_first_number(text)
+        } else {
+            text.to_string()
+        };
+        if roll_hesitation < self.config.hesitation_rate {
             let filler = if hash.is_multiple_of(2) {
                 "um, "
             } else {
                 "uh, "
             };
-            format!("{filler}{text}")
-        } else {
-            text.to_string()
+            out.insert_str(0, filler);
         }
+        out
     }
 
     /// Construct a self-correction utterance where the caller changes their mind mid-speech.
@@ -81,31 +114,42 @@ impl AcousticAdversary {
             "{prefix} {initial_value}... wait, actually make that {corrected_value}, not {initial_value}"
         )
     }
+
+    /// Replace the first run of digits in `text` with a spoken repair whose
+    /// final value is the original number. Text without a number is
+    /// returned unchanged.
+    fn correct_first_number(text: &str) -> String {
+        let Some(start) = text.find(|c: char| c.is_ascii_digit()) else {
+            return text.to_string();
+        };
+        let digits_len = text.get(start..).map_or(0, |rest| {
+            rest.chars().take_while(char::is_ascii_digit).count()
+        });
+        let (Some(head), Some(number), Some(tail)) = (
+            text.get(..start),
+            text.get(start..start + digits_len),
+            text.get(start + digits_len..),
+        ) else {
+            return text.to_string();
+        };
+        let Ok(value) = number.parse::<u64>() else {
+            return text.to_string();
+        };
+        let decoy = decoy_for(value);
+        format!("{head}{decoy}... wait, actually make that {number}{tail}")
+    }
+}
+
+/// A plausible wrong first attempt at `value`: the previous round ten for
+/// numbers from twenty up, the next integer below that. Never `value`.
+fn decoy_for(value: u64) -> u64 {
+    if value >= 20 {
+        (value / 10) * 10 - 10
+    } else {
+        value + 1
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_perturb_prompt_determinism() {
-        let adv = AcousticAdversary::new(AdversaryConfig {
-            hesitation_rate: 0.8,
-            self_correction_rate: 0.2,
-            attempt_barge_in: false,
-            barge_in_delay_ms: 400,
-        });
-
-        let text = "transfer 100 dollars to checking";
-        let out1 = adv.perturb_prompt(text, 42);
-        let out2 = adv.perturb_prompt(text, 42);
-        assert_eq!(out1, out2);
-    }
-
-    #[test]
-    fn test_make_self_correction() {
-        let adv = AcousticAdversary::default();
-        let s = adv.make_self_correction("send", "$100", "$250");
-        assert!(s.contains("send $100... wait, actually make that $250, not $100"));
-    }
-}
+#[path = "tests/adversary.rs"]
+mod tests;

@@ -109,6 +109,55 @@ async fn session_sends_session_ready() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
 }
 
+/// `Resume` gives back the session id and the client's configuration, under
+/// a new token.
+#[tokio::test]
+async fn resume_restores_the_session_id_and_configuration() {
+    async fn connect(
+        state: &Arc<TransportState>,
+        first: ClientControl,
+    ) -> crate::transport::SessionInfo {
+        let (client, server) = channel_pair();
+        let state = Arc::clone(state);
+        let handle = tokio::spawn(async move {
+            run_session(Box::new(server), state).await;
+        });
+        client
+            .send_client(ClientMessage::Control(first))
+            .await
+            .unwrap();
+        let msg = client.recv_server().await.unwrap();
+        drop(client);
+        tokio::time::timeout(std::time::Duration::from_secs(3), handle)
+            .await
+            .expect("the session ends with its connection")
+            .unwrap();
+        match msg {
+            Some(ServerMessage::Control(ServerControl::SessionReady(info))) => info,
+            other => panic!("expected SessionReady, got {other:?}"),
+        }
+    }
+
+    let state = test_state();
+    let config = SessionConfig {
+        language: Some("hr".into()),
+        ..Default::default()
+    };
+    let first = connect(&state, ClientControl::Configure(config)).await;
+    let resume = ClientControl::Resume {
+        session_token: first.session_token.clone(),
+    };
+    let second = connect(&state, resume).await;
+
+    assert!(second.resumed);
+    assert_eq!(second.session_id, first.session_id);
+    assert_ne!(second.session_token, first.session_token);
+    assert_eq!(
+        second.client_config.and_then(|c| c.language).as_deref(),
+        Some("hr")
+    );
+}
+
 #[tokio::test]
 async fn session_configure_opus_downgrades_to_pcm_with_fallback_hint() {
     let state = test_state();
@@ -1482,17 +1531,8 @@ async fn negotiated_options_excludes_ignored_options_and_reports_realtime_identi
     });
     let (out_tx, _out_rx) = mpsc::channel(8);
 
-    let negotiated = negotiate_and_announce(
-        &client_cfg,
-        &state,
-        "sess-1",
-        "tok-1",
-        false,
-        &[],
-        &out_tx,
-        None,
-    )
-    .await;
+    let negotiated =
+        negotiate_and_announce(&client_cfg, &state, "sess-1", "tok-1", false, &out_tx, None).await;
     assert!(
         negotiated
             .ignored_options

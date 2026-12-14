@@ -123,7 +123,7 @@ All non-audio data is structured as UTF-8 JSON text frames envelope.
 ### 4.1 Connection Handshake Rules
 Upon opening a WebSocket connection, the client must transmit a valid Handshake as its single first frame before any audio or general messaging is permitted.
 1. **`configure` Handshake:** Issued to start a new clean session. Contains client options and target models.
-2. **`resume` Handshake:** Issued to reattach to a previously dropped session during its grace period. The client sends the opaque `session_token` returned in the previous `session_ready`. On success the server replies with a fresh `session_ready` where `resumed: true` and a **rotated** `session_token` (store the new one for the next reconnect).
+2. **`resume` Handshake:** Issued to reattach to a previously dropped session during its grace period. The client sends the opaque `session_token` returned in the previous `session_ready`. On success the server replies with a fresh `session_ready` where `resumed: true` and a **rotated** `session_token` (store the new one for the next reconnect). Only the session id and the configuration come back: the agent has no memory of the earlier conversation, messages sent while the client was away are lost, and a configured greeting is spoken again.
    ```json
    { "action": "resume", "session_token": "opaque_session_token_xyz_99" }
    ```

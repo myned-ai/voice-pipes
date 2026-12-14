@@ -2,7 +2,7 @@ import { useState } from 'react';
 import axios from 'axios';
 import { CheckCircle, XCircle, AlertTriangle, Clock, ClipboardCopy, Check } from 'lucide-react';
 import { useTheme } from '../../contexts/ThemeContext';
-import type { VariantResults, ScenarioRunStatus } from './types';
+import type { BargeInResult, ToolWaitResult, VariantResults, ScenarioRunStatus } from './types';
 import MetricTooltip from './MetricTooltip';
 import { buildScenarioReportForLlm } from './scenarioReportForLlm';
 import { API_BASE } from '../../config/api';
@@ -11,6 +11,21 @@ function fmtMs(ms: number | null | undefined): string {
   if (ms == null) return '—';
   if (ms < 1000) return `${Math.round(ms)} ms`;
   return `${(ms / 1000).toFixed(1)} s`;
+}
+
+/** What the caller heard while the tool ran, as one line. */
+function fmtHeardWhileWaiting(w: ToolWaitResult | null | undefined): string {
+  const heard = w?.heard_while_waiting ?? [];
+  if (heard.length === 0) return 'nothing';
+  return heard
+    .map(h => `${fmtMs(h.at_ms)}: ${h.text ? `"${h.text}"` : '(audio without text)'}`)
+    .join(' · ');
+}
+
+function fmtReaction(b: BargeInResult | null | undefined): string {
+  if (!b?.reaction) return '—';
+  const text = b.reaction.replace('_', ' ');
+  return b.reaction_judged ? `${text} (AI judge)` : text;
 }
 
 function StatusIcon({ status }: { status: ScenarioRunStatus }) {
@@ -279,10 +294,22 @@ export default function ScenarioTable({
               ? <span className="text-red-400">yes (false trigger)</span>
               : <span className="text-emerald-400">no (expected)</span>;
           }
-          return b.interrupted
-            ? <span className="text-emerald-400">yes ({b.trigger ?? '?'})</span>
+          if (b.interrupted) return <span className="text-emerald-400">yes ({b.trigger ?? '?'})</span>;
+          // Whether keeping on was right is the scenario's verdict, not this row's.
+          return b.reaction === 'kept_talking'
+            ? <span>no</span>
             : <span className="text-red-400">no</span>;
         }),
+      },
+      ...(scenarios.some(s => s.result?.barge_in?.heard_ms != null)
+        ? [{
+          label: 'Heard Before Interrupt',
+          values: scenarios.map(s => fmtMs(s.result?.barge_in?.heard_ms)),
+        }]
+        : []),
+      {
+        label: 'Reaction',
+        values: scenarios.map(s => fmtReaction(s.result?.barge_in)),
       },
       {
         label: 'Barge-in RTT',
@@ -306,6 +333,46 @@ export default function ScenarioTable({
           return b.follow_up_completed
             ? <span className="text-emerald-400 text-xs">yes</span>
             : <span className={isDark ? 'text-slate-500 text-xs' : 'text-gray-400 text-xs'}>—</span>;
+        }),
+      },
+    );
+  }
+
+  // ── Slow tasks: what the caller heard while a client tool ran ──
+  if (scenarios.some(s => s.result?.tool_wait)) {
+    rows.push(
+      {
+        label: 'Tool Called',
+        values: scenarios.map(s => {
+          const w = s.result?.tool_wait;
+          if (!w) return <span className={isDark ? 'text-slate-500' : 'text-gray-400'}>—</span>;
+          if (w.tool_called) return <span className="text-emerald-400">yes ({fmtMs(w.called_at_ms)})</span>;
+          return <span className="text-red-400">{w.other_tool ? `no (called ${w.other_tool})` : 'no'}</span>;
+        }),
+      },
+      {
+        label: 'First Heard',
+        values: scenarios.map(s => fmtMs(s.result?.tool_wait?.first_heard_ms)),
+      },
+      {
+        label: 'Longest Silence',
+        values: scenarios.map(s => fmtMs(s.result?.tool_wait?.longest_silence_ms)),
+      },
+      {
+        label: 'Heard While Waiting',
+        values: scenarios.map(s => {
+          const w = s.result?.tool_wait;
+          if (!w) return <span className={isDark ? 'text-slate-500' : 'text-gray-400'}>—</span>;
+          return <span className="text-xs">{fmtHeardWhileWaiting(w)}</span>;
+        }),
+      },
+      {
+        label: 'Result Spoken',
+        values: scenarios.map(s => {
+          const w = s.result?.tool_wait;
+          if (!w) return <span className={isDark ? 'text-slate-500' : 'text-gray-400'}>—</span>;
+          if (!w.result_spoken) return <span className="text-xs">no</span>;
+          return <span className="text-xs">yes, {fmtMs(w.result_heard_ms)} after the result{w.result_text ? `: "${w.result_text}"` : ''}</span>;
         }),
       },
     );

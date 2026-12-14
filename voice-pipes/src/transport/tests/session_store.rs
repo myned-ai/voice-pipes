@@ -3,7 +3,6 @@ use super::*;
 fn test_config() -> SessionStoreConfig {
     SessionStoreConfig {
         reconnect_grace_period: Duration::from_millis(500),
-        replay_buffer_size: 5,
         max_sessions: 10,
         reap_interval: Duration::from_millis(100),
     }
@@ -97,10 +96,9 @@ fn disconnect_and_reconnect() {
     store.disconnect(&id);
     assert!(!store.is_connected(&id));
 
-    let (recovered_id, new_token, replay) = store.reconnect(&token).unwrap();
+    let (recovered_id, new_token) = store.reconnect(&token).unwrap();
     assert_eq!(recovered_id, id);
     assert_ne!(new_token, token); // new token issued
-    assert!(replay.is_empty());
     assert!(store.is_connected(&id));
 }
 
@@ -109,68 +107,6 @@ fn reconnect_with_invalid_token() {
     let store = SessionStore::new(test_config());
     let result = store.reconnect("bogus-token");
     assert!(matches!(result, Err(TransportError::InvalidSession(_))));
-}
-
-#[test]
-fn replay_buffer_on_reconnect() {
-    let store = SessionStore::new(test_config());
-    let (id, token) = store.create_session(SessionConfig::default()).unwrap();
-
-    store.disconnect(&id);
-
-    // Buffer some messages.
-    let msg1 = ServerMessage::Message(super::super::PipelineMessage {
-        kind: "text".into(),
-        text: Some("hello".into()),
-        payload: None,
-        binary: None,
-        role: super::super::MessageRole::Assistant,
-        turn_id: None,
-        message_id: "1".into(),
-    });
-    let msg2 = ServerMessage::Message(super::super::PipelineMessage {
-        kind: "text".into(),
-        text: Some("world".into()),
-        payload: None,
-        binary: None,
-        role: super::super::MessageRole::Assistant,
-        turn_id: None,
-        message_id: "2".into(),
-    });
-    store.buffer_message(&id, msg1);
-    store.buffer_message(&id, msg2);
-
-    let (_, _, replay) = store.reconnect(&token).unwrap();
-    assert_eq!(replay.len(), 2);
-}
-
-#[test]
-fn replay_buffer_overflow() {
-    let store = SessionStore::new(SessionStoreConfig {
-        replay_buffer_size: 2,
-        ..test_config()
-    });
-    let (id, token) = store.create_session(SessionConfig::default()).unwrap();
-    store.disconnect(&id);
-
-    for i in 0..5 {
-        store.buffer_message(
-            &id,
-            ServerMessage::Message(super::super::PipelineMessage {
-                kind: "text".into(),
-                text: Some(format!("msg-{i}")),
-                payload: None,
-                binary: None,
-                role: super::super::MessageRole::Assistant,
-                turn_id: None,
-                message_id: format!("{i}"),
-            }),
-        );
-    }
-
-    let (_, _, replay) = store.reconnect(&token).unwrap();
-    // Only last 2 kept.
-    assert_eq!(replay.len(), 2);
 }
 
 #[test]

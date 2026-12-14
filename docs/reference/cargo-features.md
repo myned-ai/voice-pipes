@@ -187,7 +187,7 @@ Out-of-tree providers built on the SDK. The engine knows nothing of them: this c
 
 | Feature | Enables | Notes |
 |---|---|---|
-| `filter-deepfilter` | `dep:voice-pipes-filter-deepfilter` | DeepFilterNet3 noise suppression. |
+| `filter-deepfilter` | `dep:voice-pipes-filter-deepfilter` | ERB Wiener noise suppression (classical DSP, no model). |
 
 ### Plugin turn detectors
 
@@ -216,7 +216,7 @@ Each needs the engine's speech-to-speech client (`realtime`). Built by default.
 
 | Feature | Enables | Notes |
 |---|---|---|
-| `codec-opus` | `dep:voice-pipes-codec-opus` | Pure-Rust Opus audio codec (mousiki) for compressed WebSocket / edge audio. |
+| `codec-opus` | `dep:voice-pipes-codec-opus` | Opus audio codec (libopus via `opus2`, C) for compressed WebSocket / edge audio. |
 <!-- generated:end cli-features -->
 
 The CLI's own `ort-cuda` forwards to every linked ONNX plugin that has a

@@ -16,9 +16,9 @@ pub const API_KEY_ENV_VAR: &str = "OPENAI_API_KEY";
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful assistant. Respond briefly.";
 pub const DEFAULT_MAX_TOKENS: u32 = 256;
 pub const DEFAULT_TEMPERATURE: f64 = 0.7;
-/// Longest wait for the next byte from the server: the response headers
-/// first, then each streamed chunk. A slow but steadily streaming
-/// response is never cut; a stalled one is.
+/// Longest wait for the server: for the response headers first, then for
+/// each chunk of the reply. A slow but steadily streaming response is never
+/// cut; a stalled one is, even if keep-alives still arrive.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 /// TCP connect budget; separate from the read timeout so an unreachable
 /// host fails fast without shortening the streaming budget.
@@ -27,7 +27,7 @@ pub const DEFAULT_MAX_RETRIES: u32 = 2;
 /// Upper bound on `max_retries`; keeps the retry loop from turning one
 /// bad turn into minutes of back-off.
 pub const MAX_RETRIES_LIMIT: u32 = 5;
-/// Rolling conversation-history window, in user/assistant turn pairs.
+/// Most conversation history sent, in user/assistant turn pairs.
 /// Without a cap the prompt grows every turn until latency spikes or the
 /// backend rejects it with a context-length error.
 pub const DEFAULT_HISTORY_MAX_TURNS: u32 = 20;
@@ -57,8 +57,8 @@ pub struct OpenAiCompatConfig {
     pub stop: Option<Vec<String>>,
 
     // ── Network parameters ──
-    /// Longest wait, in seconds, for the next byte from the server
-    /// (response headers, then each streamed chunk). At least 1.
+    /// Longest wait, in seconds, for the response headers and then for each
+    /// chunk of the reply; keep-alives do not extend it. At least 1.
     pub timeout_secs: u64,
     /// Number of retries on transient failures (5xx, 429, timeouts).
     /// Clamped to `MAX_RETRIES_LIMIT`.
@@ -78,8 +78,8 @@ pub struct OpenAiCompatConfig {
     pub extra_body: Option<serde_json::Map<String, Value>>,
 
     // ── History control ──
-    /// Rolling conversation-history window in turn pairs; oldest turns
-    /// evict past it. Clamped to at least 1.
+    /// Most conversation history sent, in turn pairs; past it the history
+    /// is trimmed to the newest half. At least 1.
     pub history_max_turns: u32,
 }
 
@@ -240,7 +240,7 @@ impl OpenAiCompatConfig {
         format!("{base}/chat/completions")
     }
 
-    /// Longest wait for the next byte from the server.
+    /// Longest wait for the response headers, then for each reply chunk.
     pub fn read_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.timeout_secs.max(1))
     }

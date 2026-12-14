@@ -449,6 +449,45 @@ fn check_runtime_ranges(cfg: &PipelineConfig, errors: &mut Vec<ConfigError>) {
                 format!("must be at most {MAX_PROMPT_BYTES} bytes"),
             ));
         }
+        if let Some(ref wait) = agent.tool_wait {
+            check_tool_wait(wait, errors);
+        }
+    }
+}
+
+/// `[agent.tool_wait]`: a positive wait, at least one phrase, each short
+/// enough to synthesise.
+fn check_tool_wait(wait: &crate::config::ToolWaitSettings, errors: &mut Vec<ConfigError>) {
+    if wait.after_ms == 0 {
+        errors.push(ConfigError::new(
+            "agent.tool_wait.after_ms",
+            "must be > 0 (omit the [agent.tool_wait] table to disable)",
+        ));
+    }
+    if wait.repeat_ms == Some(0) {
+        errors.push(ConfigError::new(
+            "agent.tool_wait.repeat_ms",
+            "must be > 0 (omit the key to speak only the first phrase)",
+        ));
+    }
+    if wait.phrases.is_empty() {
+        errors.push(ConfigError::new(
+            "agent.tool_wait.phrases",
+            "must hold at least one phrase",
+        ));
+    }
+    for (i, phrase) in wait.phrases.iter().enumerate() {
+        if phrase.trim().is_empty() {
+            errors.push(ConfigError::new(
+                format!("agent.tool_wait.phrases[{i}]"),
+                "must not be empty",
+            ));
+        } else if phrase.len() > MAX_PROMPT_BYTES {
+            errors.push(ConfigError::new(
+                format!("agent.tool_wait.phrases[{i}]"),
+                format!("must be at most {MAX_PROMPT_BYTES} bytes"),
+            ));
+        }
     }
 }
 

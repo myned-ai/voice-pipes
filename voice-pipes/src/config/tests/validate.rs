@@ -22,6 +22,22 @@ fn runtime_ranges_are_validated() {
         ),
         ("[agent]\nidle_timeout_ms = 0\n", "agent.idle_timeout_ms"),
         (
+            "[agent.tool_wait]\nafter_ms = 0\n",
+            "agent.tool_wait.after_ms",
+        ),
+        (
+            "[agent.tool_wait]\nafter_ms = 2000\nrepeat_ms = 0\n",
+            "agent.tool_wait.repeat_ms",
+        ),
+        (
+            "[agent.tool_wait]\nafter_ms = 2000\nphrases = []\n",
+            "agent.tool_wait.phrases",
+        ),
+        (
+            "[agent.tool_wait]\nafter_ms = 2000\nphrases = [\"One moment.\", \" \"]\n",
+            "agent.tool_wait.phrases[1]",
+        ),
+        (
             "[adaptive_quality]\nenabled = true\ndowngrade_observations = 0\n",
             "adaptive_quality.downgrade_observations",
         ),
@@ -97,6 +113,13 @@ fn prompt_length_and_table_counts_are_capped() {
     );
     let errs = field_errors(&format!("[agent]\nidle_message = \"{long}\"\n"));
     assert!(errs.contains(&"agent.idle_message".to_string()), "{errs:?}");
+    let errs = field_errors(&format!(
+        "[agent.tool_wait]\nafter_ms = 2000\nphrases = [\"{long}\"]\n"
+    ));
+    assert!(
+        errs.contains(&"agent.tool_wait.phrases[0]".to_string()),
+        "{errs:?}"
+    );
 
     let many = "[[text_processor]]\ntype = \"openai-compat\"\n".repeat(MAX_TEXT_PROCESSORS + 1);
     let errs = field_errors(&many);

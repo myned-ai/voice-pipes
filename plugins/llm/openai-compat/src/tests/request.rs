@@ -14,6 +14,7 @@ use super::super::config::OpenAiCompatConfig;
 use super::super::streaming::{MAX_RESPONSE_BYTES, MAX_SSE_LINE_BYTES};
 use super::super::{OpenAiCompatProcessor, TextFragment};
 use voice_pipes_sdk::TextProcessor;
+use voice_pipes_sdk::text::TextErrorKind;
 
 /// One scripted HTTP response: a status line, then body parts written
 /// after their delays, then `hold` before the socket closes. The same
@@ -240,12 +241,68 @@ async fn a_slow_but_live_stream_survives_the_read_timeout_and_a_stall_does_not()
     let t0 = Instant::now();
     let (res, _) = stream_turn(&proc, CancellationToken::new()).await;
     let err = res.expect_err("stalled stream is cut");
-    assert!(err.message.contains("no data"), "{}", err.message);
+    assert_eq!(err.kind, TextErrorKind::Transient);
     assert!(
         t0.elapsed() < Duration::from_millis(2200),
         "{:?}",
         t0.elapsed()
     );
+}
+
+/// A server, or a proxy in front of it, can go on sending keep-alives after
+/// it has stopped producing the reply. They are not reply data, so they must
+/// not push the read timeout back: the caller would sit in silence for as
+/// long as they came.
+#[tokio::test]
+async fn keep_alives_without_reply_data_do_not_hold_a_stalled_turn_open() {
+    let keep_alives: [&[u8]; 3] = [
+        b": keep-alive\n\n",
+        b"event: ping\ndata: {\"type\":\"ping\"}\n\n",
+        b"\n",
+    ];
+    for keep_alive in keep_alives {
+        // Part of the reply, then keep-alives well inside the 1 s read
+        // timeout for several times its length, then a normal finish: the
+        // turn succeeds if keep-alives extend the wait.
+        let mut parts = vec![(Duration::ZERO, sse_content("Start. "))];
+        parts.extend((0..20).map(|_| (Duration::from_millis(200), keep_alive.to_vec())));
+        parts.push((Duration::ZERO, sse_finish()));
+        let (url, _) = serve(Script::ok(parts)).await;
+        let proc = processor(&url, 1, 0);
+        let (res, _) = stream_turn(&proc, CancellationToken::new()).await;
+        let shown = String::from_utf8_lossy(keep_alive);
+        let err = res.expect_err("a stream of keep-alives alone is a stall");
+        assert_eq!(err.kind, TextErrorKind::Transient, "{shown:?}");
+        assert_eq!(
+            proc.history.lock().len(),
+            2,
+            "{shown:?}: the heard prefix is kept"
+        );
+    }
+}
+
+/// Keep-alives between reply chunks are harmless, and a thinking model's
+/// reasoning chunks are reply data although they carry nothing to speak.
+#[tokio::test]
+async fn keep_alives_and_reasoning_between_reply_chunks_do_not_end_the_turn() {
+    // Longer than the 1 s read timeout in all, with half of it between
+    // reply chunks.
+    let step = Duration::from_millis(250);
+    let reasoning =
+        b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"},\"finish_reason\":null}]}\n\n"
+            .to_vec();
+    let mut parts = Vec::new();
+    for _ in 0..3 {
+        parts.push((step, b": keep-alive\n\n".to_vec()));
+        parts.push((step, reasoning.clone()));
+    }
+    parts.push((step, sse_content("Answer. ")));
+    parts.push((Duration::ZERO, sse_finish()));
+    let (url, _) = serve(Script::ok(parts)).await;
+    let proc = processor(&url, 1, 0);
+    let (res, frags) = stream_turn(&proc, CancellationToken::new()).await;
+    res.expect("a reply that keeps arriving is never cut");
+    assert!(frags.concat().contains("Answer."), "{frags:?}");
 }
 
 /// A stream that dies after part of the reply was streamed keeps the
@@ -626,34 +683,41 @@ async fn rate_limit_retry_wait_is_separated_from_connect_ms() {
     );
 }
 
+/// The real processor against a server that sends an empty role delta at
+/// once and its first content 120 ms later: `first_token_ms` is stamped on
+/// the content, not the role frame, and reads the server's delay.
 #[tokio::test]
 async fn metric_conformance() {
-    let run = |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::TextFragment>,
-               _cancel: tokio_util::sync::CancellationToken| async move {
-        // First emit empty role frame
-        tx.send(voice_pipes_sdk::TextFragment::new(""))
-            .await
-            .unwrap();
-
-        let delay = std::time::Duration::from_millis(25);
-        tokio::time::sleep(delay).await;
-
-        let mut frag1 = voice_pipes_sdk::TextFragment::new("Hello");
-        frag1.first_token_ms = Some(25.0);
-        tx.send(frag1).await.unwrap();
-
-        let mut frag2 = voice_pipes_sdk::TextFragment::new(" world");
-        frag2.is_end_of_response = true;
-        frag2.token_count = Some(2);
-        tx.send(frag2).await.unwrap();
-        Ok(())
+    let delay = Duration::from_millis(120);
+    let role_only = format!(
+        "data: {}\n\n",
+        serde_json::json!({"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":null}]})
+    )
+    .into_bytes();
+    // No usage block: the helper counts fragments, and tokens are not
+    // fragments.
+    let finish = format!(
+        "data: {}\n\n",
+        serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]})
+    )
+    .into_bytes();
+    let (url, _) = serve(Script::ok(vec![
+        (Duration::ZERO, role_only),
+        (delay, sse_content("Hello there. ")),
+        (Duration::ZERO, finish),
+    ]))
+    .await;
+    let proc = processor(&url, 5, 0);
+    let run = move |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::TextFragment>,
+                    cancel: tokio_util::sync::CancellationToken| async move {
+        proc.process_stream("hello", tx, cancel).await
     };
 
-    let ttft = voice_pipes_sdk::testing::assert_llm_metrics_conformance(
-        run,
-        std::time::Duration::from_millis(25),
-    )
-    .await
-    .unwrap();
-    assert_eq!(ttft, 25.0);
+    let ttft = voice_pipes_sdk::testing::assert_llm_metrics_conformance(run, delay)
+        .await
+        .expect("the processor's first_token_ms reflects the server's delay");
+    assert!(
+        ttft >= 105.0,
+        "first_token_ms {ttft:.1} ms is under the 120 ms delay"
+    );
 }
