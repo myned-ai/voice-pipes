@@ -115,10 +115,9 @@ pub async fn stt_task(
             // pass of this loop never fired while audio kept arriving.
             _ = silence_tick.tick(),
                 if !task.turn.text.trim().is_empty()
-                    && task.turn.last_final_result.is_some()
-                    && !task.awaits_more_text() =>
+                    && task.turn.last_final_result.is_some() =>
             {
-                if !task.on_silence_tick(&sink).await {
+                if !task.awaits_more_text() && !task.on_silence_tick(&sink).await {
                     break;
                 }
             }
@@ -365,8 +364,7 @@ impl SttLoop {
             self.turn.record_final(sink);
         }
         // As on the silence tick, unless the provider itself ended the turn.
-        let owed =
-            !result.is_final && result.is_end_of_turn != Some(true) && self.awaits_more_text();
+        let owed = result.is_end_of_turn != Some(true) && self.awaits_more_text();
         if !signal.is_complete() || owed || self.turn.text.trim().is_empty() {
             return true;
         }
@@ -383,10 +381,11 @@ impl SttLoop {
     }
 
     /// The user spoke on after a pause and the recogniser still owes that
-    /// part, so silence alone must not end the turn on the first one. Not
-    /// waited for once overdue: it may have been a noise with no words.
+    /// part, so silence alone must not end the turn on the first one. Waited
+    /// for only so long after the speech: it may have been a noise with no
+    /// words, or audio that stopped before its end.
     fn awaits_more_text(&self) -> bool {
-        self.speech_since_final && !self.final_overdue_warned
+        self.speech_since_final && self.last_speech_instant.elapsed() < STT_FINAL_WATCHDOG
     }
 
     /// The detector re-evaluated on the last final as silence grows.

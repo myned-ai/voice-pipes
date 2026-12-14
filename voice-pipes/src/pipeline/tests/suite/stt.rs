@@ -2069,7 +2069,8 @@ impl SttProvider for SlowSecondSegment {
 
 /// The text committed when the user speaks, pauses and speaks on, with a
 /// silence timeout shorter than the recogniser takes over the second part.
-async fn committed_after_a_pause(stt: SlowSecondSegment) -> String {
+/// Without `second_ends` the audio stops before the second part's end.
+async fn committed_after_a_pause(stt: SlowSecondSegment, second_ends: bool) -> String {
     let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
     let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
     let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(500));
@@ -2085,14 +2086,16 @@ async fn committed_after_a_pause(stt: SlowSecondSegment) -> String {
         None,
         None,
     ));
-    for _ in 0..2 {
+    for ends in [true, second_ends] {
         let spoken_at = Some(std::time::Instant::now());
         let speech = AudioChunk::audio(vec![1000; 320], 16000).with_last_speech_at(spoken_at);
         let end = AudioChunk::audio(Vec::new(), 16000)
             .with_end_of_utterance(true)
             .with_last_speech_at(spoken_at);
         mic_tx.send(speech).await.unwrap();
-        mic_tx.send(end).await.unwrap();
+        if ends {
+            mic_tx.send(end).await.unwrap();
+        }
         // The pause: long enough for the first answer, shorter than the timeout.
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
@@ -2105,13 +2108,15 @@ async fn committed_after_a_pause(stt: SlowSecondSegment) -> String {
 }
 
 /// Silence does not end a turn on its first part while the recogniser still
-/// owes the second; if it never answers, the first part is committed.
+/// owes the second; if that never comes, the first part is committed.
 #[tokio::test]
 async fn silence_waits_for_the_part_still_being_recognised() {
-    let (answered, unanswered) = tokio::join!(
-        committed_after_a_pause(SlowSecondSegment(Some("what else can I take"))),
-        committed_after_a_pause(SlowSecondSegment(None)),
+    let (answered, unanswered, cut_off) = tokio::join!(
+        committed_after_a_pause(SlowSecondSegment(Some("what else can I take")), true),
+        committed_after_a_pause(SlowSecondSegment(None), true),
+        committed_after_a_pause(SlowSecondSegment(None), false),
     );
     assert_eq!(answered, "my flight got canceled what else can I take");
     assert_eq!(unanswered, "my flight got canceled");
+    assert_eq!(cut_off, "my flight got canceled");
 }
