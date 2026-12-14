@@ -33,7 +33,7 @@ migration note.
 ### Added
 
 - **`turn_end_trigger` on the STT span:** `timeout` when the silence timeout ended the turn, `detector` when a provider's end-of-turn signal or a model's judgement did. The admin report uses it to say whether an `endpointing_ms` over target was the configured `silence_timeout_ms` (a turn-detection finding) or a late recogniser, in every turn-detection mode. Without it a `layered` session whose recogniser sends no end-of-turn signal had its configured wait reported as an STT bottleneck. Captures without the field are judged on the mode, as before.
-- **`[barge_in] during_processing`:** speech can also cancel a reply while it is being prepared, before its first audio, so a user who resumes after a pause does not get an answer to half a sentence. Off by default. Also settable live through `PATCH /debug/params`. Migration: Rust code that builds `BargeInConfig` with a struct literal adds the field.
+- **`[barge_in] during_processing`:** speech can also cancel a reply while it is being prepared, before its first audio, so a user who resumes after a pause does not get an answer to half a sentence. If that speech turns out to have no words in it, the question is answered after all. Off by default. Also settable live through `PATCH /debug/params`. Migration: Rust code that builds `BargeInConfig` with a struct literal adds the field.
 - **`[auth] jwt_audience`:** optional `aud` claim, stamped on minted client JWTs and required on presented ones.
 
 ### Fixed

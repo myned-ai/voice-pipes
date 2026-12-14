@@ -599,7 +599,7 @@ Sent during a barge-in event. Indicates exactly what fraction of the agent's res
 
 #### `action: "utterance_dropped"` — speech that made no turn
 
-Sent when the user spoke and no turn came of it: the recogniser returned no words (`empty_transcript`), too few for the configured minimum (`too_short`), or never answered the end of the utterance (`stt_timeout`, after which the worker restarts the recogniser). The pipeline stays in `listening`; no `state_changed` follows. `utterance_id` is the id the speech would have become, which the next committed utterance then takes. `audio_ms` is how much speech the recogniser was given.
+Sent when the user spoke and no turn came of it: the recogniser returned no words (`empty_transcript`), too few for the configured minimum (`too_short`), or never answered the end of the utterance (`stt_timeout`, after which the worker restarts the recogniser). The pipeline stays in `listening`; no `state_changed` follows, unless the speech had cancelled a reply before any of it was heard (`early_barge`): that question is then answered in a new turn. `utterance_id` is the id the speech would have become, which the next committed utterance then takes. `audio_ms` is how much speech the recogniser was given.
 
 Show it: from the client's side speech ended and nothing followed, and after a barge-in that looks like an agent that was cut off and then refused to answer. The Playground puts a system line in the transcript.
 

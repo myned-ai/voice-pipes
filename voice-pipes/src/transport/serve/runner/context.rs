@@ -202,6 +202,7 @@ impl ClassicSessionContext<'_> {
     ///   `ClearAudio` and an `Interrupted` event, but no second metrics
     ///   snapshot is produced and the aggregate is not touched.
     async fn client_interrupt(&mut self, reason: &str) {
+        self.tracker.unanswered = None;
         let utterance_id = self.tracker.current_utterance_id;
         if self.tracker.current_cancel.is_none() {
             debug!(
@@ -829,6 +830,9 @@ impl ClassicSessionContext<'_> {
             if let Some(ref manager) = self.spec_manager {
                 manager.start_turn().await;
             }
+            if let Some(question) = self.tracker.question.take() {
+                self.tracker.unanswered = Some(question);
+            }
             debug!(
                 session_id = %self.session_id,
                 utterance_id = utt_id,
@@ -841,6 +845,19 @@ impl ClassicSessionContext<'_> {
             total_ms = barge_in_start.elapsed().as_millis() as u64,
             "barge-in: complete, suppress_audio = false"
         );
+    }
+
+    /// Speech ended without making a turn. If it had cancelled a reply before
+    /// the user heard any of it, their question goes in again: nothing else is
+    /// coming, and they would be left with silence.
+    pub(crate) async fn answer_unheard_question(&mut self, text_utt_tx: &mpsc::Sender<Utterance>) {
+        if let Some(question) = self.tracker.unanswered.take() {
+            info!(
+                session_id = %self.session_id,
+                "the speech that cancelled the reply had no words: answering the question again"
+            );
+            inject_text_utterance(&question, self.tracker, text_utt_tx).await;
+        }
     }
 
     /// Tear down any still-active turn before starting `next_utterance_id`.
@@ -999,6 +1016,11 @@ impl ClassicSessionContext<'_> {
             utterance.committed_at,
         );
         let _ = cancel_watch_tx.send(pipe_turn.cancel.clone());
+        self.tracker.question = None;
+        if !utterance.source.is_agent() {
+            self.tracker.question = Some(utterance.text.clone());
+            self.tracker.unanswered = None;
+        }
 
         // After the token: speech is judged by the state and cancels the
         // token, which until here is the previous turn's.

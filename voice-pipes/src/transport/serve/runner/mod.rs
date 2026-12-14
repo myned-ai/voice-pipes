@@ -993,6 +993,7 @@ async fn run_session_inner(
                             audio_ms,
                         }))
                         .await;
+                    make_ctx!().answer_unheard_question(&text_utt_tx).await;
                 }
             }
 
