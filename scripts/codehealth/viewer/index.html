@@ -333,7 +333,7 @@ function viewChange(stage) {
   }
   if (route().kind) return;
   const panel = $("detail");
-  put(panel, h("h2", {}, "This change"), h("p", { class: "note" }, s.ask_human + " to ask a human, " + s.fixable + " to fix."));
+  put(panel, h("h2", {}, "This change"), h("p", { class: "note" }, s.ask_human + " to ask a human, " + s.fixable + " to fix" + (s.notes ? ", " + s.notes + " noted." : ".")));
   if (c.commits.length) put(panel, h("h3", {}, "Stated reasons (commits)"), h("div", {}, c.commits.map((x) => h("p", {}, h("code", {}, x.sha.slice(0, 8)), " ", x.subject))));
   else put(panel, h("p", { class: "note" }, "Nothing is committed yet, so no reason has been stated for this change."));
   put(panel, h("h3", {}, "Findings"), c.findings.length ? c.findings.map(findingBlock) : h("p", { class: "note" }, "None."));
@@ -468,13 +468,13 @@ function viewFindings(stage) {
   const shown = all.filter((f) => (!filters.source || f.source === filters.source) && (!filters.rule || f.rule_id === filters.rule)
     && (!filters.component || f.component === filters.component) && (!filters.functionality || f.functionality === filters.functionality)
     && (!filters.text || (f.file + " " + f.message).toLowerCase().includes(filters.text.toLowerCase())));
-  const order = { ask_human: 0, fix: 1, advisory: 2 };
+  const order = { ask_human: 0, fix: 1, note: 2, advisory: 3 };
   shown.sort((a, b) => order[a.action] - order[b.action] || String(a.rule_id).localeCompare(b.rule_id) || (b.measured || 0) - (a.measured || 0));
   put(stage, h("div", { class: "toolbar" }, opts("source", "From"), opts("rule", "Rule"), opts("component", "Crate"), opts("functionality", "Functionality"),
     h("label", {}, "Text", h("input", { type: "text", value: filters.text, onchange: (e) => { filters.text = e.target.value; render(); } })),
     h("span", { class: "note" }, shown.length + " of " + all.length)));
   put(stage, table(["Action", "Rule", "Where", "What", "Known debt"], shown.slice(0, 500).map((f) => ({
-    cells: [h("span", { class: "chip " + ({ ask_human: "bad", fix: "warn", advisory: "plain" }[f.action]) }, f.action.replace("_", " ")),
+    cells: [h("span", { class: "chip " + ({ ask_human: "bad", fix: "warn", note: "plain", advisory: "plain" }[f.action]) }, f.action.replace("_", " ")),
       h("code", {}, f.rule_id), f.file ? editorLink(f.file, f.line) : "whole change", f.message, f.known_debt ? "yes" : ""],
     onclick: (e) => { if (e.target.tagName !== "A" && f.file) select("file", f.file); } })), "No findings match."));
   if (shown.length > 500) put(stage, h("p", { class: "note" }, "Showing the first 500."));

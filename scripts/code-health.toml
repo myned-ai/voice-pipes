@@ -166,6 +166,19 @@ norm_percentile = 90
 # A production change over this many lines with no test lines is flagged.
 untested_lines = 40
 
+# A new `#[allow]` or `#[expect]` with a reason is a note. It asks a human
+# when it has no reason, silences a whole production module, or names one
+# of these. Names are written without the `clippy::` prefix.
+protected_lints = ["unsafe_code", "disallowed_methods", "await_holding_lock", "await_holding_refcell_ref"]
+# In production code these ask too: they keep a provider from panicking on
+# what it parses (PARSING_LINTS in workspace_rules.rs).
+protected_in_production = ["indexing_slicing", "unwrap_used", "expect_used", "cast_possible_truncation", "panic"]
+
+# Rule files that hold rules as code. Adding a rule, or shortening an
+# allowlist, is a note; changing or removing a rule, or adding to a list,
+# asks a human.
+additive_rule_files = ["voice-pipes-cli/tests/workspace_rules.rs"]
+
 # Files whose edits need a human's say-so. Globs, relative to the root.
 rule_files = [
     "clippy.toml",

@@ -25,6 +25,7 @@ from .repo import (
     ToolError,
     crate_of,
     git,
+    glob_regex,
     history,
     kind_of,
     load_config,
@@ -33,9 +34,9 @@ from .repo import (
     repo_root,
     size_norms,
 )
-from .source import Function, measure
+from .source import Function, mask, measure
 
-FIX, ASK = "fix", "ask_human"
+FIX, ASK, NOTE = "fix", "ask_human", "note"  # a note is shown and blocks nothing
 
 # What git calls the tree with nothing in it: the old side of a first commit.
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -68,6 +69,9 @@ _PUB_ITEM = re.compile(
     r"^\s*pub\s+(?:(?:const|async|unsafe)\s+)*(fn|struct|enum|trait|type|const|static|mod)\s+(\w+)"
 )
 _MANUAL_EQ = re.compile(r"^\s*impl\b[^{;]*\b(PartialEq|PartialOrd)\b[^{;]*\bfor\b")
+_FN_DEF = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*fn\s")
+_CONST_LIST = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+\w+\s*:\s*&\[")
+_LINT = re.compile(r"[A-Za-z_][\w:]*")
 _DEP_SECTIONS = ("dependencies", "dev-dependencies", "build-dependencies")
 
 
@@ -288,6 +292,41 @@ def _function_at(functions: list[Function], line: int) -> Function | None:
     return max(inside, key=lambda f: f.line, default=None)
 
 
+def suppression_at(lines: list[str], line: int) -> dict:
+    """The attribute that starts on `line` (1-based): its kind, lints and whether it gives a reason."""
+    text, depth = "", 0
+    for raw in lines[line - 1 : line + 11]:
+        text += raw.split("//")[0] + " "
+        depth += raw.count("[") - raw.count("]")
+        if depth <= 0:
+            break
+    kind = "ignore" if re.search(r"\bignore\b", text) and not re.search(r"\b(?:allow|expect)\s*\(", text) else (
+        "expect" if re.search(r"\bexpect\s*\(", text) else "allow")
+    if kind == "ignore":
+        return {"kind": kind, "inner": False, "lints": [], "reason": bool(re.search(r"ignore\s*=", text))}
+    body = text[re.search(r"\b(?:allow|expect)\s*\(", text).end() :]
+    lints = [t for t in _LINT.findall(mask(body.split("reason")[0])) if t not in ("clippy",)]
+    return {
+        "kind": kind,
+        "inner": text.lstrip().startswith("#!"),
+        "lints": [t.removeprefix("clippy::") for t in lints],
+        "reason": bool(re.search(r"\breason\s*=", body)),
+    }
+
+
+def const_list_lines(text: str) -> set[int]:
+    """The lines (1-based) inside top-level `const NAME: &[...] = &[ ... ];` lists."""
+    inside, found = False, set()
+    for n, line in enumerate(text.split("\n"), 1):
+        if not inside and _CONST_LIST.match(line):
+            found.add(n)
+            inside = "];" not in line
+        elif inside:
+            found.add(n)
+            inside = not line.startswith("];")
+    return found
+
+
 def formatting_only(old: str, new: str, rust: bool = True) -> str | None:
     """`whitespace` or `reordering` (of Rust lines, such as imports) when that is all that differs."""
     if _squash(old) == _squash(new):
@@ -453,44 +492,71 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
                 measured=len(functionalities), limit=limit)
 
     # TEST-EDIT-001 and TEST-NEW-001.
+    sides: dict[str, tuple] = {}
     for f in rust:
         is_test_file = kind_of(f.path) == "test"
+        old_text, new_text = change.old(f), change.new(f)
+        sides[f.path] = (
+            old_text,
+            new_text,
+            measure(old_text, is_test_file).functions if old_text else [],
+            measure(new_text, is_test_file).functions if new_text else [],
+        )
+    # Where each test lives after the change, to tell a moved test from a removed one.
+    tests_after: dict[str, set[str]] = defaultdict(set)
+    for path, (_, _, _, new_all) in sides.items():
+        for fn in new_all:
+            if fn.test_attr:
+                tests_after[fn.name].add(path)
+
+    for f in rust:
+        is_test_file = kind_of(f.path) == "test"
+        old_text, new_text, old_all, new_all = sides[f.path]
+        old_fns = [fn for fn in old_all if fn.test_attr]
+        new_fns = [fn for fn in new_all if fn.test_attr]
         if f.status == "D":
-            if is_test_file:
+            # A file whose every test now lives in another changed file was moved, not deleted.
+            if old_fns and not all(tests_after[fn.name] for fn in old_fns):
                 add("TEST-EDIT-001", ASK, f.path, None, "Test file deleted.",
                     "Ask whether the behaviour it tested is meant to go.")
+            elif is_test_file and not old_fns and f.path.rsplit("/", 1)[-1] not in ("mod.rs", "main.rs"):
+                add("TEST-EDIT-001", NOTE, f.path, None, "Test support file deleted.",
+                    "Nothing to do unless a test still needs it.")
             continue
-        new_text = change.new(f)
         if new_text is None:
             continue
-        new_fns = [fn for fn in measure(new_text, is_test_file).functions if fn.test_attr]
-        old_text = change.old(f)
-        old_fns = [fn for fn in measure(old_text, is_test_file).functions if fn.test_attr] if old_text else []
         old_names = {fn.name for fn in old_fns}
         new_by_name = {fn.name: fn for fn in new_fns}
         touched = {n for n, _ in f.added}
         for fn in new_fns:
-            if fn.name in old_names:
-                continue
-            if not any(fn.line <= n <= fn.end_line for n in touched):
+            if fn.name in old_names or not any(fn.line <= n <= fn.end_line for n in touched):
                 continue
             if why := weak_test(fn):
                 add("TEST-NEW-001", FIX, f.path, fn.line, f"New test `{fn.name}` {why}.",
                     "Assert the value or the effect the test is named for.")
         if not old_fns:
             continue
+        fresh_bodies = {_squash(fn.body) for fn in new_fns if fn.name not in old_names}
         for fn in old_fns:
-            if fn.name not in new_by_name:
-                add("TEST-EDIT-001", ASK, f.path, fn.line, f"Test `{fn.name}` was removed or renamed.",
-                    "Ask whether the behaviour it tested is meant to go.")
-        all_old = measure(old_text, is_test_file).functions
+            if fn.name in new_by_name or tests_after[fn.name]:
+                continue  # still here, or moved to another file in this change
+            if _squash(fn.body) in fresh_bodies:
+                continue  # the same test under a new name
+            add("TEST-EDIT-001", ASK, f.path, fn.line, f"Test `{fn.name}` was removed.",
+                "Ask whether the behaviour it tested is meant to go.")
+        # Assertions are matched on masked text, so one named in a string does not count.
+        masked_old = mask(old_text).split("\n")
+        masked_new = mask(new_text).split("\n")
+        removed = [(n, t) for n, t in f.removed
+                   if n <= len(masked_old) and _ASSERT.search(masked_old[n - 1]) and not _FN_DEF.match(t)]
+        added = [(n, t) for n, t in f.added if n <= len(masked_new) and _ASSERT.search(masked_new[n - 1])]
         changed: dict[str, int] = {}
-        for n, _ in _not_readded(f.removed, f.added, _ASSERT):
-            owner = _function_at(all_old, n)
+        for n, _ in _not_readded(removed, added, re.compile("")):
+            owner = _function_at(old_all, n)
             if owner is not None and (owner.is_test or is_test_file):
                 changed.setdefault(owner.name, n)
         for name, n in changed.items():
-            if name in new_by_name or name not in old_names:
+            if name in new_by_name:
                 add("TEST-EDIT-001", ASK, f.path, n, f"An assertion in `{name}` was changed or removed.",
                     "Ask whether the old expectation or the new behaviour is right.")
 
@@ -502,7 +568,12 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
                     "Derive it, or ask a human to review the comparison.")
 
     # SUPPRESS-001.
+    protected = set(config.change.get("protected_lints", []))
+    protected_prod = set(config.change.get("protected_in_production", []))
     for f in rust:
+        new_lines = (sides[f.path][1] or "").split("\n")
+        in_prod = kind_of(f.path) == "prod"
+        test_fns = [(fn.line, fn.end_line) for fn in sides[f.path][3] if fn.is_test]
         back = Counter(_squash(t) for _, t in f.removed if _SUPPRESS.search(t))
         for n, text in f.added:
             if not _SUPPRESS.search(text) or _is_comment(text):
@@ -511,8 +582,29 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
             if back[key]:
                 back[key] -= 1
                 continue
-            add("SUPPRESS-001", ASK, f.path, n, f"New suppression: `{text.strip()[:90]}`.",
-                "Fix what the lint or the test reports; if it truly cannot be fixed, ask first.")
+            sup = suppression_at(new_lines, n)
+            prod_here = in_prod and not any(a <= n <= b for a, b in test_fns)
+            lints = set(sup["lints"])
+            shown = ", ".join(sup["lints"]) or sup["kind"]
+            if sup["kind"] == "ignore":
+                why = None if sup["reason"] else "a test is ignored without a reason"
+            elif not sup["reason"]:
+                why = f"`{shown}` is suppressed without a reason"
+            elif lints & protected:
+                why = f"`{', '.join(sorted(lints & protected))}` guards safety or the network policy"
+            elif prod_here and lints & protected_prod:
+                why = f"`{', '.join(sorted(lints & protected_prod))}` keeps production code from panicking"
+            elif prod_here and sup["inner"]:
+                why = f"`{shown}` is suppressed for a whole module"
+            else:
+                why = None
+            if why:
+                add("SUPPRESS-001", ASK, f.path, n, f"New suppression: {why}.",
+                    "Fix what the lint or the test reports; if it truly cannot be fixed, ask first.")
+            else:
+                add("SUPPRESS-001", NOTE, f.path, n,
+                    f"New suppression with a reason: {sup['kind']} `{shown}`.",
+                    "Nothing to do; listed so a reviewer sees it.")
 
     # DEP-001.
     for f in change.files:
@@ -543,8 +635,26 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
                         "Ask before raising the budget.", measured=value, limit=old_counts[key])
 
     # RULE-EDIT-001.
+    additive = [glob_regex(g) for g in config.change.get("additive_rule_files", [])]
     for f in change.files:
         if matches(f.path, config.rule_files) or (f.old_path and matches(f.old_path, config.rule_files)):
+            if f.status == "M" and matches(f.path, additive):
+                # A file of rules written as code: a new rule tightens, and so does a shorter allowlist.
+                old_lists = const_list_lines(change.old(f) or "")
+                new_lists = const_list_lines(change.new(f) or "")
+                rewritten = [n for n, t in f.removed if n not in old_lists and t.strip() and not _is_comment(t)]
+                grown = [n for n, t in f.added if n in new_lists and t.strip() and not _is_comment(t)
+                         and not _CONST_LIST.match(t) and t.strip() != "];"]
+                if not rewritten and not grown:
+                    add("RULE-EDIT-001", NOTE, f.path, f.added[0][0] if f.added else None,
+                        "Rules were added, or an allowlist got shorter.",
+                        "Nothing to do; listed so a reviewer sees it.")
+                    continue
+                what = ("An existing rule was changed or removed." if rewritten
+                        else "An allowlist or a rule's list of names grew.")
+                add("RULE-EDIT-001", ASK, f.path, (rewritten or grown)[0], what,
+                    "Ask before changing a rule, a threshold or an allowlist.")
+                continue
             add("RULE-EDIT-001", ASK, f.path, None, "A rule file was edited.",
                 "Ask before changing a rule, a threshold or an allowlist.")
         elif f.path == "Cargo.toml":
@@ -581,7 +691,7 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
         })
 
     asks = sum(1 for f in findings if f["action"] == ASK)
-    fixes = len(findings) - asks
+    fixes = sum(1 for f in findings if f["action"] == FIX)
     exit_code = 2 if asks else 1 if fixes else 0
     return {
         "schema_version": SCHEMA_VERSION,
@@ -593,7 +703,7 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
         "scope": scope,
         "status": {0: "PASS", 1: "FIX", 2: "ASK_HUMAN"}[exit_code],
         "exit_code": exit_code,
-        "summary": {**size, "ask_human": asks, "fixable": fixes},
+        "summary": {**size, "ask_human": asks, "fixable": fixes, "notes": len(findings) - asks - fixes},
         "limits": limits,
         "functionalities": functionalities,
         "components": components,
@@ -627,7 +737,7 @@ def render_text(report: dict) -> str:
     for c in report["components"]:
         why = {True: "", False: "  [outside the declared scope]", None: "  [no reason stated yet]"}[c["explained"]]
         out.append(f"  {c['name']}: {len(c['files'])} file(s), {c['prod_lines']} production line(s){why}")
-    for action, title in ((ASK, "Ask a human"), (FIX, "Fix")):
+    for action, title in ((ASK, "Ask a human"), (FIX, "Fix"), (NOTE, "Notes, nothing to do")):
         own = [f for f in report["findings"] if f["action"] == action]
         if not own:
             continue
@@ -682,19 +792,23 @@ def replay(root: Path, config: Config, crates: list[Crate], count: int) -> str:
     norms = size_norms([c for c in history(max_count=300, root=root)
                         if any(kind_of(p) == "prod" for p in c.files)][:100], crates, config)
     fired: Counter[str] = Counter()
+    noted: Counter[str] = Counter()
     statuses: Counter[str] = Counter()
     for c in commits:
         report = check(read_change(root, False, None, c.sha), config, crates, [], norms)
         statuses[report["status"]] += 1
-        for rule in {f["rule_id"] for f in report["findings"]}:
+        for rule in {f["rule_id"] for f in report["findings"] if f["action"] != NOTE}:
             fired[rule] += 1
+        for rule in {f["rule_id"] for f in report["findings"] if f["action"] == NOTE}:
+            noted[rule] += 1
     n = len(commits)
     out = [f"Replay over the last {n} commits (size norms taken from the same history):", ""]
     for status in ("PASS", "FIX", "ASK_HUMAN"):
         out.append(f"  {status:<10} {statuses[status]:>4}  {100 * statuses[status] // max(n, 1):>3}%")
     out.append("")
     for rule in RULES:
-        out.append(f"  {rule:<14} {fired[rule]:>4}  {100 * fired[rule] // max(n, 1):>3}%  {RULES[rule]}")
+        also = f"  (+{noted[rule]} as a note only)" if noted[rule] else ""
+        out.append(f"  {rule:<14} {fired[rule]:>4}  {100 * fired[rule] // max(n, 1):>3}%  {RULES[rule]}{also}")
     return "\n".join(out)
 
 

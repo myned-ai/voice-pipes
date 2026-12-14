@@ -29,7 +29,10 @@ paths = ["engine/src/transport/**"]
 
 [change]
 untested_lines = 5
-rule_files = ["clippy.toml", "scripts/**"]
+rule_files = ["clippy.toml", "scripts/**", "rules.rs"]
+additive_rule_files = ["rules.rs"]
+protected_lints = ["unsafe_code", "disallowed_methods"]
+protected_in_production = ["expect_used"]
 """
 
 CRATES = [Crate(name="engine", dir="engine", layer="Engine"), Crate(name="sdk", dir="sdk", layer="Contracts")]
@@ -48,6 +51,10 @@ BASE = {
         "#[test]\nfn mute_is_zero() {\n    assert_eq!(mute(), 0);\n}\n"
     ),
     "README.md": "one\ntwo\n",
+    "rules.rs": (
+        "const MAX: usize = 100;\n\nconst LONG: &[&str] = &[\n    \"a\",\n    \"b\",\n];\n\n"
+        "#[test]\nfn a_rule() {\n    assert!(MAX > 0);\n}\n"
+    ),
 }
 
 
@@ -220,7 +227,103 @@ class Repo(unittest.TestCase):
         self.assertIsNone(self.weak('    let e = run().unwrap_err();'))
         self.assertEqual(self.weak('    let s = "assert_eq!(1, 1)";'), "has no assertion")
 
+    def test_a_test_moved_to_another_file_is_not_removed(self):
+        first, second = BASE["engine/src/audio/tests/gain.rs"].split("\n\n")
+        self.write("engine/src/audio/tests/gain.rs", first + "\n")
+        self.write("engine/src/audio/tests/mute.rs", second)
+        self.assertNotIn("TEST-EDIT-001", self.rules())
+
+    def test_a_test_file_whose_tests_all_moved_is_not_deleted(self):
+        (self.root / "engine/src/audio/tests/gain.rs").unlink()
+        self.write("engine/src/audio/tests/all.rs", BASE["engine/src/audio/tests/gain.rs"])
+        self.assertNotIn("TEST-EDIT-001", self.rules())
+
+    def test_a_renamed_test_with_the_same_body_is_not_removed(self):
+        self.write("engine/src/audio/tests/gain.rs", BASE["engine/src/audio/tests/gain.rs"].replace("fn mute_is_zero", "fn muting_gives_zero"))
+        self.assertNotIn("TEST-EDIT-001", self.rules())
+
+    def test_a_renamed_test_with_a_changed_body_asks(self):
+        self.write("engine/src/audio/tests/gain.rs", BASE["engine/src/audio/tests/gain.rs"]
+                   .replace("fn mute_is_zero", "fn muting_gives_one").replace("assert_eq!(mute(), 0)", "assert_eq!(mute(), 1)"))
+        self.assertIn("TEST-EDIT-001", self.rules())
+
+    def test_an_assertion_named_in_a_string_or_a_removed_helper_is_not_an_assertion(self):
+        with_helper = (BASE["engine/src/audio/tests/gain.rs"]
+                       + "\nfn assert_quiet(x: i16) {\n    let label = \"assert_eq!(x, 0)\";\n    drop((x, label));\n}\n")
+        self.write("engine/src/audio/tests/gain.rs", with_helper)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "helper")
+        self.write("engine/src/audio/tests/gain.rs", BASE["engine/src/audio/tests/gain.rs"])
+        self.assertNotIn("TEST-EDIT-001", self.rules())
+
     # ── Suppressions, dependencies, rule files ──────────────
+
+    def suppression(self, path: str, attribute: str):
+        self.write(path, attribute + "\npub fn extra() -> u8 {\n    1\n}\n")
+        report = self.report()
+        found = [f for f in report["findings"] if f["rule_id"] == "SUPPRESS-001"]
+        self.assertEqual(len(found), 1, found)
+        return found[0]["action"], found[0]["message"], report["exit_code"]
+
+    def test_a_suppression_with_a_reason_is_only_a_note(self):
+        action, message, code = self.suppression(
+            "engine/src/audio/extra.rs", '#[expect(\n    clippy::too_many_arguments,\n    reason = "one per observation"\n)]')
+        self.assertEqual(action, "note")
+        self.assertIn("too_many_arguments", message)
+        self.assertNotEqual(code, 2)
+
+    def test_a_suppression_of_a_protected_lint_asks_even_with_a_reason(self):
+        action, message, _ = self.suppression(
+            "engine/src/audio/tests/extra.rs", '#[allow(clippy::disallowed_methods, reason = "a loopback test")]')
+        self.assertEqual(action, "ask_human")
+        self.assertIn("disallowed_methods", message)
+
+    def test_a_panic_lint_asks_in_production_and_not_in_tests(self):
+        attribute = '#[expect(clippy::expect_used, reason = "a compile-time constant")]'
+        self.assertEqual(self.suppression("engine/src/audio/extra.rs", attribute)[0], "ask_human")
+        (self.root / "engine/src/audio/extra.rs").unlink()
+        self.assertEqual(self.suppression("engine/src/audio/tests/extra.rs", attribute)[0], "note")
+
+    def test_silencing_a_whole_production_module_asks(self):
+        attribute = '#![allow(dead_code, reason = "work in progress")]'
+        self.assertEqual(self.suppression("engine/src/audio/extra.rs", attribute)[0], "ask_human")
+        (self.root / "engine/src/audio/extra.rs").unlink()
+        self.assertEqual(self.suppression("engine/src/audio/tests/extra.rs", attribute)[0], "note")
+
+    def test_an_ignored_test_with_a_reason_is_a_note(self):
+        self.write("engine/src/audio/tests/gain.rs", '#[ignore = "needs the downloaded model"]\n' + BASE["engine/src/audio/tests/gain.rs"])
+        found = [f for f in self.report()["findings"] if f["rule_id"] == "SUPPRESS-001"]
+        self.assertEqual([f["action"] for f in found], ["note"])
+
+    def rule_edit(self, text: str):
+        self.write("rules.rs", text)
+        found = [f for f in self.report()["findings"] if f["rule_id"] == "RULE-EDIT-001"]
+        self.assertEqual(len(found), 1, found)
+        return found[0]["action"], found[0]["message"]
+
+    def test_adding_a_rule_is_a_note(self):
+        action, _ = self.rule_edit(BASE["rules.rs"] + "\n#[test]\nfn another_rule() {\n    assert!(MAX < 1000);\n}\n")
+        self.assertEqual(action, "note")
+
+    def test_shortening_an_allowlist_is_a_note(self):
+        self.assertEqual(self.rule_edit(BASE["rules.rs"].replace('    "b",\n', ""))[0], "note")
+
+    def test_growing_an_allowlist_asks(self):
+        action, message = self.rule_edit(BASE["rules.rs"].replace('    "b",\n', '    "b",\n    "c",\n'))
+        self.assertEqual(action, "ask_human")
+        self.assertIn("grew", message)
+
+    def test_changing_a_threshold_or_a_rule_asks(self):
+        action, message = self.rule_edit(BASE["rules.rs"].replace("MAX: usize = 100", "MAX: usize = 500"))
+        self.assertEqual(action, "ask_human")
+        self.assertIn("changed or removed", message)
+        self.assertEqual(self.rule_edit(BASE["rules.rs"].replace("assert!(MAX > 0)", "assert!(true)"))[0], "ask_human")
+
+    def test_a_note_alone_passes(self):
+        self.write("rules.rs", BASE["rules.rs"] + "\n#[test]\nfn another_rule() {\n    assert!(MAX < 1000);\n}\n")
+        report = self.report()
+        self.assertEqual((report["status"], report["exit_code"]), ("PASS", 0))
+        self.assertEqual(report["summary"]["notes"], 1)
 
     def test_a_new_suppression_asks(self):
         self.write("engine/src/transport/wire.rs", "#[allow(clippy::too_many_lines)]\n" + BASE["engine/src/transport/wire.rs"])
