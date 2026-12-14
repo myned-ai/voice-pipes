@@ -27,7 +27,8 @@ The design and the transition table are specified in
 
 ## Behaviour you get for free
 
-- Handshake and session resume with token rotation.
+- The `configure` handshake. The SDK does not send `resume`; a reconnect starts
+  a new session.
 - Sample-rate negotiation applied to capture and playback.
 - The `audio_meta` FIFO pairing that keeps captions in step with audio.
 - Karaoke word highlighting driven by server word timings and the local

@@ -123,3 +123,91 @@ fn apply_turn_assertions_passes_case_insensitive_substring() {
     apply_turn_assertions(&conv, &exp, &mut result);
     assert!(result.expectation_failures.is_empty());
 }
+
+/// The engine's `turn_metrics` overtakes the captions and audio of the turn.
+/// Without the acknowledgement the engine takes the next typed turn for an
+/// interruption and drops the reply from the conversation.
+#[tokio::test]
+async fn a_finished_reply_is_acknowledged_before_the_next_turn() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let worker = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let mut seen = Vec::new();
+        let mut uid = 0;
+        while let Some(Ok(Message::Text(text))) = ws.next().await {
+            let env: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let payload = &env["payload"];
+            let replies = match payload["action"].as_str() {
+                Some("configure") => vec![serde_json::json!({
+                    "type": "control", "payload": {"action": "session_ready"},
+                })],
+                Some(action) => {
+                    seen.push(format!("{action} {}", payload["utterance_id"]));
+                    continue;
+                }
+                None => {
+                    seen.push("text".to_string());
+                    uid += 1;
+                    vec![
+                        serde_json::json!({"type": "control", "payload": {
+                            "action": "turn_metrics",
+                            "snapshot": {
+                                "utterance_id": uid, "total_ms": 5, "interrupted": false,
+                                "components": [],
+                            },
+                        }}),
+                        serde_json::json!({"type": "audio_meta", "payload": {
+                            "utterance_id": uid, "fragment_idx": 0, "text": "Hi.",
+                        }}),
+                    ]
+                }
+            };
+            let speaks = replies.len() > 1;
+            for reply in replies {
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            if speaks {
+                // A gap as long as a chunk, longer than the metrics grace.
+                tokio::time::sleep(Duration::from_millis(650)).await;
+                let last = voice_pipes::transport::wire::BinaryHeader::audio_pcm(0, true, false);
+                ws.send(Message::Binary(last.encode_with_pcm(&[0; 160]).into()))
+                    .await
+                    .unwrap();
+                seen.push("delivered".to_string());
+            }
+        }
+        seen
+    });
+    let turns: Vec<ConversationTurn> = serde_json::from_value(serde_json::json!([
+        {"id": "a", "input": {"type": "text", "text": "Hello"}},
+        {"id": "b", "input": {"type": "text", "text": "Again"}},
+    ]))
+    .unwrap();
+
+    let config = RunnerConfig {
+        settle_timeout: Duration::from_secs(3),
+        ..RunnerConfig::default()
+    };
+    let session = run_conversation_session(&url, "exp", "s", &turns, &config)
+        .await
+        .unwrap();
+
+    assert_eq!(session.turns[1].utterance_id, Some(2));
+    assert_eq!(session.turns[1].response_text.as_deref(), Some("Hi."));
+    assert_eq!(session.turns[1].e2e_latency_ms, Some(5.0));
+    assert_eq!(
+        worker.await.unwrap(),
+        [
+            "text",
+            "delivered",
+            "playback_complete 1",
+            "text",
+            "delivered",
+            "playback_complete 2"
+        ]
+    );
+}

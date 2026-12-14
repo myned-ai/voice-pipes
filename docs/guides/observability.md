@@ -184,7 +184,7 @@ Clients also send `net_report` every couple of seconds (playback buffer
 depth, underruns, audio received versus wall time, uplink backlog). Together
 with the ping RTT and the server's own socket-write latency it feeds the
 per-session link view; when `[adaptive_quality]` is enabled the server
-answers with a `quality_update` whenever the fidelity tier changes, carrying
+answers with a `quality_update` whenever the tier changes, carrying
 the current ping bucket and the new tier.
 
 ## The event stream
@@ -277,7 +277,15 @@ To test a stage outside a conversation, see
 - With the `telemetry` feature (default) the worker exports traces over
   OTLP using the exporter's standard environment variables
   (`OTEL_EXPORTER_OTLP_ENDPOINT` and friends). If no collector answers,
-  export is skipped and only local logging runs. Every turn carries an
+  export is skipped and only local logging runs. A serving worker exports
+  one span per session (`session`, with `session_id` and `kind`), per turn
+  (`turn`, with `utterance_id` and `source`), per stage task (`stt_task`,
+  `llm_task`, `tts_task`, with the provider's name), per model chain run
+  (`llm_chain`) and per speech-to-speech connect (`realtime_connect`); the
+  CLI's `batch`, `live` and `text` commands export their own. Spans name
+  their fields and never carry an argument by default (no transcript, prompt
+  or audio), which the workspace rules enforce along with the list of
+  serving-path functions that must be traced. Every turn carries an
   `otel_trace_id` in its record; clients can pass a W3C `traceparent` in
   `configure` options to join their own traces.
 - The orchestrator's `GET /api/v1/metrics` returns latency histograms per

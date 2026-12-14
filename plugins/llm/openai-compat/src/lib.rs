@@ -603,28 +603,33 @@ impl OpenAiCompatProcessor {
         }
     }
 
-    /// Evict the oldest turns so at most `max_turns` user/assistant pairs
-    /// remain. Called once per completed turn, after the assistant
-    /// reply is recorded, so eviction always removes whole pairs. Mirrors
-    /// `ConversationMemoryWrapper` so the cloud and local paths behave
-    /// identically.
+    /// Keep at most `max_turns` user/assistant pairs: past that, trim to
+    /// the newest half in one go.
+    ///
+    /// A server's prompt cache covers the part of the prompt that has not
+    /// changed since the last request. Dropping one turn per turn moves the
+    /// history's beginning every time, so the server reads the whole history
+    /// again on every turn; trimming in batches costs that once per batch.
     fn evict_oldest_turns(history: &mut Vec<ChatMessage>, max_turns: usize) {
-        let max_msgs = max_turns.saturating_mul(2);
-        if history.len() <= max_msgs {
+        if history.len() <= max_turns.saturating_mul(2) {
             return;
         }
-        let excess = history.len() - max_msgs;
-        history.drain(..excess);
-        // Defensive: the retained window must start with a user message so
-        // the alternation sent to the model stays intact. A `while` (not
-        // `if`) because agent-initiated entries (assistant messages with no
-        // preceding user turn, injected system context) mean several
-        // non-user messages can be adjacent at the eviction boundary.
-        while history.first().is_some_and(|m| m.role != "user") {
-            history.remove(0);
-        }
+        let keep = max_turns.div_ceil(2).saturating_mul(2);
+        let cut = history.len().saturating_sub(keep);
+        // The retained window must start with a user message so the
+        // alternation sent to the model stays intact; agent-initiated
+        // entries (assistant messages with no preceding user turn, injected
+        // system context) can sit at the boundary. A window with no user
+        // turn at all is kept as it is rather than emptied.
+        let to_user = history
+            .iter()
+            .skip(cut)
+            .position(|m| m.role == "user")
+            .unwrap_or(0);
+        let evicted = cut + to_user;
+        history.drain(..evicted);
         tracing::debug!(
-            evicted = excess,
+            evicted,
             remaining = history.len(),
             "conversation history window full; evicted oldest turns"
         );

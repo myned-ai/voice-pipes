@@ -19,6 +19,10 @@ adds the admin console and the conventions.
   `llama.cpp` for local GGUF and NeuTTS. Windows: `winget install Kitware.CMake LLVM.LLVM`
   and set `LIBCLANG_PATH`. Linux: `sudo apt install -y cmake clang libclang-dev`.
 - `protoc` is vendored; nothing to install.
+- The Google speech plugin commits its generated client. After editing its
+  `.proto`, rewrite it with `UPDATE_GENERATED=1 cargo test -p
+  voice-pipes-stt-google --features proto-check --test generated_code`; CI
+  fails when the two differ.
 - eSpeak NG for Piper and NeuTTS at runtime.
 - Admin console: Python 3.12 (exactly) and Node 24 or 22.13+; see
   [Admin console › Running it](../guides/admin-console.md#running-it).

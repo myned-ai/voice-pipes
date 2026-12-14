@@ -3,8 +3,9 @@
 ``login`` exists so the browser can obtain the ``vp_admin_ui`` cookie: axios
 sends the bearer header itself, but ``EventSource`` and ``<audio src>``
 cannot set headers, and putting the token in every media URL would leak it
-into access logs.  The cookie carries the same value; the middleware
-(``core/auth.py``) accepts either.
+into access logs.  The cookie is a signed, expiring session derived from the
+token, never the token itself; the middleware (``core/auth.py``) accepts
+either carrier.
 """
 from __future__ import annotations
 
@@ -73,28 +74,23 @@ class HandoffExchangeBody(BaseModel):
     code: str
 
 
-def _cookie_secure(request: Request) -> bool:
-    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
-    return proto.split(",")[0].strip().lower() == "https"
-
-
 def _cookie_samesite(request: Request) -> str:
     # Hugging Face Spaces embeds the app in a cross-site iframe on huggingface.co.
     # Browsers only send cookies inside a cross-site iframe when SameSite=None; Secure.
-    return "none" if _cookie_secure(request) else "lax"
+    return "none" if _auth.cookie_secure(request) else "lax"
 
 
 def _hf_redirect_uri(request: Request) -> str:
     if _auth.SPACE_HOST:
         return f"https://{_auth.SPACE_HOST}/api/v1/auth/hf/callback"
-    scheme = "https" if _cookie_secure(request) else request.url.scheme
+    scheme = "https" if _auth.cookie_secure(request) else request.url.scheme
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
     return f"{scheme}://{host}/api/v1/auth/hf/callback"
 
 
 def _append_partitioned(response: Response, request: Request) -> None:
     """Append CHIPS ``Partitioned`` attribute on HTTPS so cross-site iframes keep the cookie."""
-    if not _cookie_secure(request):
+    if not _auth.cookie_secure(request):
         return
     for i in range(len(response.raw_headers) - 1, -1, -1):
         k, v = response.raw_headers[i]
@@ -111,7 +107,7 @@ def _set_tenant_cookie(response: Response, request: Request, tenant_id: str) -> 
         value=signed,
         httponly=True,
         samesite=_cookie_samesite(request),
-        secure=_cookie_secure(request),
+        secure=_auth.cookie_secure(request),
         max_age=_auth.ADMIN_SESSION_TTL_SECONDS,
         path="/",
     )
@@ -136,7 +132,7 @@ async def auth_check(request: Request):
     """
     if _auth.ADMIN_MULTI_TENANT:
         tenant_id = _auth.tenant_from_scope(request.scope)
-        is_operator = _auth.token_matches(_auth.credential_from_scope(request.scope))
+        is_operator = _auth.operator_from_scope(request.scope)
         data: dict = {
             "auth_required": True,
             "authenticated": tenant_id is not None,
@@ -149,8 +145,7 @@ async def auth_check(request: Request):
             data["hf_oauth_url"] = "/api/v1/auth/hf/login"
         return {"data": data, "error": None}
 
-    presented = _auth.credential_from_scope(request.scope)
-    authenticated = (not _auth.auth_enabled()) or _auth.token_matches(presented)
+    authenticated = (not _auth.auth_enabled()) or _auth.operator_from_scope(request.scope)
     # The worker credential (VP_CLIENT_TOKEN) is not part of the answer for
     # anyone: the Playground reaches workers through /api/v1/playground/ws,
     # which presents it upstream itself.
@@ -161,20 +156,26 @@ async def auth_check(request: Request):
     return {"data": data, "error": None}
 
 
+_RATE_LIMITED = {
+    "data": None,
+    "error": {"code": "RATE_LIMITED", "message": "too many attempts from this address; try again later"},
+}
+
+
 @router.post("/api/v1/auth/login")
 async def auth_login(body: LoginBody, request: Request, response: Response):
+    key = _auth.client_key(request)
+    if _auth.LOGIN_LIMITER.blocked(key):
+        response.status_code = 429
+        response.headers["retry-after"] = str(int(_auth.LOGIN_FAILURE_WINDOW_S))
+        return _RATE_LIMITED
     if _auth.auth_enabled() and not _auth.token_matches(body.token):
+        _auth.LOGIN_LIMITER.record(key)
         response.status_code = 401
         return {"data": None, "error": {"code": "UNAUTHORIZED", "message": "invalid token"}}
+    _auth.LOGIN_LIMITER.clear(key)
     if _auth.auth_enabled():
-        response.set_cookie(
-            key=_auth.COOKIE_NAME,
-            value=body.token,
-            httponly=True,
-            samesite="lax",
-            secure=_cookie_secure(request),
-            path="/",
-        )
+        _auth.set_admin_cookie(response, request)
     return {"data": {"ok": True}, "error": None}
 
 
@@ -184,6 +185,13 @@ async def auth_guest(request: Request, response: Response):
     if not _auth.ADMIN_MULTI_TENANT or not _auth.ADMIN_ALLOW_GUEST:
         raise HTTPException(status_code=403, detail="Guest sessions are disabled")
     existing = _auth.tenant_from_scope(request.scope)
+    if existing is None:
+        key = _auth.client_key(request)
+        if _auth.GUEST_LIMITER.blocked(key):
+            response.status_code = 429
+            response.headers["retry-after"] = str(int(_auth.LOGIN_FAILURE_WINDOW_S))
+            return _RATE_LIMITED
+        _auth.GUEST_LIMITER.record(key)
     tenant_id = existing or f"u-{secrets.token_hex(6)}"
     _set_tenant_cookie(response, request, tenant_id)
     return {"data": {"ok": True, "tenant_id": tenant_id}, "error": None}
@@ -268,7 +276,7 @@ async def auth_hf_login(
         value=state_cookie,
         httponly=True,
         samesite=_cookie_samesite(request),
-        secure=_cookie_secure(request),
+        secure=_auth.cookie_secure(request),
         max_age=600,
         path="/",
     )

@@ -3,6 +3,7 @@
 //! Wires transport sessions into the voice pipeline, providing the
 //! full audio round-trip: client audio -> STT -> LLM -> TTS -> client audio.
 
+mod outcome;
 mod router;
 mod runner;
 mod session_events;

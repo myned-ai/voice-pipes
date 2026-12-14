@@ -1217,23 +1217,30 @@ mod tests {
 
 ### 9.1 Metrics conformance testing
 
-Every provider crate in the workspace must pass metric conformance testing (enforced by workspace rule M5). The `voice-pipes-sdk` crate provides a `testing` feature with dedicated assertion helpers in `voice_pipes_sdk::testing`:
+Every provider crate runs one of the SDK's conformance helpers (workspace rule M5 checks for a call through `voice_pipes_sdk::testing`, and refuses a function of the same name the crate wrote itself). The helpers live behind the SDK's `testing` feature:
 
 ```toml
 [dev-dependencies]
 voice-pipes-sdk = { workspace = true, features = ["testing"] }
 ```
 
-- **STT**: `voice_pipes_sdk::testing::assert_stt_metrics_conformance(run, audio, sample_rate, delay)`
-  Asserts that `InferenceMetrics` is populated on the final result, `effective_latency_ms` is non-zero when work was done, reflects injected delay, and `rtfx` is finite and positive.
-- **TTS**: `voice_pipes_sdk::testing::assert_tts_metrics_conformance(run, consumer_delay)`
-  Asserts that consumer delivery backpressure does not bleed into active synthesis compute time.
-- **LLM**: `voice_pipes_sdk::testing::assert_llm_metrics_conformance(run, prefill_delay)`
-  Asserts that `first_token_ms` is never stamped on empty tokens, reflects prefill delay, and token counts match.
-- **VAD / Turn**: `voice_pipes_sdk::testing::assert_vad_metrics_conformance(speech_dur, total_dur, hangover)`
-  Asserts that speech duration does not exceed total audio duration and hangover is bounded.
-- **S2S**: `voice_pipes_sdk::testing::assert_s2s_metrics_conformance(samples, sample_rate, ttfa)`
-  Asserts that real-time audio sample counts, sample rate, and response timing are non-zero and valid.
+**What a helper proves is exactly what it is handed.** Each helper drives a piece of code from the seam the engine measures at and checks that an injected delay shows up in what it measures. Hand it the real provider against a slow mock server or a slow stub model and it proves the provider's measurement. Hand it a closure that sleeps and sends frames and it proves the closure's arithmetic, which is a smoke test of the helper, not of the plugin. Write the first kind.
+
+| Helper | Drives | Proves |
+|---|---|---|
+| `assert_stt_metrics_conformance(run, audio, sample_rate, delay)` | an STT `transcribe_stream` | `InferenceMetrics` on the final result, `effective_latency_ms` reflects `delay`, `rtfx` finite and positive |
+| `assert_tts_first_frame_conformance(run, consumer_delay, first_frame_delay)` | a TTS `synthesize_stream` | the first frame at the seam arrives no sooner than `first_frame_delay`; consumer wait is reported apart from compute |
+| `assert_llm_metrics_conformance(run, prefill_delay)` | a `process_stream` | `first_token_ms` is on the first non-empty token, reflects `prefill_delay`; a reported `token_count` matches the fragments sent |
+| `assert_vad_backend_conformance(&mut backend, samples, rate, delay)` | a `VadBackend::process_chunk` | the chunk takes at least `delay` (the backend ran its model), `speech_prob` is a probability |
+| `assert_turn_detector_metrics_conformance(&detector, samples, rate, transcript, pause, delay)` | a `TurnDetector::evaluate` | the judgement takes at least `delay`, `confidence` is a probability when present |
+| `assert_codec_roundtrip_conformance(&mut enc, &mut dec, pcm)` | a codec encode and decode | packets out, every sample back, in measurable time |
+| `assert_dialect_mark_conformance(&mut dialect, echo_frame, delay)` | a media-stream dialect's mark and its echo | the echo decodes as the mark's ack and the gap reflects `delay` (the transport's `played_offset_ms` measurement) |
+| `assert_filter_metrics_conformance(compute, injected)` | nothing: checks two durations | `compute` is non-zero and at least `injected` |
+| `assert_s2s_metrics_conformance(samples, rate, ttfa)` | nothing: checks three values | audio was produced at a real rate and not in no time. A protocol adapter has no socket in a unit test; the engine's own tests prove the bridge's time-to-first-audio against a fake protocol |
+
+**Which plugins drive the real provider today:** `stt-whisper` (fake model with an injected delay), `llm-openai-compat`, `tts-openai`, `tts-gemini`, `tts-pocket` (each against a mock server that holds its first byte), `vad-silero`, `turn-smart`, `turn-vap` (each over a stub model that sleeps), `codec-opus` and `transport-twilio` (the real codec and dialect).
+
+**Which still hand the helper a stand-in closure:** `tts-elevenlabs`, `tts-kokoro`, `tts-neutts`, `tts-piper`, `tts-pocket-candle`, `llm-gguf`, `stt-moonshine`, `stt-nemotron35`, `stt-parakeet`, and the three speech-to-speech plugins pass literals to `assert_s2s_metrics_conformance`. These prove the helper's arithmetic and the plugin's intent, not the plugin's measurement. Converting each means a fake model or mock server with an injected delay behind the real provider type, as `stt-whisper` does with `WhisperStt::fake`; it is tracked work, and a new plugin must not add to this list. The engine-level conformance tests (the pipeline's telescoping stage spans, the gRPC clients, the realtime bridge) drive real engine code against slow fakes and are unaffected.
 
 ---
 

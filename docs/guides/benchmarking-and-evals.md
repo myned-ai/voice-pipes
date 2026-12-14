@@ -75,7 +75,7 @@ That's it. Read on for customization, advanced modes, and the full API.
 | **Variant** | A frozen pipeline configuration (TOML snapshot + SHA-256 hash). Dispatch tags route the variant to the correct worker at runtime. |
 | **Test Suite** | A reusable collection of scenarios. Suites can be shared across experiments. |
 | **Scenario** | A single test input - either an `audio_file` (WAV replayed through the pipeline) or a `text_prompt` (bypasses STT). Optionally includes expected outcomes for automated scoring. |
-| **Repetition** | Each scenario runs N times per variant. Metrics are aggregated across repetitions. |
+| **Repetition** | `audio_file` and `text_prompt` scenarios run N times per variant, and every entry of a `tts_only_corpus` is spoken N times; metrics are aggregated across repetitions. `conversation`, `barge_in`, `tool_wait`, `synthetic_caller` and `gym_task` scenarios run once whatever the count. |
 | **Tag dispatch** | Workers register with tags (e.g. `variant:openai`). The runner finds the least-loaded worker whose tags are a superset of the variant's required tags. |
 
 ### Status Lifecycle
@@ -396,9 +396,10 @@ curl -X DELETE http://localhost:9090/api/v1/benchmark/suites/{suite_id}
 |------|--------|-------------|
 | `audio_file` | `path` (string) | Path to a WAV file (16 kHz mono recommended). Replayed through the full pipeline. |
 | `text_prompt` | `text` (string) | Text injected directly, bypassing VAD and STT. Useful for testing LLM + TTS in isolation. |
-| `tts_only_corpus` | `entries[]` of `{ id, text, language?, bucket, class }` | Each entry is synthesized directly by the variant's TTS provider (no STT, no LLM) over one shared session. Per-entry TTFB / synthesis time / RTF, the produced WAV (playable in the UI), and **speech stats**: `peak_amplitude` and `speech_ratio` (share of 100 ms windows with speech energy). An entry with audio but no speech is flagged `silent` and fails the scenario — this is how a sampling TTS that runs to its length cap in silence (seen with a fine-tuned Pocket-TTS checkpoint) shows up as a number instead of a listener's impression. `bucket` ∈ `short`/`medium`/`long`, `class` ∈ `plain`/`numerics`/`punctuation`/`mixed`. Repeat a sentence as several entries to measure its failure rate. |
+| `tts_only_corpus` | `entries[]` of `{ id, text, language?, bucket, class }` | Each entry is synthesized directly by the variant's TTS provider (no STT, no LLM) over one shared session. Per-entry TTFB / synthesis time / RTF, the produced WAV (playable in the UI), and **speech stats**: `peak_amplitude` and `speech_ratio` (share of 100 ms windows with speech energy). An entry with audio but no speech is flagged `silent` and fails the scenario — this is how a sampling TTS that runs to its length cap in silence (seen with a fine-tuned Pocket-TTS checkpoint) shows up as a number instead of a listener's impression. `bucket` ∈ `short`/`medium`/`long`, `class` ∈ `plain`/`numerics`/`punctuation`/`mixed`. With `repetitions` above 1 the whole corpus is spoken that many times in the same session, and every take is its own row (`num-01`, `num-01-take2`, ...) with its own WAV, score and review; raise it to measure a sentence's failure rate. |
 | `conversation` | `turns[]` of `{ id, input, expected?, expect_followups?, followup_timeout_ms? }` | Multi-turn scripted conversation over a single WebSocket session so server-side history is preserved. Each turn's `input` is `{ "type": "audio", "path": "..." }` or `{ "type": "text", "text": "..." }`. See [`conversation-basic.json`](../../voice-pipes-bench/examples/benchmark/conversation-basic.json). |
-| `barge_in` | `initial`, `interrupt: { mode, fire_on }`, `follow_up?` | Speaks an `initial` turn, fires an interrupt when `fire_on` triggers (`tts_started`, `first_audio`, or `{ "kind": "playback_offset", "offset_ms": N }`), and optionally sends a `follow_up` turn to verify recovery. `interrupt.mode` supports `client_cancel`, `{ "kind": "inject_audio", "path": "..." }`, and `{ "kind": "inject_text", "text": "..." }`. See [`barge-in-cancel.json`](../../voice-pipes-bench/examples/benchmark/barge-in-cancel.json) and [`barge-in-inject-audio.json`](../../voice-pipes-bench/examples/benchmark/barge-in-inject-audio.json). |
+| `barge_in` | `initial`, `interrupt: { mode, fire_on }`, `follow_up?` | Speaks an `initial` turn, fires an interrupt when `fire_on` triggers (`tts_started`, `first_audio`, or `{ "kind": "playback_offset", "offset_ms": N }`), and optionally sends a `follow_up` turn to verify recovery. `interrupt.mode` supports `client_cancel`, `{ "kind": "inject_audio", "path": "..." }` (a 16 kHz mono WAV inside the orchestrator's working directory, or a built-in clip such as `builtin:stop`), and `{ "kind": "inject_text", "text": "..." }`. What the agent says to the interrupting words is the turn `interrupt-reply`; a `follow_up` is sent once that has played out. See [Interruption reactions](#interruption-reactions), [`barge-in-cancel.json`](../../voice-pipes-bench/examples/benchmark/barge-in-cancel.json) and [`barge-in-inject-audio.json`](../../voice-pipes-bench/examples/benchmark/barge-in-inject-audio.json). |
+| `tool_wait` | `request`, `tool: { name, description, parameters?, delay_ms, result, speak_on_result? }`, `during_wait?: { at_ms, input }` | Sends the `request` turn with `tool` declared as a client tool, answers the agent's `trigger_action` with `result` after `delay_ms`, and listens throughout. `during_wait` has the caller say something `at_ms` after the call: typed text, or a clip spoken as live microphone audio (`builtin:<name>` or a WAV). See [Slow tasks](#slow-tasks) and [`slow-tasks.json`](../../voice-pipes-bench/examples/benchmark/slow-tasks.json). |
 | `synthetic_caller` | `config: { caller, persona, persona_template?, stop, barge_in?, bridge? }` | Drives a multi-turn free-form conversation using an AI caller (`mock`, `openai_realtime`, or `gemini_live`) until `stop` conditions (`max_turns`, `max_duration_s`, `max_caller_silence_s`) fire. See [Synthetic Caller](#synthetic-caller-s2s-multi-turn). |
 
 #### Expected Outcomes (all optional)
@@ -417,11 +418,109 @@ curl -X DELETE http://localhost:9090/api/v1/benchmark/suites/{suite_id}
 | `interruption_trigger` | `barge_in` | `string` | Expected trigger: `server_vad`, `client_cancel`, `early_barge`, or `any` |
 | `max_barge_in_rtt_ms` | `barge_in` | `u64` | Max acceptable ms from firing the interrupt to receiving `Interrupted` |
 | `max_recovery_ms` | `barge_in` | `u64` | Max acceptable ms from `Interrupted` until the pipeline returns to `Listening` |
+| `max_tts_overrun_ms` | `barge_in` | `u64` | Max acceptable ms of agent audio received between firing the interrupt and the interruption reaching the client |
+| `after_interrupt` | `barge_in` | `string[]` | What the agent may do with its unfinished reply: any of `kept_talking`, `repeated`, `continued`, `answered`, `dropped`, `silent`. See [Interruption reactions](#interruption-reactions) |
+| `initial_reply` | `barge_in` | `string` | The text the initial prompt makes the agent say, so that `continued` is recognised past the captions the client had received |
+| `follow_up_must_not_mention` | `barge_in` | `string[]` | Substrings that may not appear in what the agent says after the interruption |
 | `follow_up_must_complete` | `barge_in` | `bool` | When `follow_up` (or voice interrupt reply) is present, it must reach `TurnCompleted` |
+| `first_phrase_within_ms` | `tool_wait` | `u64` | The caller must hear the agent within this of the request: a reply before the call, a waiting phrase or the result itself |
+| `max_silence_ms` | `tool_wait` | `u64` | Longest stretch without agent audio between the request and the spoken result (or the result being sent when it is not spoken) |
+| `no_wait_phrase` | `tool_wait` | `bool` | Nothing may be said between the call and the result: a quick tool needs no "one moment" |
+| `result_spoken` | `tool_wait` | `bool` | The agent must (`true`) or must not (`false`) speak after the result arrives |
+| `must_not_say` | `tool_wait` | `string[]` | Substrings that may not appear in anything the agent said (case-insensitive) |
 | `min_completed_turns` | `synthetic_caller` | `u32` | Minimum completed pipeline turns required before stop condition fires |
-| `pipeline_must_say` | `synthetic_caller` | `string[]` | Substrings that must appear in at least one pipeline turn (case-insensitive) |
+| `pipeline_must_say` | `synthetic_caller`, `barge_in`, `tool_wait` | `string[]` | Substrings that must appear in at least one pipeline turn (case-insensitive) |
 | `max_pipeline_turn_latency_ms` | `synthetic_caller` | `u64` | Per-pipeline-turn E2E latency cap |
 | `max_barge_in_failure_rate` | `synthetic_caller` | `f64` | Maximum fraction (`0.0..=1.0`) of failed forced barge-in attempts |
+
+A cap whose value was not measured fails with `not measured`, and so does a
+`barge_in` scenario whose agent was no longer speaking when the interrupt fired.
+
+#### Interruption reactions
+
+[`interruption-reactions.json`](../../voice-pipes-bench/examples/benchmark/interruption-reactions.json)
+(template "Interruption reactions" in the admin) has the agent recite the months
+and cuts in seven ways:
+
+| Caller | Clip | The agent should |
+|---|---|---|
+| "mm-hmm" | `builtin:mm-hmm` | keep talking, or go on where it was cut |
+| a knock | `builtin:knock` | keep talking, or go on where it was cut |
+| "stop" | `builtin:stop` | stop, and not return to the list |
+| "no, sorry, I meant the days of the week" | `builtin:days-instead` | answer the correction |
+| "what is the capital of France?" | `builtin:capital-of-france` | answer the question |
+| "sorry, go on" | `builtin:go-on` | go on where it was cut, without repeating |
+| "can you repeat that?" | `builtin:repeat-that` | say the part again |
+
+The clips are built in, so no files are needed. The worker needs
+`[barge_in] enabled = true` and a speech-to-text provider.
+
+The client plays the agent's audio at real time and reports how much was heard,
+as a browser does. Each result carries:
+
+| Field | Meaning |
+|---|---|
+| `fired_while_speaking` | Whether the agent was audible when the interrupt fired |
+| `barge_in_rtt_ms` | Firing the interrupt (for a clip: its first frame) to the interruption reaching the client. With a clip this includes the time the pipeline needs to notice speech |
+| `heard_ms` | Reply audio the client had played at that moment |
+| `heard_text` | The part of the reply the engine kept in the conversation as heard |
+| `recovery_ms` | Interruption to `listening`. Null when the pipeline went straight to the next turn, as it may for typed text |
+| `reaction` | What the agent did with the old reply |
+
+`reaction` comes from runs of words the new reply shares with the heard part
+(`repeated`) or the unheard part (`continued`). Without such a run it is
+`answered` when the reply holds every `pipeline_must_say`, and `dropped`
+otherwise. `unclear` means shared words but no run: start the orchestrator with
+`--reaction-judge-config <pipeline.toml>` to let that config's language model
+decide, which sets `reaction_judged`. A reaction is null when it cannot be told:
+when the agent spoke but no text of it arrived, or the engine reported no heard
+text, as with `inject_text`.
+
+One run is one sample. A language model may go on after "sorry, go on" in one
+run and start over in the next, so run the suite several times before judging it.
+
+#### Slow tasks
+
+[`slow-tasks.json`](../../voice-pipes-bench/examples/benchmark/slow-tasks.json)
+(template "Slow tasks" in the admin) asks the agent to look up an order. The
+benchmark is the client: it declares a `lookup_order` client tool, lets the
+agent call it, and holds the result for the scenario's `delay_ms`, listening
+all the while. Six scenarios:
+
+| Scenario | The tool takes | Meanwhile the caller | Passes when |
+|---|---|---|---|
+| `slow-lookup` | 6 s | waits | something is heard within 5 s of the request, no silence over 5 s, the result is spoken and names "tomorrow" |
+| `very-slow-lookup` | 15 s | waits | as above, with no silence over 8 s: a second waiting phrase is needed |
+| `quick-lookup` | 0.3 s | waits | nothing is said between the call and the result (`no_wait_phrase`) |
+| `still-there` | 9 s | asks "are you still there?" after 4.5 s | the agent answers, no silence over 5 s, and the result follows |
+| `never-mind` | 9 s | calls it off after 4.5 s | the result is not announced (`result_spoken: false`) |
+| `other-question` | 9 s | asks the capital of France after 4.5 s | the agent says "Paris", then the result |
+
+The worker needs a language model that does function calling (see
+[Tool calling](tool-calling.md#engine-notes)). What fills the silence is the
+agent's business, or the engine's: with
+[`[agent.tool_wait]`](../reference/config.md#agent) set, the engine speaks the
+configured phrases itself when a call is in flight and the agent has gone quiet.
+Run the suite with and without it to see what the model does on its own.
+
+Each result carries, in milliseconds since the request was sent:
+
+| Field | Meaning |
+|---|---|
+| `tool_called`, `called_at_ms`, `other_tool` | Whether and when the agent called the declared tool; the name of another tool it called instead |
+| `heard_while_waiting[]` | Everything the agent said before the result went out: `at_ms`, `text`, `duration_ms`. A "let me check" before the call, waiting phrases, and the answer to whatever the caller said meanwhile |
+| `first_heard_ms` | The first agent audio |
+| `longest_silence_ms` | The longest stretch without agent audio playing, from the request to the spoken result (or to the result being sent when it is not spoken) |
+| `result_sent_at_ms` | When the benchmark sent the result (`called_at_ms` + `delay_ms`, as near as the socket allows) |
+| `result_spoken`, `result_heard_ms`, `result_text` | Whether the agent spoke after the result, how long after, and what it said |
+| `interjected_at_ms` | When the caller's words during the wait went out |
+
+Playback is modelled as a browser does it: audio plays at real time from the
+moment it arrives, and every utterance is reported played out, so the engine
+goes idle between phrases as it would with a real client. On the worker, each
+engine phrase is a `tool_wait_phrase` event and the `client_tool_result` event
+carries `since_call_ms` and `wait_phrases` (see the
+[metrics glossary](../reference/metrics-glossary.md#client-tool-waits)).
 
 ### Experiments
 

@@ -41,7 +41,7 @@ All sections reject unknown keys except the open option maps noted.
 | `[vad]` | table | — | |
 | `[turn_detection]` | table | — | |
 | `[barge_in]` | table | enabled | |
-| `[adaptive_quality]` | table | disabled | Network-aware fidelity tiers (`serve` only) |
+| `[adaptive_quality]` | table | disabled | Link-quality tiers reported to the client (`serve` only) |
 | `[grading]` | table | built-in defaults | Per-pipeline session SLA targets and latency bands |
 | `[transport]` | table | disabled | WebSocket server (`serve` only) |
 | `[[audio_filter]]` | array | `[]` | Ingress audio filters (pre-VAD, pre-STT noise suppression) |
@@ -131,7 +131,7 @@ Network keys of `type = "openai-compat"` (the full list is in the
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `timeout_secs` | int | `30` | Longest wait for the next byte from the server (response headers, then each streamed chunk); not a whole-request budget. Minimum 1. TCP connect has a fixed 5 s budget |
+| `timeout_secs` | int | `30` | Longest wait for the response headers, then for each chunk of the reply; keep-alives do not extend it. Not a whole-request budget. Minimum 1. TCP connect has a fixed 5 s budget |
 | `max_retries` | int | `2` | Retries on 5xx, 429 and timeouts, 500 ms doubling back-off capped at 8 s per wait. Clamped to 5 |
 
 ## `[realtime_provider]`
@@ -260,8 +260,10 @@ and the tier thresholds ordered `reduced < minimal < critical` when enabled;
 `energy_threshold` in `[0, 10000]`, `speech_prob` in `[0, 1]`; `vad.min_speech_ms > 0`,
 `vad.neg_threshold` in `[0, 1]`; `pool_size >= 1` on any STT or TTS provider;
 at most 16 `[[text_processor]]`, 16 `[[audio_post_processor]]` and 64
-`[[client_tool]]` entries; `instructions`, `system_prompt` and `idle_message`
-at most 32 KB (use `knowledge_base_path` for long material).
+`[[client_tool]]` entries; `instructions`, `system_prompt`, `idle_message` and
+each `agent.tool_wait.phrases` entry at most 32 KB (use `knowledge_base_path`
+for long material); `agent.tool_wait.after_ms > 0`, `repeat_ms > 0` when set,
+and at least one non-blank phrase.
 
 Outbound audio on the WebSocket transport is paced, not configurable: the
 first 500 ms of each utterance goes out immediately, the rest at 1.5× real
@@ -272,7 +274,8 @@ queued.
 ## `[adaptive_quality]`
 
 Off by default. When disabled the controller still publishes what it sees,
-but the session's fidelity tier stays `full`.
+but the session's tier stays `full`. The tier is sent to the client as
+`quality_update`; it does not change what the server sends.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
@@ -293,8 +296,7 @@ Multiple filters execute in configured array order.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `provider` | string | required | Factory name or alias (e.g. `"deepfilter"`, `"deepfilternet3"`) |
-| `model` | path | — | ONNX model path when using model-based filter; omitted runs pure-Rust DSP |
+| `provider` | string | required | Factory name (`"deepfilter"`: the pure-Rust ERB Wiener filter; it has no model file) |
 | `attenuation_limit_db` | float | `30.0` | Maximum attenuation floor in dB (`0.0..=100.0`) |
 
 ## `[[audio_post_processor]]`
@@ -329,6 +331,28 @@ Multiple filters execute in configured array order.
 | `idle_timeout_ms` | integer | — (disabled) | Silence before an idle prompt |
 | `idle_max_prompts` | integer | `2` | Per silence stretch |
 | `idle_message` | string | `"Are you still there?"` | |
+| `greeting` | string | — | Spoken as soon as a client connects |
+| `[agent.tool_wait]` | table | — (off) | What the engine says while a client tool call runs and the agent is quiet; see below |
+
+### `[agent.tool_wait]`
+
+On a classic session the engine knows when a client tool call is in flight
+(`trigger_action` sent, no `client_tool_result` yet). With this table set, it
+speaks `phrases[0]` after `after_ms` of silence during such a call, the next
+phrase after each further `repeat_ms`, and stops when the phrases run out or
+the result arrives. The silence is counted from the call going out, or from the
+agent last finishing speaking; while the agent or the engine speaks, the
+countdown is held. The idle prompt (`idle_timeout_ms`) is held back for as long
+as a call is in flight, whether or not this table is set: the caller is waiting
+on us. Each phrase is recorded as a `tool_wait_phrase` audit event. Realtime
+and gRPC-agent sessions are not covered: there the model or the agent phrases
+the wait (see [Tool calling](../guides/tool-calling.md#filling-the-wait)).
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `after_ms` | integer | required | `> 0`. Silence before the first phrase |
+| `repeat_ms` | integer | — (first phrase only) | `> 0`. Silence between phrases |
+| `phrases` | string[] | `["One moment, please."]` | Spoken in order, one per deadline; the count caps the phrases per wait. Each at most 32 KB and not blank |
 
 ## `[grading]`
 

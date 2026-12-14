@@ -153,6 +153,27 @@ async fn mock_sidecar(
     (format!("http://{addr}"), hits)
 }
 
+/// A sidecar that holds its reply for `delay` before answering.
+async fn slow_sidecar(body: Vec<u8>, delay: std::time::Duration) -> String {
+    use axum::{Router, routing::post};
+    let app = Router::new().route(
+        "/tts",
+        post(move || {
+            let body = body.clone();
+            async move {
+                tokio::time::sleep(delay).await;
+                ([("content-type", "audio/wav")], body)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    format!("http://{addr}")
+}
+
 fn wav(samples: &[i16]) -> Vec<u8> {
     let mut out = make_wav_header((samples.len() * 2) as u32);
     for s in samples {
@@ -427,29 +448,29 @@ fn every_documented_option_is_accepted() {
     }
 }
 
+/// The real provider against a sidecar that holds its reply for 80 ms:
+/// the first frame at the seam arrives no sooner than that.
 #[tokio::test]
 async fn metric_conformance() {
-    let run = |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::AudioFrame>,
-               _cancel: tokio_util::sync::CancellationToken| async move {
-        for _ in 0..2 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            tx.send(voice_pipes_sdk::AudioFrame {
-                samples: vec![0; 320],
-                sample_rate: 16_000,
-                channels: 1,
-            })
+    let delay = std::time::Duration::from_millis(80);
+    let endpoint = slow_sidecar(wav(&speech(0.5)), delay).await;
+    let tts = provider_for(&endpoint, &[]);
+    let run = move |tx: tokio::sync::mpsc::Sender<voice_pipes_sdk::AudioFrame>,
+                    cancel: tokio_util::sync::CancellationToken| async move {
+        tts.synthesize_stream(voice_pipes_sdk::SynthesisRequest::new("hello"), tx, cancel)
             .await
-            .unwrap();
-        }
-        Ok(())
     };
 
-    let res = voice_pipes_sdk::testing::assert_tts_metrics_conformance(
+    let measured = voice_pipes_sdk::testing::assert_tts_first_frame_conformance(
         run,
         std::time::Duration::from_millis(15),
+        delay,
     )
-    .await;
-    assert!(res.is_ok(), "{res:?}");
+    .await
+    .expect("the provider's first frame reflects the sidecar's delay");
+    assert!(
+        measured.time_to_first_frame >= delay.saturating_sub(std::time::Duration::from_millis(15))
+    );
 }
 
 #[tokio::test]

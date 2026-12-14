@@ -175,3 +175,53 @@ async fn expired_tail_is_not_a_barge_in() {
 }
 
 // ── Honest S2S latency anchors ──
+
+/// The client's `last_played_text` cannot overrule the engine's alignment:
+/// the truncated text the history keeps is what the engine says had played
+/// by the reported offset, not the words the client sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn playback_report_text_from_the_client_does_not_overrule_the_alignment() {
+    let server = MockServer::start(vec![]).await;
+    let proto: Box<dyn RealtimeProtocol> = Box::new(MockRealtimeProtocol::new(server.url()));
+    let mut client = RealtimeClient::connect(proto, 16_000)
+        .await
+        .expect("connect");
+    let (out_tx, mut out_rx) = mpsc::channel(100);
+    let (pe_tx, _) = broadcast::channel(100);
+    let suppress = SuppressGate::new(Arc::new(AtomicBool::new(false)));
+    let mut s = CtxState::new();
+    s.pending_interruption = Some(super::super::turn::PendingInterruption {
+        utterance_id: 7,
+        full_text: "hello world".to_string(),
+        text_timeline: vec![(0, 11)],
+        audio_emitted_ms: 3_000,
+        item_id: Some("item-1".to_string()),
+        start_audio_ms: 0,
+        aligned_words: Vec::new(),
+        snapshot: crate::pipeline::TurnMetricsSnapshot::default(),
+        user_transcript: None,
+    });
+
+    {
+        let mut ctx = agent_test_ctx!(s, client, out_tx, pe_tx, suppress);
+        ctx.handle_client_playback_report(7, 3_000, Some("I promised you a refund".to_string()))
+            .await
+            .unwrap();
+    };
+
+    let mut final_text = None;
+    while let Ok(msg) = out_rx.try_recv() {
+        if let ServerMessage::Control(ServerControl::TextTruncated {
+            utterance_id: 7,
+            final_text: text,
+        }) = msg
+        {
+            final_text = Some(text);
+        }
+    }
+    assert_eq!(
+        final_text.as_deref(),
+        Some("hello world"),
+        "the whole reply had played, so the whole reply is kept, whatever the client claims"
+    );
+}

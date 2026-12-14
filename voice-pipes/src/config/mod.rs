@@ -36,8 +36,8 @@ pub use types::{
     ConfigErrorKind, DEFAULT_OUTPUT_EMIT_RATE, DEFAULT_VAD_NEG_THRESHOLD, DEFAULT_VAD_PRE_ROLL_MS,
     EndpointObserverConfig, LogFormat, OutputChunkingConfig, OutputConfig, PipelineConfig,
     PipelineSettings, PostProcessorMode, RealtimeProviderConfig, SpeculativeConfig, SttConfig,
-    TextChunkingConfig, TextProcessorConfig, TransportConfig, TtsConfig, TurnDetectionConfig,
-    VadSettings,
+    TextChunkingConfig, TextProcessorConfig, ToolWaitSettings, TransportConfig, TtsConfig,
+    TurnDetectionConfig, VadSettings,
 };
 pub use validate::validate;
 

@@ -362,7 +362,7 @@ fn fixtures_parse_barge_in_inject_audio() {
     match &suite.scenarios[0].input {
         ScenarioInput::BargeIn { interrupt, .. } => match &interrupt.mode {
             crate::types::InterruptMode::InjectAudio { path } => {
-                assert!(path.to_string_lossy().ends_with(".wav"));
+                assert_eq!(path.to_string_lossy(), "builtin:stop");
             }
             other => panic!("expected inject_audio, got {other:?}"),
         },

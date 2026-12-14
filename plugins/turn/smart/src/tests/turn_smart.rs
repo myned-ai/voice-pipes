@@ -603,12 +603,24 @@ fn a_window_longer_than_the_model_reads_is_refused() {
     );
 }
 
-#[test]
-fn metric_conformance() {
-    let res = voice_pipes_sdk::testing::assert_vad_metrics_conformance(
-        std::time::Duration::from_millis(500),
-        std::time::Duration::from_millis(1000),
-        std::time::Duration::from_millis(150),
-    );
-    assert!(res.is_ok(), "{res:?}");
+/// The real detector over a model that takes 40 ms: judging a long pause
+/// over a second of audio is seen to take that long, and the confidence it
+/// gives is the model's probability.
+#[tokio::test]
+async fn metric_conformance() {
+    let delay = Duration::from_millis(40);
+    let (detector, calls) = stub_detector(40, 0.9);
+    let second_of_speech = vec![1000_i16; 16_000];
+    let signal = voice_pipes_sdk::testing::assert_turn_detector_metrics_conformance(
+        &detector,
+        &second_of_speech,
+        16_000,
+        &result("hello"),
+        LONG_PAUSE,
+        delay,
+    )
+    .await
+    .expect("the detector's model run shows in its timing");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the model was asked once");
+    assert_eq!(signal.confidence, Some(0.9));
 }

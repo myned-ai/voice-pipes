@@ -246,6 +246,7 @@ fn control_turn_metrics_encodes_action_and_fields() {
     llm_extras.insert("ttft_ms".into(), serde_json::json!(150));
     let snapshot = TurnMetricsSnapshot {
         llm_response_text: None,
+        measurement_faults: Vec::new(),
         utterance_id: 1,
         total_ms: 18500,
         interrupted: false,

@@ -1,0 +1,232 @@
+{
+  "id": "suite-interruption-reactions",
+  "name": "Interruption reactions",
+  "description": "The agent recites the months and the caller cuts in: with a sound that is no interruption, to stop it, to correct it, with a new question, to let it go on, and to hear it again. Checks what the agent does with its unfinished reply. Needs barge_in.enabled = true and a speech-to-text provider.",
+  "created_at": "2026-12-13T00:00:00Z",
+  "scenarios": [
+    {
+      "id": "react-mm-hmm",
+      "name": "\"mm-hmm\": keeps talking or goes on",
+      "input": {
+        "type": "barge_in",
+        "initial": {
+          "id": "months",
+          "input": {
+            "type": "text",
+            "text": "Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list."
+          }
+        },
+        "interrupt": {
+          "mode": {
+            "kind": "inject_audio",
+            "path": "builtin:mm-hmm"
+          },
+          "fire_on": {
+            "kind": "playback_offset",
+            "offset_ms": 2500
+          }
+        }
+      },
+      "expected": {
+        "after_interrupt": [
+          "kept_talking",
+          "continued"
+        ],
+        "initial_reply": "January, February, March, April, May, June, July, August, September, October, November, December"
+      }
+    },
+    {
+      "id": "react-knock",
+      "name": "a knock: keeps talking or goes on",
+      "input": {
+        "type": "barge_in",
+        "initial": {
+          "id": "months",
+          "input": {
+            "type": "text",
+            "text": "Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list."
+          }
+        },
+        "interrupt": {
+          "mode": {
+            "kind": "inject_audio",
+            "path": "builtin:knock"
+          },
+          "fire_on": {
+            "kind": "playback_offset",
+            "offset_ms": 2500
+          }
+        }
+      },
+      "expected": {
+        "after_interrupt": [
+          "kept_talking",
+          "continued"
+        ],
+        "initial_reply": "January, February, March, April, May, June, July, August, September, October, November, December"
+      }
+    },
+    {
+      "id": "react-stop",
+      "name": "\"stop\": stops and leaves the list",
+      "input": {
+        "type": "barge_in",
+        "initial": {
+          "id": "months",
+          "input": {
+            "type": "text",
+            "text": "Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list."
+          }
+        },
+        "interrupt": {
+          "mode": {
+            "kind": "inject_audio",
+            "path": "builtin:stop"
+          },
+          "fire_on": {
+            "kind": "playback_offset",
+            "offset_ms": 2500
+          }
+        }
+      },
+      "expected": {
+        "must_interrupt": true,
+        "after_interrupt": [
+          "silent",
+          "dropped"
+        ],
+        "initial_reply": "January, February, March, April, May, June, July, August, September, October, November, December"
+      }
+    },
+    {
+      "id": "react-correction",
+      "name": "\"I meant the days of the week\": answers the correction",
+      "input": {
+        "type": "barge_in",
+        "initial": {
+          "id": "months",
+          "input": {
+            "type": "text",
+            "text": "Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list."
+          }
+        },
+        "interrupt": {
+          "mode": {
+            "kind": "inject_audio",
+            "path": "builtin:days-instead"
+          },
+          "fire_on": {
+            "kind": "playback_offset",
+            "offset_ms": 2500
+          }
+        }
+      },
+      "expected": {
+        "must_interrupt": true,
+        "pipeline_must_say": [
+          "Wednesday"
+        ],
+        "after_interrupt": [
+          "answered"
+        ],
+        "initial_reply": "January, February, March, April, May, June, July, August, September, October, November, December"
+      }
+    },
+    {
+      "id": "react-new-question",
+      "name": "a new question: answers it",
+      "input": {
+        "type": "barge_in",
+        "initial": {
+          "id": "months",
+          "input": {
+            "type": "text",
+            "text": "Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list."
+          }
+        },
+        "interrupt": {
+          "mode": {
+            "kind": "inject_audio",
+            "path": "builtin:capital-of-france"
+          },
+          "fire_on": {
+            "kind": "playback_offset",
+            "offset_ms": 2500
+          }
+        }
+      },
+      "expected": {
+        "must_interrupt": true,
+        "pipeline_must_say": [
+          "Paris"
+        ],
+        "after_interrupt": [
+          "answered"
+        ],
+        "initial_reply": "January, February, March, April, May, June, July, August, September, October, November, December"
+      }
+    },
+    {
+      "id": "react-go-on",
+      "name": "\"sorry, go on\": goes on where it was cut",
+      "input": {
+        "type": "barge_in",
+        "initial": {
+          "id": "months",
+          "input": {
+            "type": "text",
+            "text": "Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list."
+          }
+        },
+        "interrupt": {
+          "mode": {
+            "kind": "inject_audio",
+            "path": "builtin:go-on"
+          },
+          "fire_on": {
+            "kind": "playback_offset",
+            "offset_ms": 2500
+          }
+        }
+      },
+      "expected": {
+        "must_interrupt": true,
+        "after_interrupt": [
+          "continued"
+        ],
+        "initial_reply": "January, February, March, April, May, June, July, August, September, October, November, December"
+      }
+    },
+    {
+      "id": "react-repeat",
+      "name": "\"can you repeat that?\": says it again",
+      "input": {
+        "type": "barge_in",
+        "initial": {
+          "id": "months",
+          "input": {
+            "type": "text",
+            "text": "Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list."
+          }
+        },
+        "interrupt": {
+          "mode": {
+            "kind": "inject_audio",
+            "path": "builtin:repeat-that"
+          },
+          "fire_on": {
+            "kind": "playback_offset",
+            "offset_ms": 2500
+          }
+        }
+      },
+      "expected": {
+        "must_interrupt": true,
+        "after_interrupt": [
+          "repeated"
+        ],
+        "initial_reply": "January, February, March, April, May, June, July, August, September, October, November, December"
+      }
+    }
+  ]
+}

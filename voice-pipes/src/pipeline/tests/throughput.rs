@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Duration;
 
 #[test]
 fn output_rtf_and_overhead_math() {
@@ -116,4 +115,45 @@ fn descriptors_carry_health_semantics() {
         .find(|f| f.key == "budget_ratio")
         .unwrap();
     assert_eq!(ratio.health.as_ref().unwrap().budget, Some(0.8));
+}
+
+/// Piper's shape: 22.05 kHz audio in chunks that do not end on a whole
+/// millisecond. The total is the audio's length, not each chunk rounded
+/// down and added up (which read 1,318 ms for 1,323 ms of speech).
+#[test]
+fn output_audio_is_the_real_length_when_chunks_end_mid_millisecond() {
+    let mut o = OutputThroughput::default();
+    // 29 chunks of 1,000 samples + one of 183 = 29,183 samples = 1,323.49 ms.
+    for _ in 0..29 {
+        o.on_source_frames(1000, 22_050);
+    }
+    o.on_source_frames(183, 22_050);
+    o.on_emit();
+    assert_eq!(o.audio_ms(), 29_183 * 1000 / 22_050);
+    assert_eq!(o.audio_ms(), 1323);
+    let c = o.finish().expect("audio was received");
+    assert_eq!(c.extras["audio_output_ms"], 1323);
+}
+
+#[test]
+fn output_frames_without_audio_or_rate_count_nothing() {
+    let mut o = OutputThroughput::default();
+    o.on_source_frames(0, 22_050);
+    o.on_source_frames(480, 0);
+    assert!(o.finish().is_none());
+    assert!(o.first_source_instant().is_none());
+}
+
+/// 1,024 samples at 22.05 kHz is 46.44 ms. A processor that takes 46 ms a
+/// chunk keeps up (ratio 0.99); with each chunk rounded down to 46 ms it read
+/// as exactly on budget.
+#[test]
+fn chain_budget_is_taken_against_the_chunks_real_length() {
+    let mut s = ChainStats::default();
+    let chunk = Duration::from_nanos(1024 * 1_000_000_000 / 22_050);
+    for _ in 0..20 {
+        assert!(s.record_audio("grpc", 46, chunk, CallOutcome::Ok).is_none());
+    }
+    let comps = s.components();
+    assert_eq!(comps[0].extras["budget_ratio"], 0.99);
 }

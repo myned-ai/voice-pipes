@@ -422,6 +422,19 @@ impl ClientToolCalls {
         self.map.is_empty()
     }
 
+    /// Whether an unexpired call is still awaiting its result. Evicts the
+    /// expired first, so a client that never answers does not hold a
+    /// session's waiting phrases or idle prompt for ever.
+    pub fn in_flight(&mut self) -> bool {
+        self.evict_expired();
+        !self.map.is_empty()
+    }
+
+    /// The calls awaiting a result, in no particular order.
+    pub fn in_flight_calls(&self) -> impl Iterator<Item = (&str, &ClientCallMeta)> {
+        self.map.iter().map(|(id, meta)| (id.as_str(), meta))
+    }
+
     /// Whether an unexpired in-flight call will be spoken about once its
     /// result arrives (`speak_on_result`).
     pub fn any_spoken_pending(&self) -> bool {
@@ -512,7 +525,10 @@ pub fn call_audit_payload(
 /// `spoken` is the final speech decision; `speak_requested` is the
 /// client's own opt-in flag — kept separate so the session-details
 /// view can attribute speech to the tool's `speak_on_result` policy
-/// vs. an explicit client request.
+/// vs. an explicit client request. `since_call_ms` is how long after
+/// the `trigger_action` went out this result (or interim ack) came in,
+/// `null` for an id the engine no longer knows; `wait_phrases` is how
+/// many `[agent.tool_wait]` phrases the engine had spoken by then.
 pub fn result_audit_payload(
     call_id: &str,
     name: Option<&str>,
@@ -520,6 +536,8 @@ pub fn result_audit_payload(
     result: Option<&serde_json::Value>,
     spoken: bool,
     speak_requested: bool,
+    since_call_ms: Option<u64>,
+    wait_phrases: u32,
 ) -> serde_json::Value {
     serde_json::json!({
         "call_id": call_id,
@@ -528,6 +546,8 @@ pub fn result_audit_payload(
         "result": result,
         "spoken": spoken,
         "speak_requested": speak_requested,
+        "since_call_ms": since_call_ms,
+        "wait_phrases": wait_phrases,
     })
 }
 

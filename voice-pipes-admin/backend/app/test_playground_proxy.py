@@ -65,6 +65,8 @@ class _EchoWorker:
             self._loop.run_until_complete(serve())
         except RuntimeError:
             pass  # the loop was stopped on teardown
+        finally:
+            self._loop.close()
 
     def __enter__(self) -> _EchoWorker:
         self._thread.start()

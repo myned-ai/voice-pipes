@@ -446,12 +446,22 @@ async fn a_skipped_evaluation_does_not_delay_the_next_run() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
-#[test]
-fn metric_conformance() {
-    let res = voice_pipes_sdk::testing::assert_vad_metrics_conformance(
-        std::time::Duration::from_millis(500),
-        std::time::Duration::from_millis(1000),
-        std::time::Duration::from_millis(150),
-    );
-    assert!(res.is_ok(), "{res:?}");
+/// The real detector over a model that takes 40 ms: a prediction is seen
+/// to take that long, and its confidence is a probability.
+#[tokio::test]
+async fn metric_conformance() {
+    let delay = Duration::from_millis(40);
+    let (detector, calls) = stub_detector(40, 0);
+    let signal = voice_pipes_sdk::testing::assert_turn_detector_metrics_conformance(
+        &*detector,
+        &[1000; 1_600],
+        16_000,
+        &TranscriptionResult::new("hello", false),
+        Duration::from_millis(50),
+        delay,
+    )
+    .await
+    .expect("the detector's model run shows in its timing");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the model was asked once");
+    assert!(signal.confidence.is_some(), "{signal:?}");
 }

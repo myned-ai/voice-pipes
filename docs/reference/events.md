@@ -41,7 +41,7 @@ every kind. Typed-text turns are numbered from `10001`.
 | `barge_in_resolved` | `utterance_id`, `trigger`, `played_ms?`, `retained_text`, `barge_in_rtt_ms?` | Once per interrupted turn after history truncation; supersedes `interrupted` |
 | `history_modified` | `modification { utterance_id, original_text, retained_text, method, played_ms? }` | History truncated; `method` is `sentence_boundary` or `playback_report` |
 | `client_timing` | `utterance_id`, `timing_event`, `client_timestamp_ms` | A client `timing_report` (`speech_start`, `speech_end`, `audio_receive`, `playback_start`, `playback_end`) |
-| `caption_emitted` | `utterance_id`, `fragment_idx`, `text` | An `audio_meta` caption was sent |
+| `caption_emitted` | `utterance_id`, `fragment_idx`, `text` | An `audio_meta` caption was sent. Once per fragment: the update that closes a fragment repeats its caption and raises no event |
 | `utterance_dropped` | `utterance_id`, `reason`, `text`, `had_interim_text`, `audio_ms` | Speech reached the recogniser and no turn came of it. `reason` is `empty_transcript` or `too_short`; `had_interim_text` tells a recogniser that produced words and then took them back (a fault) from one that heard nothing in a sound the VAD mistook for speech |
 | `pipeline_error` | `utterance_id?`, `component`, `message` | |
 | `turn_metrics_ready` | `utterance_id`, `metrics` | The full per-component `TurnMetricsSnapshot`; the event-stream twin of the wire `turn_metrics` |

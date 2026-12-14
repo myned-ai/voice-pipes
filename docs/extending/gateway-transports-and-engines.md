@@ -121,8 +121,8 @@ How the two shipped engines implement it:
 `resolve_played_text` semantics: return `None` when nothing can be resolved
 (unknown utterance, no ledger/timeline, or a zero offset); an **empty string**
 is a distinct, meaningful result meaning "the client played none of the
-assistant audio." A client-supplied `last_played_text` always wins over the
-seam result.
+assistant audio." The seam result is the only authority: a client-supplied
+`last_played_text` never reaches the history.
 
 ### 3.1 What is NOT in the seam (and why)
 
@@ -238,7 +238,7 @@ and the Playground state-timeline panel (T6) renders.
 1. Every `state_changed` corresponds to a real transition (no duplicate
    consecutive states on the wire).
 2. `PlaybackFinalized` is only honored from `Speaking`/`Draining`.
-3. A client-supplied `last_played_text` overrides the seam's resolution.
+3. A client-supplied `last_played_text` never overrides the seam's resolution.
 4. No raw `set_turn_state` outside the state machine.
 5. No wire-schema change without a reviewed golden-fixture update.
 
