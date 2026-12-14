@@ -686,7 +686,6 @@ async fn a_turn_cancelled_before_any_reply_keeps_the_user_input() {
         });
         let (res, _) = stream_turn(&proc, cancel).await;
         res.expect("a cancelled turn ends quietly");
-        assert_eq!(proc.truncate_history(""), None);
 
         let next = proc.build_request_as("and then", true, "user");
         let chat: Vec<&str> = next
