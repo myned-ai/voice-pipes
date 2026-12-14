@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code health viewer</title>
+<!--
+  A viewer for the JSON that scripts/code-health.py and scripts/change-check.py write.
+  One file, no build step, no network: it draws only what the JSON contains.
+  Open it from disk and drop the files on it, or run `py -3 scripts/code-health.py --open`.
+-->
+<style>
+:root {
+  --bg: #f6f7f9; --panel: #ffffff; --ink: #1c2330; --muted: #667085; --line: #dfe3ea;
+  --accent: #2459d6; --accent-soft: #e4ecfd; --warn: #b54708; --warn-soft: #fef0c7;
+  --bad: #b42318; --bad-soft: #fee4e2; --ok: #067647; --ok-soft: #d1fadf; --dim: #eef0f4;
+  --heat0: #eef2f8; --heat1: #2459d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12151b; --panel: #1b2029; --ink: #e6e9ef; --muted: #98a2b3; --line: #2c3442;
+    --accent: #7aa2ff; --accent-soft: #1f2d4d; --warn: #fdb022; --warn-soft: #3a2a08;
+    --bad: #f97066; --bad-soft: #3b1512; --ok: #47cd89; --ok-soft: #0c2e1f; --dim: #232a36;
+    --heat0: #222a38; --heat1: #7aa2ff;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; font: 14px/1.45 system-ui, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink);
+  display: flex; flex-direction: column; }
+button, input, select { font: inherit; color: inherit; }
+header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; background: var(--panel);
+  border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0; white-space: nowrap; }
+#source { color: var(--muted); font-size: 12px; flex: 1; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 5px 10px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+#search-wrap { position: relative; }
+#search { width: 240px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+#results { position: absolute; top: 34px; right: 0; width: 420px; max-height: 340px; overflow: auto; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; z-index: 20; display: none; box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
+#results div { padding: 6px 10px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#results div:hover, #results div.on { background: var(--accent-soft); }
+#results small { color: var(--muted); margin-right: 8px; }
+nav { display: flex; gap: 2px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; }
+nav a { padding: 9px 12px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; white-space: nowrap; }
+nav a.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+main { flex: 1; display: flex; min-height: 0; }
+#stage { flex: 1; overflow: auto; padding: 16px; min-width: 0; }
+#detail { width: 380px; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 16px; }
+#detail:empty { display: none; }
+@media (max-width: 900px) { main { flex-direction: column; } #detail { width: auto; border-left: 0; border-top: 1px solid var(--line); max-height: 45%; } }
+h2 { font-size: 16px; margin: 0 0 4px; }
+h3 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+p { margin: 6px 0; }
+.note { color: var(--muted); font-size: 12px; max-width: 80ch; }
+.toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.toolbar label { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+select, input[type=text], input[type=number] { border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--panel); }
+.crumb { background: var(--accent-soft); color: var(--accent); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+/* Architecture map */
+#map { position: relative; }
+#edges { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.layer { border: 1px dashed var(--line); border-radius: 10px; padding: 10px 12px 12px; margin-bottom: 26px; }
+.layer > b { display: block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; }
+.group { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-radius: 8px; background: var(--dim); align-items: flex-start; }
+.group > i { font-style: normal; font-size: 11px; color: var(--muted); width: 100%; }
+.crate { width: 148px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--panel); cursor: pointer;
+  position: relative; z-index: 1; }
+.crate b { display: block; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crate span { font-size: 11px; color: var(--muted); }
+.crate:hover, .crate.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.crate.dim { opacity: .38; }
+.crate.touched { border-color: var(--accent); border-width: 2px; padding: 5px 7px; }
+.crate .bar { height: 4px; border-radius: 2px; background: var(--accent); margin-top: 4px; min-width: 2px; }
+.chip { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 600; }
+.chip.ok { background: var(--ok-soft); color: var(--ok); } .chip.bad { background: var(--bad-soft); color: var(--bad); }
+.chip.warn { background: var(--warn-soft); color: var(--warn); } .chip.plain { background: var(--dim); color: var(--muted); }
+/* Tables */
+table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+th, td { text-align: left; padding: 6px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; position: sticky; top: -16px; background: var(--panel); cursor: default; }
+tr:last-child td { border-bottom: 0; }
+tbody tr { cursor: pointer; } tbody tr:hover { background: var(--accent-soft); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+code, .path { font: 12px ui-monospace, Consolas, monospace; word-break: break-all; }
+a { color: var(--accent); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; font-variant-numeric: tabular-nums; }
+.meter { height: 6px; background: var(--dim); border-radius: 3px; overflow: hidden; min-width: 60px; }
+.meter i { display: block; height: 100%; background: var(--accent); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; cursor: pointer; }
+.card:hover { border-color: var(--accent); }
+.card h4 { margin: 0 0 8px; font-size: 14px; }
+.finding { border-left: 3px solid var(--line); padding: 4px 0 4px 10px; margin: 8px 0; }
+.finding.ask_human { border-color: var(--bad); } .finding.fix { border-color: var(--warn); }
+.finding small { color: var(--muted); display: block; }
+#treemap { width: 100%; display: block; }
+#treemap rect.file { stroke: var(--panel); stroke-width: 1; cursor: pointer; }
+#treemap rect.file:hover { stroke: var(--ink); stroke-width: 2; }
+#treemap text { font-size: 11px; fill: var(--ink); pointer-events: none; }
+#tip { position: fixed; z-index: 30; background: var(--ink); color: var(--bg); padding: 6px 9px; border-radius: 6px; font-size: 12px;
+  pointer-events: none; display: none; max-width: 420px; }
+#drop { border: 2px dashed var(--line); border-radius: 14px; padding: 48px 24px; text-align: center; color: var(--muted); max-width: 640px; margin: 8vh auto; }
+#drop b { color: var(--ink); font-size: 16px; display: block; margin-bottom: 8px; }
+body.dragging #stage { outline: 3px dashed var(--accent); outline-offset: -8px; }
+.error { background: var(--bad-soft); color: var(--bad); padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Code health</h1>
+  <span id="source">No data loaded</span>
+  <div id="search-wrap"><input id="search" type="text" placeholder="Find a crate, file or rule" autocomplete="off"><div id="results"></div></div>
+  <button class="btn" id="load">Load JSON</button>
+  <input id="file" type="file" accept=".json,application/json" multiple hidden>
+</header>
+<nav id="nav"></nav>
+<main><section id="stage"></section><aside id="detail"></aside></main>
+<div id="tip"></div>
+<!--EMBEDDED-DATA-->
+<script>
+"use strict";
+const SCHEMA = 1;
+const VIEWS = [["architecture", "Architecture"], ["change", "Change"], ["files", "Files"],
+  ["interactions", "Interactions"], ["functionalities", "Functionalities"], ["findings", "Findings"]];
+const data = { health: null, change: null };
+let errors = [];
+const $ = (id) => document.getElementById(id);
+
+// ── Small helpers ───────────────────────────────────────────
+/** Build an element; every string goes in as text, never as markup. */
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
+  return el;
+}
+/** Append children, flattening lists and skipping what is absent. */
+function put(parent, ...kids) {
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) parent.append(kid.nodeType ? kid : String(kid));
+  return parent;
+}
+const plural = (n, word) => num(n) + " " + word + (n === 1 ? "" : "s");
+const svg = (tag, attrs, ...kids) => {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, v);
+  for (const kid of kids.flat(Infinity)) if (kid != null) put(el, kid.nodeType ? kid : String(kid));
+  return el;
+};
+const num = (v) => (v == null ? "n/a" : typeof v === "number" ? v.toLocaleString("en-US") : String(v));
+const short = (name) => name.replace(/^voice-pipes-/, "");
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function mix(a, b, t) {
+  const p = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return "rgb(" + x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(",") + ")";
+}
+const heat = (t) => mix(css("--heat0"), css("--heat1"), Math.max(0, Math.min(1, t)));
+function editorLink(path, line) {
+  const root = (data.health || data.change || {}).repo_root;
+  if (!root || !path) return h("span", { class: "path" }, path || "");
+  return h("a", { class: "path", href: "vscode://file/" + encodeURI(root + "/" + path) + (line ? ":" + line : ""),
+    title: "Open in the editor" }, path + (line ? ":" + line : ""));
+}
+const dl = (pairs) => h("dl", { class: "kv" }, pairs.filter(Boolean).map(([k, v]) => [h("dt", {}, k), h("dd", {}, v == null ? "n/a" : v)]));
+
+// ── Routing: the view and the selection live in the address ─
+function route() {
+  const [view, ...rest] = decodeURIComponent(location.hash.slice(1)).split("/");
+  const sel = rest.join("/");
+  const i = sel.indexOf(":");
+  return { view: VIEWS.some((v) => v[0] === view) ? view : "architecture",
+    kind: i > 0 ? sel.slice(0, i) : null, id: i > 0 ? sel.slice(i + 1) : null };
+}
+function go(view, kind, id) {
+  location.hash = "#" + view + (kind ? "/" + kind + ":" + encodeURIComponent(id) : "");
+}
+const select = (kind, id) => go(route().view, kind, id);
+
+// ── Loading ─────────────────────────────────────────────────
+function accept(doc, name) {
+  if (!doc || typeof doc !== "object") return errors.push(name + ": not a JSON object");
+  if (doc.schema_version !== SCHEMA) return errors.push(name + ": schema version " + doc.schema_version + " is not one this viewer reads (" + SCHEMA + ")");
+  if (doc.kind === "code-health") data.health = doc;
+  else if (doc.kind === "change-check") data.change = doc;
+  else errors.push(name + ": unknown kind \"" + doc.kind + "\"");
+}
+async function loadFiles(files) {
+  errors = [];
+  for (const f of files) {
+    try { accept(JSON.parse(await f.text()), f.name); } catch (e) { errors.push(f.name + ": " + e.message); }
+  }
+  if (data.change && !data.health && route().view === "architecture") return go("change");
+  render();
+}
+$("load").onclick = () => $("file").click();
+$("file").onchange = (e) => loadFiles(e.target.files);
+addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragging"); });
+addEventListener("dragleave", () => document.body.classList.remove("dragging"));
+addEventListener("drop", (e) => { e.preventDefault(); document.body.classList.remove("dragging"); loadFiles(e.dataTransfer.files); });
+addEventListener("hashchange", render);
+
+// ── Lookups ─────────────────────────────────────────────────
+const component = (name) => data.health && data.health.components.find((c) => c.name === name);
+const fileEntry = (path) => data.health && data.health.files.find((f) => f.path === path);
+const changed = (name) => data.change && data.change.components.find((c) => c.name === name);
+function allFindings() {
+  const out = [];
+  for (const f of (data.health || {}).findings || []) out.push({ ...f, source: "health", action: "advisory",
+    message: f.rule + (f.symbol ? ": " + f.symbol : "") + " measures " + f.measured + " (limit " + f.limit + ")" });
+  for (const f of (data.change || {}).findings || []) out.push({ ...f, source: "change",
+    component: f.file ? ((data.change.files.find((x) => x.path === f.file) || {}).component || null) : null,
+    functionality: f.file ? ((data.change.files.find((x) => x.path === f.file) || {}).functionality || null) : null });
+  return out;
+}
+function findingBlock(f) {
+  return h("div", { class: "finding " + f.action },
+    h("b", {}, f.rule_id), " ", f.message, h("small", {}, f.file ? editorLink(f.file, f.line) : "whole change"),
+    h("small", {}, f.remediation));
+}
+
+// ── Architecture and change map ─────────────────────────────
+const METRICS = { findings_total: "Findings", churn: "Lines changed", prod_lines: "Code lines", commits: "Commits", test_ratio: "Test / production" };
+let mapMetric = "findings_total";
+
+function crateList() {
+  // The change report can stand alone: build the boxes from whichever file is loaded.
+  if (data.health) return data.health.components;
+  return data.change.components.filter((c) => c.layer).map((c) => ({ name: c.name, layer: c.layer, kind: null, depends_on: [], used_by: [] }));
+}
+function drawMap(stage, mode) {
+  const crates = crateList();
+  const layers = data.health ? data.health.layers : [...new Set(crates.map((c) => c.layer))];
+  const sel = route();
+  const max = Math.max(1, ...crates.map((c) => c[mapMetric] || 0));
+  const maxChange = Math.max(1, ...((data.change || {}).components || []).map((c) => c.prod_lines + c.test_lines + c.other_lines));
+  const map = h("div", { id: "map" });
+  const box = (c) => {
+    const ch = changed(c.name);
+    const total = ch ? ch.prod_lines + ch.test_lines + ch.other_lines : 0;
+    const el = h("div", { class: "crate" + (sel.kind === "component" && sel.id === c.name ? " sel" : "")
+        + (mode === "change" ? (ch ? " touched" : " dim") : ""), "data-name": c.name, title: c.name,
+        onclick: () => select("component", c.name), onmouseenter: () => drawEdges(c.name), onmouseleave: () => drawEdges(sel.kind === "component" ? sel.id : null) },
+      h("b", {}, short(c.name)));
+    if (mode === "change") {
+      if (ch) {
+        put(el, h("span", {}, plural(total, "line") + ", " + plural(ch.files.length, "file") + " "),
+          ch.explained === false ? h("span", { class: "chip bad" }, "out of scope") :
+          ch.explained == null ? h("span", { class: "chip warn" }, "no reason") : null,
+          h("div", { class: "bar", style: "width:" + Math.max(3, 100 * total / maxChange) + "%" }));
+      } else put(el, h("span", {}, "untouched"));
+    } else {
+      const v = c[mapMetric];
+      el.style.background = v ? heat(0.75 * v / max) : "";
+      put(el, h("span", {}, METRICS[mapMetric] + ": " + num(v)));
+    }
+    return el;
+  };
+  for (const layer of layers) {
+    const own = crates.filter((c) => c.layer === layer);
+    if (!own.length) continue;
+    const row = h("div", { class: "row" });
+    const kinds = [...new Set(own.map((c) => c.kind).filter(Boolean))].sort();
+    for (const c of own.filter((c) => !c.kind)) row.append(box(c));
+    for (const k of kinds) row.append(h("div", { class: "group" }, h("i", {}, k), own.filter((c) => c.kind === k).map(box)));
+    map.append(h("div", { class: "layer" }, h("b", {}, layer), row));
+  }
+  const loose = crates.filter((c) => !layers.includes(c.layer));
+  if (loose.length) map.append(h("div", { class: "layer" }, h("b", {}, "No layer"), h("div", { class: "row" }, loose.map(box))));
+  map.append(svg("svg", { id: "edges" }));
+  put(stage, map);
+  requestAnimationFrame(() => drawEdges(sel.kind === "component" ? sel.id : null));
+}
+function drawEdges(name) {
+  const layer = $("edges"), map = $("map");
+  if (!layer || !map) return;
+  layer.replaceChildren();
+  const c = name && component(name);
+  if (!c) return;
+  const origin = map.getBoundingClientRect();
+  const centre = (n) => {
+    const el = map.querySelector('[data-name="' + CSS.escape(n) + '"]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return [r.left - origin.left + r.width / 2, r.top - origin.top + r.height / 2];
+  };
+  const from = centre(name);
+  const line = (to, dashed) => {
+    const p = centre(to);
+    if (!from || !p) return;
+    layer.append(svg("line", { x1: from[0], y1: from[1], x2: p[0], y2: p[1], stroke: css("--accent"), "stroke-width": 1.5,
+      "stroke-opacity": dashed ? .45 : .9, "stroke-dasharray": dashed ? "4 4" : null }));
+  };
+  c.depends_on.forEach((n) => line(n, false));
+  c.used_by.forEach((n) => line(n, true));
+}
+
+function viewArchitecture(stage) {
+  if (!data.health) return needs(stage, "the health report (target/code-health/report.json)");
+  put(stage, h("div", { class: "toolbar" },
+    h("label", {}, "Shade by", h("select", { onchange: (e) => { mapMetric = e.target.value; render(); } },
+      Object.entries(METRICS).map(([k, v]) => h("option", { value: k, selected: k === mapMetric }, v)))),
+    h("span", { class: "note" }, "Hover or click a crate: solid lines are crates it uses, dashed lines are crates that use it.")));
+  drawMap(stage, "architecture");
+}
+
+function viewChange(stage) {
+  const c = data.change;
+  if (!c) return needs(stage, "a change report (py -3 scripts/change-check.py --format json --out change.json)");
+  const s = c.summary, lim = c.limits;
+  const status = { PASS: "ok", FIX: "warn", ASK_HUMAN: "bad" }[c.status];
+  const of = (k) => num(s[k]) + (lim[k] != null ? " (norm " + lim[k] + ")" : "");
+  put(stage, h("div", { class: "toolbar" },
+    h("span", { class: "chip " + status }, c.status.replace("_", " ")),
+    h("span", {}, of("prod_files") + " production files, " + of("crates") + " crates, " + of("prod_lines") + " production lines, "
+      + num(s.test_lines) + " test lines, " + of("functionalities") + " functionalities"),
+    h("span", { class: "note" }, "Mode: " + c.mode + (c.scope.length ? ". Declared scope: " + c.scope.join(", ") : ". No scope declared"))));
+  drawMap(stage, "change");
+  const outside = c.components.filter((x) => !x.layer);
+  if (outside.length) {
+    put(stage, h("h3", {}, "Changed outside the crates"),
+      h("div", { class: "row" }, outside.map((x) => h("div", { class: "crate touched", onclick: () => select("component", x.name) },
+        h("b", {}, x.name), h("span", {}, plural(x.files.length, "file"))))));
+  }
+  if (route().kind) return;
+  const panel = $("detail");
+  put(panel, h("h2", {}, "This change"), h("p", { class: "note" }, s.ask_human + " to ask a human, " + s.fixable + " to fix."));
+  if (c.commits.length) put(panel, h("h3", {}, "Stated reasons (commits)"), h("div", {}, c.commits.map((x) => h("p", {}, h("code", {}, x.sha.slice(0, 8)), " ", x.subject))));
+  else put(panel, h("p", { class: "note" }, "Nothing is committed yet, so no reason has been stated for this change."));
+  put(panel, h("h3", {}, "Findings"), c.findings.length ? c.findings.map(findingBlock) : h("p", { class: "note" }, "None."));
+}
+
+// ── Files: a treemap ────────────────────────────────────────
+function squarify(items, x, y, w, h0) {
+  const out = [], rest = items.slice();
+  let total = rest.reduce((s, i) => s + i.value, 0);
+  while (rest.length && w > 0 && h0 > 0) {
+    const wide = w >= h0, side = wide ? h0 : w, scale = (w * h0) / total;
+    let row = [], sum = 0, best = Infinity;
+    while (rest.length) {
+      const s = sum + rest[0].value * scale, thick = s / side;
+      let worst = 0;
+      for (const r of [...row, rest[0]]) { const len = (r.value * scale) / thick; worst = Math.max(worst, len / thick, thick / len); }
+      if (worst > best) break;
+      best = worst; sum = s; row.push(rest.shift());
+    }
+    const thick = sum / side; let at = 0;
+    for (const r of row) {
+      const len = (r.value * scale) / thick;
+      out.push(wide ? { item: r, x, y: y + at, w: thick, h: len } : { item: r, x: x + at, y, w: len, h: thick });
+      at += len;
+    }
+    if (wide) { x += thick; w -= thick; } else { y += thick; h0 -= thick; }
+    total -= row.reduce((s, i) => s + i.value, 0);
+  }
+  return out;
+}
+const FILE_COLOURS = { relative_churn: "Relative churn", commits: "Commits", max_nesting: "Deepest nesting", findings: "Findings", max_fn_lines: "Longest function" };
+let fileColour = "relative_churn";
+function viewFiles(stage) {
+  if (!data.health) return needs(stage, "the health report");
+  const sel = route();
+  const only = sel.kind === "component" ? sel.id : sel.kind === "file" ? (fileEntry(sel.id) || {}).component : null;
+  const fn = sel.kind === "functionality" ? sel.id : null;
+  const files = data.health.files.filter((f) => f.code_lines > 0 && (!only || f.component === only) && (!fn || (f.functionality || "unmapped") === fn));
+  const w = data.health.windows;
+  put(stage, h("div", { class: "toolbar" },
+    h("label", {}, "Colour by", h("select", { onchange: (e) => { fileColour = e.target.value; render(); } },
+      Object.entries(FILE_COLOURS).map(([k, v]) => h("option", { value: k, selected: k === fileColour }, v)))),
+    only ? h("span", { class: "crumb", onclick: () => go("files") }, only + "  ×") : null,
+    fn ? h("span", { class: "crumb", onclick: () => go("files") }, fn + "  ×") : null,
+    h("span", { class: "note" }, "Area is code lines. " + (fileColour === "relative_churn" ? data.health.notes.relative_churn
+      + " Window: " + Math.min(w.churn_days, w.history_days) + " days." : ""))));
+  const width = Math.max(600, stage.clientWidth - 32), height = Math.max(420, Math.round(innerHeight - 230));
+  const root = svg("svg", { id: "treemap", viewBox: "0 0 " + width + " " + height, height });
+  // Colour against the 95th percentile so one outlier does not wash out the rest.
+  const values = files.map((f) => f[fileColour] || 0).sort((a, b) => a - b);
+  const top = values[Math.floor(values.length * 0.95)] || values[values.length - 1] || 1;
+  const groups = {};
+  for (const f of files) (groups[f.component] = groups[f.component] || []).push(f);
+  const blocks = Object.entries(groups).map(([name, own]) => ({ name, own, value: own.reduce((s, f) => s + f.code_lines, 0) })).sort((a, b) => b.value - a.value);
+  for (const g of squarify(blocks, 0, 0, width, height)) {
+    const label = g.h > 34 && g.w > 70;
+    const inner = squarify(g.item.own.map((f) => ({ f, value: f.code_lines })).sort((a, b) => b.value - a.value),
+      g.x + 2, g.y + (label ? 16 : 2), g.w - 4, g.h - (label ? 18 : 4));
+    root.append(svg("rect", { x: g.x + 1, y: g.y + 1, width: Math.max(0, g.w - 2), height: Math.max(0, g.h - 2), fill: "none", stroke: css("--muted"), "stroke-opacity": .5 }));
+    if (label) root.append(svg("text", { x: g.x + 5, y: g.y + 12 }, short(g.item.name)));
+    for (const r of inner) {
+      const f = r.item.f;
+      const rect = svg("rect", { class: "file", x: r.x, y: r.y, width: Math.max(0, r.w), height: Math.max(0, r.h), fill: heat((f[fileColour] || 0) / top) });
+      rect.addEventListener("mousemove", (e) => tip(e, f.path + "  |  " + num(f.code_lines) + " lines  |  " + FILE_COLOURS[fileColour] + ": " + num(f[fileColour])));
+      rect.addEventListener("mouseleave", () => tip());
+      rect.addEventListener("click", () => select("file", f.path));
+      if (sel.kind === "file" && sel.id === f.path) { rect.setAttribute("stroke", css("--ink")); rect.setAttribute("stroke-width", 3); }
+      root.append(rect);
+    }
+  }
+  put(stage, root);
+}
+function tip(e, text) {
+  const t = $("tip");
+  if (!e) return (t.style.display = "none");
+  t.textContent = text; t.style.display = "block";
+  t.style.left = Math.min(e.clientX + 14, innerWidth - 440) + "px"; t.style.top = e.clientY + 16 + "px";
+}
+
+// ── Interactions ────────────────────────────────────────────
+let minCoupling = 0, hiddenOnly = false;
+function viewInteractions(stage) {
+  if (!data.health) return needs(stage, "the health report");
+  const it = data.health.interactions, sel = route();
+  const pairs = it.coupling.filter((p) => p.degree >= minCoupling && (!hiddenOnly || p.has_dependency === false)
+    && (sel.kind !== "component" || p.components.includes(sel.id)));
+  put(stage, h("div", { class: "toolbar" },
+    h("label", {}, "Coupling at least", h("input", { type: "number", min: 0, max: 100, step: 5, value: minCoupling, style: "width:70px",
+      onchange: (e) => { minCoupling = +e.target.value || 0; render(); } }), "%"),
+    h("label", {}, h("input", { type: "checkbox", checked: hiddenOnly || null, onchange: (e) => { hiddenOnly = e.target.checked; render(); } }), "Only pairs with no dependency"),
+    sel.kind === "component" ? h("span", { class: "crumb", onclick: () => go("interactions") }, sel.id + "  ×") : null));
+  put(stage, h("h2", {}, "Files that change together"), h("p", { class: "note" }, data.health.notes.coupling
+    + " Pairs with no dependency between them come first: they share something the code does not show."));
+  put(stage, table(["File", "File", ["Shared commits", 1], ["Coupling", 1], "Dependency", "Where"],
+    pairs.map((p) => ({ cells: [h("span", { class: "path" }, p.a), h("span", { class: "path" }, p.b), p.shared,
+      h("div", {}, p.degree + "%", h("div", { class: "meter" }, h("i", { style: "width:" + p.degree + "%" }))),
+      p.has_dependency === false ? h("span", { class: "chip bad" }, "none") : p.has_dependency == null ? "n/a" : "yes",
+      p.same_component ? "same crate" : "across crates"], onclick: () => select("pair", p.a + "|" + p.b) })), "No pairs at these settings."));
+  const cycles = it.cycles.filter((c) => sel.kind !== "component" || c.component === sel.id);
+  put(stage, h("h3", {}, "Module cycles"), table(["Crate", ["Files", 1], "Members"],
+    cycles.map((c) => ({ cells: [c.component, c.files.length, h("span", { class: "path" }, c.files.join(", "))], onclick: () => select("component", c.component) })), "None."));
+  const mods = it.modules.filter((m) => sel.kind !== "component" || m.component === sel.id).slice(0, 25);
+  put(stage, h("h3", {}, "Modules that import the most siblings"), h("p", { class: "note" }, data.health.notes.fan),
+    table(["Crate", "Module", ["Fan-out", 1], ["Fan-in", 1]],
+      mods.map((m) => ({ cells: [m.component, h("code", {}, m.module), m.fan_out, m.fan_in], onclick: () => select("file", m.file) }))));
+}
+
+// ── Functionalities ─────────────────────────────────────────
+function viewFunctionalities(stage) {
+  if (!data.health) return needs(stage, "the health report");
+  const list = data.health.functionalities;
+  const maxChurn = Math.max(1, ...list.map((f) => f.churn));
+  put(stage, h("p", { class: "note" }, data.health.notes.functionalities));
+  put(stage, h("div", { class: "cards" }, list.map((f) => h("div", { class: "card", onclick: () => select("functionality", f.name) },
+    h("h4", {}, f.name, " ", data.change && data.change.functionalities.includes(f.name) ? h("span", { class: "chip warn" }, "in this change") : null),
+    dl([["Files", num(f.files)], ["Code lines", num(f.prod_lines)], ["Test lines", num(f.test_lines)],
+      ["Findings", num(f.findings_total)], ["Crates", num(f.components.length)], ["Commits", num(f.commits)]]),
+    h("div", { class: "meter", style: "margin-top:8px", title: "Lines changed: " + num(f.churn) }, h("i", { style: "width:" + 100 * f.churn / maxChurn + "%" }))))));
+}
+
+// ── Findings ────────────────────────────────────────────────
+const filters = { source: "", rule: "", component: "", functionality: "", text: "" };
+function viewFindings(stage) {
+  const all = allFindings();
+  if (!data.health && !data.change) return needs(stage, "a report");
+  const sel = route();
+  if (sel.kind === "component") filters.component = sel.id;
+  if (sel.kind === "functionality") filters.functionality = sel.id;
+  const opts = (key, label) => h("label", {}, label, h("select", { onchange: (e) => { filters[key] = e.target.value; if (route().kind) go("findings"); else render(); } },
+    h("option", { value: "" }, "all"), [...new Set(all.map((f) => key === "rule" ? f.rule_id : f[key]).filter(Boolean))].sort()
+      .map((v) => h("option", { value: v, selected: filters[key] === v }, v))));
+  const shown = all.filter((f) => (!filters.source || f.source === filters.source) && (!filters.rule || f.rule_id === filters.rule)
+    && (!filters.component || f.component === filters.component) && (!filters.functionality || f.functionality === filters.functionality)
+    && (!filters.text || (f.file + " " + f.message).toLowerCase().includes(filters.text.toLowerCase())));
+  const order = { ask_human: 0, fix: 1, advisory: 2 };
+  shown.sort((a, b) => order[a.action] - order[b.action] || String(a.rule_id).localeCompare(b.rule_id) || (b.measured || 0) - (a.measured || 0));
+  put(stage, h("div", { class: "toolbar" }, opts("source", "From"), opts("rule", "Rule"), opts("component", "Crate"), opts("functionality", "Functionality"),
+    h("label", {}, "Text", h("input", { type: "text", value: filters.text, onchange: (e) => { filters.text = e.target.value; render(); } })),
+    h("span", { class: "note" }, shown.length + " of " + all.length)));
+  put(stage, table(["Action", "Rule", "Where", "What", "Known debt"], shown.slice(0, 500).map((f) => ({
+    cells: [h("span", { class: "chip " + ({ ask_human: "bad", fix: "warn", advisory: "plain" }[f.action]) }, f.action.replace("_", " ")),
+      h("code", {}, f.rule_id), f.file ? editorLink(f.file, f.line) : "whole change", f.message, f.known_debt ? "yes" : ""],
+    onclick: (e) => { if (e.target.tagName !== "A" && f.file) select("file", f.file); } })), "No findings match."));
+  if (shown.length > 500) put(stage, h("p", { class: "note" }, "Showing the first 500."));
+}
+
+function table(headers, rows, empty) {
+  if (!rows.length) return h("p", { class: "note" }, empty || "Nothing to show.");
+  const isNum = headers.map((x) => Array.isArray(x));
+  return h("table", {}, h("thead", {}, h("tr", {}, headers.map((x, i) => h("th", { class: isNum[i] ? "num" : null }, isNum[i] ? x[0] : x)))),
+    h("tbody", {}, rows.map((r) => h("tr", { onclick: r.onclick }, r.cells.map((c, i) => h("td", { class: isNum[i] ? "num" : null }, typeof c === "number" ? num(c) : c))))));
+}
+function needs(stage, what) {
+  put(stage, h("div", { id: "drop" }, h("b", {}, "This screen needs " + what), "Drop the JSON file anywhere on this page, or use Load JSON.",
+    h("p", { class: "note", style: "margin:14px auto 0" }, "py -3 scripts/code-health.py --open writes the report and opens this page with it loaded.")));
+}
+
+// ── Detail panel ────────────────────────────────────────────
+function detail(panel, sel) {
+  if (sel.kind === "component") {
+    const c = component(sel.id), ch = changed(sel.id);
+    put(panel, h("h2", {}, sel.id));
+    if (c) {
+      put(panel, h("p", { class: "note" }, [c.layer, c.kind, c.dir].filter(Boolean).join("  ·  ")), c.suggestion ? h("p", {}, c.suggestion) : null,
+        dl([["Code lines", num(c.prod_lines)], ["Test lines", num(c.test_lines)], ["Test / production", num(c.test_ratio)], ["Functions", num(c.functions)],
+          ["Findings", num(c.findings_total)], ["Lines changed", num(c.churn)], ["Commits", num(c.commits)], ["Big commits", num(c.big_commits)],
+          ["External crates", num(c.external_deps)]]));
+      const links = (names) => names.length ? names.map((n) => h("span", {}, h("a", { href: "#" + route().view + "/component:" + encodeURIComponent(n) }, short(n)), " ")) : "none";
+      put(panel, h("h3", {}, "Uses"), h("p", {}, links(c.depends_on)), h("h3", {}, "Used by"), h("p", {}, links(c.used_by)),
+        h("h3", {}, "Functionalities"), h("p", {}, c.functionalities.join(", ") || "none"),
+        h("p", {}, h("button", { class: "btn", onclick: () => go("files", "component", c.name) }, "Files"), " ",
+          h("button", { class: "btn", onclick: () => { filters.rule = filters.functionality = ""; go("findings", "component", c.name); } }, "Findings"), " ",
+          h("button", { class: "btn", onclick: () => go("interactions", "component", c.name) }, "Interactions")));
+    }
+    if (ch) {
+      put(panel, h("h3", {}, "In this change"),
+        ch.explained === false ? h("p", {}, h("span", { class: "chip bad" }, "outside the declared scope")) :
+        ch.explained == null ? h("p", {}, h("span", { class: "chip warn" }, "no reason stated yet")) : null,
+        dl([["Production lines", num(ch.prod_lines)], ["Test lines", num(ch.test_lines)], ["Other lines", num(ch.other_lines)], ["Functionalities", ch.functionalities.join(", ") || "none"]]),
+        ch.reasons.length ? [h("h3", {}, "Stated reasons"), ch.reasons.map((r) => h("p", {}, r))] : null,
+        h("h3", {}, "Files changed"), ch.files.map((p) => h("p", {}, editorLink(p))),
+        h("h3", {}, "Findings"), data.change.findings.filter((f) => ch.files.includes(f.file)).map(findingBlock));
+    } else if (data.change && route().view === "change") put(panel, h("p", { class: "note" }, "Not touched by this change."));
+  } else if (sel.kind === "file") {
+    const f = fileEntry(sel.id);
+    put(panel, h("h2", {}, sel.id.split("/").pop()), h("p", {}, editorLink(sel.id)));
+    if (f) {
+      put(panel, f.suggestion ? h("p", {}, f.suggestion) : null,
+        dl([["Crate", h("a", { href: "#" + route().view + "/component:" + encodeURIComponent(f.component) }, f.component)], ["Functionality", f.functionality || "unmapped"],
+          ["Code lines", num(f.code_lines)], ["Functions", num(f.functions)], ["Longest function", num(f.max_fn_lines)], ["Deepest nesting", num(f.max_nesting)],
+          ["Lines changed", num(f.churn)], ["Commits", num(f.commits)], ["Relative churn", num(f.relative_churn)], ["Hotspot (heuristic)", num(f.hotspot)],
+          f.new_in_window ? ["Age", "first committed inside the window"] : null]));
+      const pairs = data.health.interactions.coupling.filter((p) => p.a === sel.id || p.b === sel.id);
+      if (pairs.length) put(panel, h("h3", {}, "Changes together with"), pairs.map((p) => {
+        const other = p.a === sel.id ? p.b : p.a;
+        return h("p", {}, h("a", { class: "path", href: "#" + route().view + "/file:" + encodeURIComponent(other) }, other), " " + p.degree + "%" + (p.has_dependency === false ? ", no dependency" : ""));
+      }));
+    } else put(panel, h("p", { class: "note" }, "Not in the health report (a test, a non-Rust file, or no report loaded)."));
+    const own = allFindings().filter((x) => x.file === sel.id);
+    put(panel, h("h3", {}, "Findings"), own.length ? own.map(findingBlock) : h("p", { class: "note" }, "None."));
+  } else if (sel.kind === "pair") {
+    const [a, b] = sel.id.split("|");
+    const p = data.health && data.health.interactions.coupling.find((x) => x.a === a && x.b === b);
+    put(panel, h("h2", {}, "Changing together"));
+    if (p) put(panel, h("p", {}, editorLink(p.a)), h("p", {}, editorLink(p.b)), h("p", {}, p.suggestion),
+      dl([["Shared commits", num(p.shared)], ["Commits, first file", num(p.revs_a)], ["Commits, second file", num(p.revs_b)], ["Coupling", p.degree + "%"],
+        ["Dependency between them", p.has_dependency == null ? "n/a" : p.has_dependency ? "yes" : "none"]]));
+  } else if (sel.kind === "functionality") {
+    const f = data.health && data.health.functionalities.find((x) => x.name === sel.id);
+    put(panel, h("h2", {}, sel.id));
+    if (f) put(panel, f.suggestion ? h("p", {}, f.suggestion) : null,
+      dl([["Files", num(f.files)], ["Code lines", num(f.prod_lines)], ["Test lines", num(f.test_lines)], ["Findings", num(f.findings_total)], ["Lines changed", num(f.churn)], ["Commits", num(f.commits)]]),
+      h("h3", {}, "Crates"), h("p", {}, f.components.map((n) => h("span", {}, h("a", { href: "#architecture/component:" + encodeURIComponent(n) }, short(n)), " "))),
+      h("h3", {}, "Most-changed files"), f.hot_files.length ? f.hot_files.map((p) => h("p", {}, h("a", { class: "path", href: "#files/file:" + encodeURIComponent(p) }, p))) : h("p", { class: "note" }, "None changed in the window."),
+      h("p", {}, h("button", { class: "btn", onclick: () => go("files", "functionality", f.name) }, "Files"), " ",
+        h("button", { class: "btn", onclick: () => { filters.rule = filters.component = ""; go("findings", "functionality", f.name); } }, "Findings")));
+  }
+}
+
+// ── Search ──────────────────────────────────────────────────
+function searchItems(q) {
+  q = q.toLowerCase();
+  const out = [];
+  const push = (label, kind, view, selKind, id) => { if (id.toLowerCase().includes(q) && out.length < 40) out.push({ label, kind, view, selKind, id }); };
+  for (const c of (data.health || {}).components || []) push(c.name, "crate", "architecture", "component", c.name);
+  for (const f of (data.health || {}).functionalities || []) push(f.name, "functionality", "functionalities", "functionality", f.name);
+  for (const r of new Set(allFindings().map((f) => f.rule_id))) push(r, "rule", "findings", null, r);
+  for (const f of (data.health || {}).files || []) push(f.path, "file", "files", "file", f.path);
+  return out;
+}
+$("search").addEventListener("input", (e) => {
+  const box = $("results"), q = e.target.value.trim();
+  box.replaceChildren();
+  if (!q) return (box.style.display = "none");
+  const items = searchItems(q);
+  for (const it of items) box.append(h("div", { onmousedown: () => pick(it) }, h("small", {}, it.kind), it.label));
+  if (!items.length) box.append(h("div", {}, "No match"));
+  box.style.display = "block"; box._items = items;
+});
+$("search").addEventListener("keydown", (e) => { if (e.key === "Enter" && ($("results")._items || []).length) pick($("results")._items[0]); if (e.key === "Escape") e.target.blur(); });
+$("search").addEventListener("blur", () => setTimeout(() => ($("results").style.display = "none"), 120));
+function pick(it) {
+  $("search").value = ""; $("results").style.display = "none";
+  if (it.kind === "rule") { filters.rule = it.id; filters.component = filters.functionality = ""; return go("findings"); }
+  go(it.view, it.selKind, it.id);
+}
+
+// ── Render ──────────────────────────────────────────────────
+function render() {
+  const sel = route(), stage = $("stage"), panel = $("detail");
+  stage.replaceChildren(); panel.replaceChildren(); tip();
+  $("nav").replaceChildren(...VIEWS.map(([id, label]) => h("a", { href: "#" + id + (sel.kind && ["component", "functionality"].includes(sel.kind) ? "/" + sel.kind + ":" + encodeURIComponent(sel.id) : ""),
+    class: id === sel.view ? "on" : null }, label + (id === "change" && data.change ? " · " + data.change.status.replace("_", " ").toLowerCase() : ""))));
+  const src = data.health || data.change;
+  $("source").textContent = !src ? "No data loaded"
+    : [data.health ? "Health: " + data.health.head.branch + " @ " + data.health.head.sha.slice(0, 8) + ", " + data.health.generated_at : null,
+       data.change ? "Change: " + data.change.mode + ", " + data.change.status : null].filter(Boolean).join("   |   ");
+  for (const e of errors) put(stage, h("div", { class: "error" }, e));
+  if (!src) return needs(stage, "a report");
+  ({ architecture: viewArchitecture, change: viewChange, files: viewFiles, interactions: viewInteractions,
+    functionalities: viewFunctionalities, findings: viewFindings })[sel.view](stage);
+  if (sel.kind) detail(panel, sel);
+}
+addEventListener("resize", () => { if (["files", "architecture", "change"].includes(route().view)) render(); });
+
+const embedded = $("embedded-data");
+if (embedded) {
+  try { const d = JSON.parse(embedded.textContent); if (d.health) accept(d.health, "embedded health report"); if (d.change) accept(d.change, "embedded change report"); }
+  catch (e) { errors.push("embedded data: " + e.message); }
+}
+render();
+</script>
+</body>
+</html>

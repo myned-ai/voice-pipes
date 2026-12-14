@@ -1,0 +1,186 @@
+# Settings for scripts/code-health.py and scripts/change-check.py.
+#
+# This is a rule file: the change check asks a human before it is edited.
+
+# ── Report thresholds ───────────────────────────────────────
+# Conventions, not validated cut-offs: no published study supports a
+# specific limit for any of these. `function_lines` is the workspace's
+# existing rule (MAX_FUNCTION_LINES); the others were set from the first
+# report's distributions so that each flags roughly the top 1-2%.
+[thresholds]
+function_lines = 100
+file_lines = 800
+nesting = 6
+params = 7
+
+# ── Generated code ──────────────────────────────────────────
+# Left out of every measure and every rule: nobody writes it by hand.
+[generated]
+paths = ["**/generated/**"]
+
+# ── History windows ─────────────────────────────────────────
+[history]
+churn_days = 90
+coupling_days = 180
+# code-maat's conventions, tuned here on this repository.
+min_revisions = 5
+min_shared_revisions = 5
+min_coupling_percent = 30
+max_changeset_files = 30
+# A commit touching this many files in one component is counted as "big".
+big_commit_files = 20
+
+# ── Layers, top to bottom ───────────────────────────────────
+# A crate is placed in the first layer one of its patterns matches.
+[[layers]]
+name = "Applications"
+crates = ["voice-pipes-cli", "voice-pipes-bench", "voice-pipes-gym", "voice-pipes-webrtc-gateway"]
+
+[[layers]]
+name = "Engine"
+crates = ["voice-pipes"]
+
+[[layers]]
+name = "Provider plugins"
+dirs = ["plugins/**"]
+
+[[layers]]
+name = "Contracts and shared infrastructure"
+crates = ["voice-pipes-sdk", "voice-pipes-onnx", "voice-pipes-net"]
+
+# ── Functionalities ─────────────────────────────────────────
+# DRAFT, to be corrected by a maintainer: this is a view of the product,
+# and the first version was guessed from directory names.
+# A file belongs to the first entry one of its globs matches, so specific
+# entries come before general ones. Unmatched files are reported as
+# "unmapped".
+[[functionality]]
+name = "Interruption (barge-in)"
+paths = ["voice-pipes/src/pipeline/interrupt.rs", "voice-pipes/src/pipeline/speculative.rs"]
+
+[[functionality]]
+name = "Metrics and reporting"
+paths = [
+    "voice-pipes/src/pipeline/metrics.rs",
+    "voice-pipes/src/pipeline/measurement.rs",
+    "voice-pipes/src/pipeline/throughput.rs",
+    "voice-pipes/src/telemetry.rs",
+    "voice-pipes/src/telemetry/**",
+    "voice-pipes/src/audit/**",
+]
+
+[[functionality]]
+name = "Voice activity and turn detection"
+paths = [
+    "voice-pipes/src/vad/**",
+    "voice-pipes/src/pipeline/vad.rs",
+    "voice-pipes/src/pipeline/turn_snapshot.rs",
+    "plugins/vad/**",
+    "plugins/turn/**",
+]
+
+[[functionality]]
+name = "Speech to text"
+paths = ["voice-pipes/src/stt/**", "voice-pipes/src/pipeline/stt.rs", "plugins/stt/**"]
+
+[[functionality]]
+name = "Language model and agent tools"
+paths = [
+    "voice-pipes/src/agent/**",
+    "voice-pipes/src/text/**",
+    "voice-pipes/src/pipeline/llm.rs",
+    "plugins/llm/**",
+]
+
+[[functionality]]
+name = "Text to speech and playout"
+paths = [
+    "voice-pipes/src/tts/**",
+    "voice-pipes/src/pipeline/tts.rs",
+    "voice-pipes/src/pipeline/playback.rs",
+    "voice-pipes/src/pipeline/post_audio.rs",
+    "voice-pipes/src/pipeline/post_audio/**",
+    "voice-pipes/src/transport/pacer.rs",
+    "plugins/tts/**",
+]
+
+[[functionality]]
+name = "Speech to speech (realtime)"
+paths = ["voice-pipes/src/realtime/**", "plugins/s2s/**"]
+
+[[functionality]]
+name = "Audio DSP and I/O"
+paths = ["voice-pipes/src/audio/**", "plugins/codec/**", "plugins/filter/**"]
+
+[[functionality]]
+name = "Transport and sessions"
+paths = [
+    "voice-pipes/src/transport/**",
+    "voice-pipes/src/grpc/**",
+    "plugins/transport/**",
+    "voice-pipes-webrtc-gateway/**",
+    "voice-pipes-net/**",
+]
+
+[[functionality]]
+name = "Admission and API"
+paths = ["voice-pipes/src/api/**"]
+
+[[functionality]]
+name = "Pipeline orchestration"
+paths = ["voice-pipes/src/pipeline/**", "voice-pipes/src/component/**"]
+
+[[functionality]]
+name = "Configuration and CLI"
+paths = [
+    "voice-pipes/src/config/**",
+    "voice-pipes/src/commands/**",
+    "voice-pipes/src/bin/**",
+    "voice-pipes-cli/**",
+]
+
+[[functionality]]
+name = "Plugin SDK"
+paths = ["voice-pipes-sdk/**"]
+
+[[functionality]]
+name = "ONNX runtime"
+paths = ["voice-pipes-onnx/**"]
+
+[[functionality]]
+name = "Benchmarking"
+paths = ["voice-pipes-bench/**", "voice-pipes-gym/**"]
+
+# ── Change check ────────────────────────────────────────────
+[change]
+# Size limits. When a value is absent, the check uses this percentile of
+# the last `calibration_commits` commits, so the limit follows the
+# repository's own norm.
+calibration_commits = 100
+norm_percentile = 90
+# max_files = 0
+# max_crates = 0
+# max_lines = 0
+# More functionalities than this in one change is more than one purpose.
+# max_functionalities = 0
+# A production change over this many lines with no test lines is flagged.
+untested_lines = 40
+
+# Files whose edits need a human's say-so. Globs, relative to the root.
+rule_files = [
+    "clippy.toml",
+    "deny.toml",
+    "supply-chain/**",
+    "scripts/dep-budget.json",
+    "scripts/code-health.toml",
+    "scripts/change-check.py",
+    "scripts/code-health.py",
+    "scripts/codehealth/**",
+    "voice-pipes-cli/tests/workspace_rules.rs",
+    ".githooks/**",
+    ".github/workflows/**",
+    ".github/CODEOWNERS",
+    ".claude/settings.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+]
