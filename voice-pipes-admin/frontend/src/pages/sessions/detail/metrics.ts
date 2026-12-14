@@ -71,7 +71,8 @@ export function computeSessionMetrics(utterances: Utterance[], events: SessionEv
   };
 
   // Interruptions
-  const serverBargeIns = validUtterances.filter(u => u.summary?.interrupted && u.summary?.interrupt_trigger === 'server_vad').length;
+  // Over the reply (`server_vad`) or before its first audio (`early_barge`).
+  const serverBargeIns = validUtterances.filter(u => u.summary?.interrupted && (u.summary?.interrupt_trigger === 'server_vad' || u.summary?.interrupt_trigger === 'early_barge')).length;
   const clientBargeIns = validUtterances.filter(u => u.summary?.interrupted && u.summary?.interrupt_trigger === 'client_cancel').length;
   const playbackBargeIns = validUtterances.filter(u => !u.summary?.interrupted && u.summary?.client_interrupted).length;
 

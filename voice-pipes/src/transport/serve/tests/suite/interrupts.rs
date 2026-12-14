@@ -519,6 +519,55 @@ async fn listener_state_when_the_slow_cancel_began(
         .expect("the interrupt cancels the synthesis session")
 }
 
+/// A turn's cancellation token is in place before the turn is published as
+/// Processing. With `during_processing` on, speech is judged by that state,
+/// so the other order let it cancel the previous turn's token instead.
+#[tokio::test(start_paused = true)]
+async fn a_turn_can_be_cancelled_as_soon_as_it_is_processing() {
+    let mut bed = AgentTestBed::new(vec![]);
+    bed.fake_completed_turn(6);
+    bed.text_message("and another thing").await;
+    let injected = bed.text_utt_rx.try_recv().expect("utterance injected");
+
+    // The token an earlier turn left behind.
+    let stale = tokio_util::sync::CancellationToken::new();
+    stale.cancel();
+    let cancel_watch_rx = bed.cancel_watch_tx.subscribe();
+    bed.cancel_watch_tx.send(stale).unwrap();
+
+    // A client that has stopped reading holds the runner at the state change.
+    let (out_tx, _out_rx) = mpsc::channel(1);
+    out_tx
+        .try_send(ServerMessage::Control(ServerControl::StateChanged {
+            state: crate::transport::PipelineState::Listening,
+        }))
+        .unwrap();
+    bed.out_tx = out_tx;
+    {
+        let mut ctx = classic_ctx!(bed);
+        let held = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            ctx.handle_utterance(
+                injected,
+                &bed.cancel_watch_tx,
+                &bed.proc_audio_tx,
+                &bed.post_processors,
+                &None,
+                &bed.metrics_tx,
+                &bed.tts_cold_start,
+                &bed.state,
+            ),
+        )
+        .await;
+        assert!(held.is_err(), "the runner waits on the client");
+    };
+    assert_eq!(get_turn_state(&bed.turn_state), TurnState::Processing);
+    assert!(
+        !cancel_watch_rx.borrow().is_cancelled(),
+        "speech would cancel the previous turn's token"
+    );
+}
+
 /// The listener is served before the synthesiser: output is suppressed and
 /// the client told to flush before the runner waits on a session that may
 /// take seconds to cancel. In the other order a barge-in keeps playing

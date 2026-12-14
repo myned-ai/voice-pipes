@@ -329,8 +329,12 @@ impl VadEngine for ProviderVadEngine {
         while let Some(signal) = source.next().await {
             if signal.speech_started || (signal.has_text && self.text_implies_speech) {
                 let state = get_turn_state(&self.turn_state);
+                // Results are queued, so the transcript that committed the
+                // turn can be read once it is `Processing`. Text alone does not
+                // count there, or a turn would cancel its own reply.
+                let own_text = state == TurnState::Processing && !signal.speech_started;
 
-                if should_evaluate_barge_in(state, &self.settings) {
+                if !own_text && should_evaluate_barge_in(state, &self.settings) {
                     tracing::info!(
                         source = self.name(),
                         "Provider detected speech start (explicit={} text={}): emitting VadEvent::SpeechStarted",

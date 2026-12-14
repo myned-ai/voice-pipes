@@ -1270,3 +1270,34 @@ fn a_failed_load_says_which_way_it_failed() {
     let error = crate::config::load(Some(scratch.path())).unwrap_err();
     assert!(matches!(error, ConfigLoadError::Read { .. }), "{error:?}");
 }
+
+/// The configured value starts the live switch, and an edit through the
+/// registry (what `PATCH /debug/params` calls) reaches its cell.
+#[tokio::test]
+async fn barge_in_during_processing_is_configured_and_live() {
+    use crate::api::param_schema::ComponentParamSchema;
+    use std::sync::atomic::Ordering;
+
+    for (toml, configured) in [
+        ("[barge_in]\nenabled = true\n", false),
+        ("[barge_in]\nduring_processing = true\n", true),
+    ] {
+        let cfg: PipelineConfig = toml::from_str(toml).unwrap();
+        let store = build_barge_in_param_store(&cfg);
+        let cell = store.bool_cell("during_processing").unwrap();
+        assert_eq!(cell.load(Ordering::Relaxed), configured);
+
+        let registry = crate::api::param_store::ParamRegistry::new();
+        let schema = cfg.barge_in.as_ref().unwrap().param_schema();
+        registry.register("barge_in", schema, store);
+        registry
+            .apply(
+                "barge_in",
+                "during_processing",
+                serde_json::json!(!configured),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cell.load(Ordering::Relaxed), !configured);
+    }
+}

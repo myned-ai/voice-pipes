@@ -1236,7 +1236,13 @@ pub(super) fn setup_audio_pipeline(
             .config
             .barge_in
             .as_ref()
-            .map(|bi| pipeline::BargeInSettings::new(bi.speech_threshold, bi.min_chunks, false))
+            .map(|bi| {
+                pipeline::BargeInSettings::new(
+                    bi.speech_threshold,
+                    bi.min_chunks,
+                    bi.during_processing,
+                )
+            })
             .unwrap_or_default();
         let barge_in_settings = {
             let store_arc = state.param_registry.store("barge_in");
@@ -1252,7 +1258,7 @@ pub(super) fn setup_audio_pipeline(
                 if let Some(c) = store.int_cell("min_chunks") {
                     s = s.with_min_chunks_cell(c);
                 }
-                if let Some(c) = store.bool_cell("barge_in_during_processing") {
+                if let Some(c) = store.bool_cell("during_processing") {
                     s = s.with_barge_in_during_processing_cell(c);
                 }
                 s

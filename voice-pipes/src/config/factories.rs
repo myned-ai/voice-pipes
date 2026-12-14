@@ -313,11 +313,12 @@ pub fn build_barge_in_param_store(
     let bi = cfg.barge_in.as_ref();
     let speech_threshold = bi.map_or(2000.0, |b| b.speech_threshold);
     let min_chunks = bi.map_or(3, |b| b.min_chunks) as i64;
+    let during_processing = bi.is_some_and(|b| b.during_processing);
     std::sync::Arc::new(
         crate::api::param_store::AtomicParamStore::builder()
             .float("speech_threshold", speech_threshold)
             .int("min_chunks", min_chunks)
-            .bool("barge_in_during_processing", false)
+            .bool("during_processing", during_processing)
             .build(),
     )
 }

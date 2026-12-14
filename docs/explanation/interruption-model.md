@@ -185,8 +185,8 @@ Putting it together, the real diagram is:
 │ Listening├────────────►│ Processing ├───────────►│  Speaking  │
 └────▲─────┘             └─────┬──────┘            └──────┬─────┘
      │                         │                          │
-     │                         │ (barge_in_during_         │ TTS done,
-     │                         │  processing = true)       │ pacer not drained
+     │                         │ ([barge_in]               │ TTS done,
+     │                         │  during_processing)       │ pacer not drained
      │                         ▼                          ▼
      │                   ┌──────────┐   PlaybackReport ┌──────────┐
      └───────────────────┤  Cancel  │◄─────────────────┤ Draining │
@@ -195,7 +195,7 @@ Putting it together, the real diagram is:
 
 The non-obvious edges:
 
-- **`Processing → Cancel`**: the user interrupted *while the LLM was still thinking*. Whether you allow this is a config flag (`barge_in_during_processing`). Allowing it makes the agent feel snappier; disallowing it prevents the user from cancelling a reply they haven't heard yet because they coughed.
+- **`Processing → Cancel`**: the user interrupted *while the LLM was still thinking*. Whether speech may do this is a config flag, `[barge_in] during_processing` (off by default). Allowing it makes the agent feel snappier; disallowing it prevents the user from cancelling a reply they haven't heard yet because they coughed. Nothing has been played on this edge, so the server sends no `ClearAudio`, waits for no `PlaybackReport` and goes back to `Listening` on its own.
 - **`Draining → Cancel`**: the user interrupted *after* the server finished generating but *before* the client finished playing. This is the state most implementations don't model and the one that produces the "I waited a beat after it stopped, then talked, and it stepped on me" UX bug.
 - **`Cancel → Listening`** is gated on receiving `PlaybackReport` from the client. Without it, you don't know how much to truncate.
 - **`Draining → Processing`**: a new utterance (typed text, or speech right after an interrupt) may commit while the previous turn's tail is still playing. The server is done with that turn, so the next one starts without waiting for `PlaybackComplete`; the client is told to drop the tail first. From `Speaking` the same commit is refused, because audio for the current turn is still being produced and a barge-in has to tear it down first.

@@ -989,13 +989,6 @@ impl ClassicSessionContext<'_> {
                 .await;
         }
 
-        let trigger = if utterance.source.is_agent() {
-            TurnTrigger::AgentTurnStarted
-        } else {
-            TurnTrigger::UtteranceCommitted
-        };
-        turn::transition(self.session_id, self.turn_state, self.out_tx, trigger).await;
-
         // A snapshot from an abandoned previous turn must not be mistaken
         // for this one's.
         turn::drain_stale_metrics(self.session_id, self.metrics_rx);
@@ -1006,6 +999,15 @@ impl ClassicSessionContext<'_> {
             utterance.committed_at,
         );
         let _ = cancel_watch_tx.send(pipe_turn.cancel.clone());
+
+        // After the token: speech is judged by the state and cancels the
+        // token, which until here is the previous turn's.
+        let trigger = if utterance.source.is_agent() {
+            TurnTrigger::AgentTurnStarted
+        } else {
+            TurnTrigger::UtteranceCommitted
+        };
+        turn::transition(self.session_id, self.turn_state, self.out_tx, trigger).await;
 
         let tx = proc_audio_tx.clone();
         let procs = Arc::clone(self.session_processors);

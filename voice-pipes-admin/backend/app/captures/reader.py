@@ -746,11 +746,13 @@ def _compute_session_metrics(utterances: list[dict], all_events: list[dict]) -> 
     ]
     rtt_vals = [v for v in (_summary_field(u, "barge_in_rtt_ms") for u in valid) if isinstance(v, (int, float))]
 
-    def _interrupted(u: dict, trigger: str) -> bool:
+    def _interrupted(u: dict, *triggers: str) -> bool:
         s = u.get("summary") or {}
-        return bool(s.get("interrupted")) and s.get("interrupt_trigger") == trigger
+        return bool(s.get("interrupted")) and s.get("interrupt_trigger") in triggers
 
-    server_barge_ins = sum(1 for u in valid if _interrupted(u, "server_vad"))
+    # The server cuts in two ways: over the reply (`server_vad`) and, with
+    # `[barge_in] during_processing`, before its first audio (`early_barge`).
+    server_barge_ins = sum(1 for u in valid if _interrupted(u, "server_vad", "early_barge"))
     client_barge_ins = sum(1 for u in valid if _interrupted(u, "client_cancel"))
     playback_barge_ins = sum(
         1 for u in valid

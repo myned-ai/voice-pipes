@@ -254,6 +254,7 @@ silence_timeout_ms = 700       # primary in silence mode, fallback in the others
 enabled = true
 min_chunks = 3                 # consecutive ~20 ms speech chunks before interrupting
 speech_threshold = 2000.0      # RMS on the i16 scale
+during_processing = false      # also interrupt before the reply's first audio
 ```
 
 ### `[output]`

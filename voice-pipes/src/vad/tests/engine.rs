@@ -135,3 +135,22 @@ async fn an_explicit_speech_start_always_interrupts() {
         Some(VadEvent::SpeechStarted { .. })
     ));
 }
+
+/// The transcript that committed a turn can be read once the turn is being
+/// processed. It does not cancel its own reply; an explicit start does.
+#[tokio::test]
+async fn text_cannot_cancel_a_reply_being_prepared() {
+    for (speech_started, interrupts) in [(false, false), (true, true)] {
+        let state = new_turn_state();
+        set_turn_state(&state, TurnState::Processing);
+        let source = Box::new(StaticSource(vec![SpeechSignal {
+            speech_started,
+            has_text: true,
+        }]));
+        let settings = BargeInSettings::new(800.0, 3, true);
+        let mut engine = ProviderVadEngine::from_source(source, state, settings);
+        let (tx, mut rx) = mpsc::channel::<VadEvent>(4);
+        engine.start(tx).await;
+        assert_eq!(rx.try_recv().is_ok(), interrupts);
+    }
+}
