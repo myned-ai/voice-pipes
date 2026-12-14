@@ -264,6 +264,70 @@ def read_change(root: Path, staged: bool, base: str | None, commit: str | None) 
 # ── Rules ───────────────────────────────────────────────────
 
 
+# ── The stated reasons ──────────────────────────────────────
+
+NOTES_FILE = "target/code-health/change-notes.toml"
+# In a commit message: `Why <path or glob> [RULE-ID]: <reason>`.
+WHY_LINE = re.compile(r"^Why (\S+?)(?: ([A-Z]+(?:-[A-Z0-9]+)+))?: (.+)$", re.M)
+
+
+@dataclass
+class Note:
+    """Why the author made one part of the change, in their words."""
+
+    path: str  # a file, a directory, a glob, or `*` for the whole change
+    rule: str | None  # the finding it answers, or None for any
+    why: str
+    source: str  # `notes file` or a commit's short sha
+
+    def covers(self, file: str | None, rule: str | None = None) -> bool:
+        if self.rule and rule and self.rule != rule:
+            return False
+        if self.path == "*":
+            return True
+        if file is None:
+            return False
+        return file == self.path or file.startswith(self.path.rstrip("/") + "/") or bool(glob_regex(self.path).match(file))
+
+
+def read_notes(change: Change, file: Path | None = None) -> tuple[str | None, list[Note]]:
+    """The task and the reasons the author wrote down: from the notes file
+    while the work is uncommitted, and from `Why <path>: <reason>` lines in
+    the messages of the commits under review."""
+    task, notes = None, []
+    if file is None and change.mode in ("worktree", "staged"):
+        file = change.root / NOTES_FILE
+        if not file.is_file():
+            file = None
+    if file is not None:
+        try:
+            doc = tomllib.loads(file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+            raise ToolError(f"cannot read the change notes in {file}: {e}") from e
+        task = str(doc["task"]).strip() if doc.get("task") else None
+        for n in doc.get("note", []):
+            if not isinstance(n, dict) or not str(n.get("why", "")).strip():
+                raise ToolError(f"{file}: every [[note]] needs a `why`")
+            notes.append(Note(path=str(n.get("path", "*")).replace("\\", "/"), rule=n.get("rule"),
+                              why=str(n["why"]).strip(), source="notes file"))
+    shas = [c["sha"] for c in change.commits]
+    if shas:
+        log = git("log", "--no-walk", "--format=%H%x00%b%x01", *shas, cwd=change.root)
+        for entry in log.split("\x01"):
+            sha, _, body = entry.strip().partition("\x00")
+            for path, rule, why in WHY_LINE.findall(body):
+                notes.append(Note(path=path, rule=rule or None, why=why.strip(), source=sha[:8]))
+    return task, notes
+
+
+def reason_for(notes: list[Note], file: str | None, rule: str) -> str | None:
+    """What the notes say about one finding; a note that names the rule wins."""
+    own = [n for n in notes if n.covers(file, rule)]
+    exact = [n for n in own if n.rule == rule]
+    whys = list(dict.fromkeys(n.why for n in (exact or own)))
+    return " / ".join(whys) or None
+
+
 def _squash(text: str) -> str:
     return "".join(text.split())
 
@@ -376,9 +440,15 @@ def _toml(text: str | None) -> dict:
         return {}
 
 
-def check(change: Change, config: Config, crates: list[Crate], scope: list[str], norms: dict | None = None) -> dict:
-    """Apply every rule to `change` and return the report as plain data."""
+def check(change: Change, config: Config, crates: list[Crate], scope: list[str], norms: dict | None = None,
+          task: str | None = None, notes: list[Note] | None = None) -> dict:
+    """Apply every rule to `change` and return the report as plain data.
+
+    `notes` are the author's stated reasons. A reason is shown beside the
+    finding it answers so the reviewer can judge it; it never clears one.
+    """
     findings: list[dict] = []
+    notes = notes or []
 
     def add(rule: str, action: str, file: str | None, line: int | None, message: str,
             remediation: str, measured=None, limit=None) -> None:
@@ -664,12 +734,18 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
                 add("RULE-EDIT-001", ASK, f.path, None, "The workspace lint table was edited.",
                     "Ask before changing a lint level.")
 
+    for f in findings:
+        f["reason"] = reason_for(notes, f["file"], f["rule_id"])
+    changed_paths = [f.path for f in change.files]
+    unused = [n for n in notes if n.path != "*" and not any(n.covers(p) for p in changed_paths)]
+
     # Components, with the reason each was touched.
     components = []
     for name, own in sorted(by_component.items()):
         crate = next((c for c in crates if c.name == name), None)
         reasons = [c["subject"] for c in change.commits
                    if "files" not in c or any(p in {f.path for f in own} for p in c["files"])]
+        reasons += list(dict.fromkeys(n.why for n in notes if any(n.covers(f.path) for f in own)))
         own_prod = [f for f in own if kind_of(f.path) == "prod"]
         if scope and own_prod:
             explained: bool | None = not any(f.path in outside_scope for f in own_prod)
@@ -703,7 +779,11 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
         "scope": scope,
         "status": {0: "PASS", 1: "FIX", 2: "ASK_HUMAN"}[exit_code],
         "exit_code": exit_code,
-        "summary": {**size, "ask_human": asks, "fixable": fixes, "notes": len(findings) - asks - fixes},
+        "summary": {**size, "ask_human": asks, "fixable": fixes, "notes": len(findings) - asks - fixes,
+                    "unexplained": sum(1 for f in findings if f["action"] in (ASK, FIX) and not f["reason"])},
+        "task": task,
+        "stated_reasons": [{"path": n.path, "rule": n.rule, "why": n.why, "source": n.source,
+                            "matches_the_change": n not in unused} for n in notes],
         "limits": limits,
         "functionalities": functionalities,
         "components": components,
@@ -734,6 +814,8 @@ def render_text(report: dict) -> str:
         f"{of('prod_lines')} production lines, {s['test_lines']} test lines, "
         f"{s['functionalities']} functionalities",
     ]
+    if report.get("task"):
+        out.append(f"  Task: {report['task']}")
     for c in report["components"]:
         why = {True: "", False: "  [outside the declared scope]", None: "  [no reason stated yet]"}[c["explained"]]
         out.append(f"  {c['name']}: {len(c['files'])} file(s), {c['prod_lines']} production line(s){why}")
@@ -745,7 +827,8 @@ def render_text(report: dict) -> str:
         grouped: dict[tuple, list[dict]] = defaultdict(list)
         for f in own:
             # Findings that say the same thing about several files print once.
-            key = (f["rule_id"], f["message"]) if f["line"] is None else (f["rule_id"], f["file"], f["line"], f["message"])
+            key = ((f["rule_id"], f["message"], f.get("reason")) if f["line"] is None
+                   else (f["rule_id"], f["file"], f["line"], f["message"]))
             grouped[key].append(f)
         for group in grouped.values():
             f = group[0]
@@ -754,7 +837,20 @@ def render_text(report: dict) -> str:
                 where = f"{len(group)} files: {names}"
             else:
                 where = f"{f['file']}:{f['line']}" if f["file"] and f["line"] else f["file"] or "(whole change)"
-            out += [f"  {f['rule_id']}  {where}", f"      {f['message']}", f"      -> {f['remediation']}"]
+            out += [f"  {f['rule_id']}  {where}", f"      {f['message']}"]
+            if f.get("reason"):
+                out.append(f"      why (the author's words): {f['reason']}")
+            elif action != NOTE:
+                out.append("      why: not stated")
+            out.append(f"      -> {f['remediation']}")
+    stale = [n for n in report.get("stated_reasons", []) if not n["matches_the_change"]]
+    if stale:
+        out += ["", "Stated reasons that match nothing in this change (left from an earlier task?): "
+                + ", ".join(n["path"] for n in stale)]
+    if s.get("unexplained"):
+        out += ["", f"{s['unexplained']} finding(s) have no stated reason. Write why each change was needed in "
+                f"{NOTES_FILE} (AGENTS.md section 6), or as `Why <path>: <reason>` lines in the commit message, "
+                "so the reviewer reads your reason next to the finding."]
     out += ["", {"PASS": "PASS", "FIX": "FIX: fix the findings above and run again.",
                  "ASK_HUMAN": "ASK_HUMAN: stop and ask before going further."}[report["status"]]]
     return "\n".join(out)
@@ -826,6 +922,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "mermaid"], default="text",
                         help="mermaid draws the touched crates, for a pull request description")
     parser.add_argument("--out", type=Path, help="also write the JSON report to this file")
+    parser.add_argument("--notes", type=Path, default=None,
+                        help=f"the author's reasons for the change (default: {NOTES_FILE} for uncommitted work)")
     args = parser.parse_args(argv)
     try:
         config = load_config()
@@ -838,7 +936,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.replay:
             print(replay(root, config, crates, args.replay))
             return 0
-        report = check(read_change(root, args.staged, args.base, args.commit), config, crates, args.scope)
+        change = read_change(root, args.staged, args.base, args.commit)
+        task, notes = read_notes(change, args.notes)
+        report = check(change, config, crates, args.scope, task=task, notes=notes)
     except ToolError as e:
         print(f"change-check: {e}", file=sys.stderr)
         return 3

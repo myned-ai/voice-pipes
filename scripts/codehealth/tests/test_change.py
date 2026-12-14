@@ -11,8 +11,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from codehealth.change import check, formatting_only, parse_diff, read_change, render_mermaid, weak_test  # noqa: E402
-from codehealth.repo import Crate, load_config  # noqa: E402
+from codehealth.change import (  # noqa: E402
+    check,
+    formatting_only,
+    parse_diff,
+    read_change,
+    read_notes,
+    render_mermaid,
+    render_text,
+    weak_test,
+)
+from codehealth.repo import Crate, ToolError, load_config  # noqa: E402
 from codehealth.source import measure  # noqa: E402
 
 CONFIG = """
@@ -136,6 +145,68 @@ class Repo(unittest.TestCase):
         found = [f for f in self.report()["findings"] if f["rule_id"] == "SCOPE-003"]
         self.assertEqual(len(found), 1)
         self.assertIn("`mute`", found[0]["message"])
+
+    # ── The author's reasons ────────────────────────────────
+
+    def rename(self):
+        self.write("engine/src/audio/gain.rs", BASE["engine/src/audio/gain.rs"].replace("pub fn mute()", "pub fn silence()"))
+
+    def with_notes(self, text: str, **kwargs):
+        notes_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(notes_dir.cleanup)
+        file = Path(notes_dir.name) / "change-notes.toml"
+        file.write_text(text, encoding="utf-8")
+        change = read_change(self.root, False, kwargs.get("base"), kwargs.get("commit"))
+        task, notes = read_notes(change, file)
+        return check(change, self.config, CRATES, [], ROOMY, task=task, notes=notes)
+
+    def test_a_stated_reason_sits_beside_its_finding_and_clears_nothing(self):
+        self.rename()
+        report = self.with_notes(
+            'task = "Rename mute"\n[[note]]\npath = "engine/src/audio/gain.rs"\nwhy = "The caller asked for silence."\n'
+        )
+        found = next(f for f in report["findings"] if f["rule_id"] == "SCOPE-003")
+        self.assertEqual(found["reason"], "The caller asked for silence.")
+        self.assertEqual(found["action"], "ask_human")
+        self.assertEqual(report["exit_code"], 2)
+        self.assertEqual(report["task"], "Rename mute")
+        self.assertIn("The caller asked for silence.", render_text(report))
+
+    def test_a_finding_without_a_reason_says_so(self):
+        self.rename()
+        report = self.report()
+        self.assertIsNone(next(f for f in report["findings"] if f["rule_id"] == "SCOPE-003")["reason"])
+        self.assertGreaterEqual(report["summary"]["unexplained"], 1)
+        self.assertIn("why: not stated", render_text(report))
+
+    def test_a_note_for_a_rule_wins_over_one_for_the_file_and_a_directory_covers_its_files(self):
+        self.rename()
+        report = self.with_notes(
+            '[[note]]\npath = "engine/src/audio"\nwhy = "General."\n'
+            '[[note]]\npath = "engine/**"\nrule = "SCOPE-003"\nwhy = "About the rename."\n'
+            '[[note]]\npath = "engine/src/gone.rs"\nwhy = "Left over."\n'
+        )
+        by_rule = {f["rule_id"]: f["reason"] for f in report["findings"]}
+        self.assertEqual(by_rule["SCOPE-003"], "About the rename.")
+        self.assertTrue(all(r in ("General.", "About the rename.") for r in by_rule.values()), by_rule)
+        stale = [n["path"] for n in report["stated_reasons"] if not n["matches_the_change"]]
+        self.assertEqual(stale, ["engine/src/gone.rs"])
+        self.assertIn("match nothing in this change", render_text(report))
+
+    def test_a_why_line_in_a_commit_message_is_a_reason(self):
+        self.rename()
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "rename mute\n\nWhy engine/src/audio/gain.rs SCOPE-003: Silence is the word the API uses.\n")
+        change = read_change(self.root, False, None, "HEAD")
+        task, notes = read_notes(change)
+        report = check(change, self.config, CRATES, [], ROOMY, task=task, notes=notes)
+        found = next(f for f in report["findings"] if f["rule_id"] == "SCOPE-003")
+        self.assertEqual(found["reason"], "Silence is the word the API uses.")
+
+    def test_a_note_without_a_why_is_a_tool_error(self):
+        self.rename()
+        with self.assertRaises(ToolError):
+            self.with_notes('[[note]]\npath = "engine"\n')
 
     def test_a_changed_signature_under_the_same_name_does_not(self):
         self.write("engine/src/audio/gain.rs", BASE["engine/src/audio/gain.rs"].replace("pub fn mute() -> i16", "pub fn mute() -> i32"))

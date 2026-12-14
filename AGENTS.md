@@ -184,6 +184,23 @@ Run the change check before you report a task as finished, and act on its exit c
 
 It asks a human when a change: is larger than nine in ten past changes (files, crates or lines); touches an area outside the stated scope; removes or weakens an existing test assertion; adds `#[allow]` for a protected lint or without a reason; adds a dependency; or edits a rule, a threshold or an allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/code-health.toml`, this file). Never edit those to make a finding go away. The smallest change that does the task is the right one: no drive-by refactors, renames or reformatting.
 
+**Say why.** Before you run the check, write down what you were asked and why each part of the change was needed, in `target/code-health/change-notes.toml` (git-ignored; start it afresh for each task):
+
+```toml
+task = "Reject a Twilio webhook whose signature covers a different URL"
+
+[[note]]
+path = "plugins/transport/twilio/src/lib.rs"   # a file, a directory, a glob, or "*" for the whole change
+why = "The signature check compared the configured URL, not the one the request arrived on."
+
+[[note]]
+path = "plugins/transport/twilio/src/crypto.rs"
+rule = "TEST-EDIT-001"                          # optional: answers one finding
+why = "The three HMAC vector tests moved to tests/crypto.rs unchanged; none was dropped."
+```
+
+The check prints your reason beside the finding it answers, and the reviewer reads it there. A reason explains a finding; it never clears one, so `2` still means ask. Write the cause, not the edit ("the old name collided with the SDK's", not "renamed the function"). When you commit, carry the reasons into the message body as `Why <path> [RULE-ID]: <reason>` lines, one per line, so they stay with the change.
+
 To have Claude Code run it by itself when it is about to stop, add this to `.claude/settings.json` (the folder is git-ignored, so each checkout opts in):
 
 ```json

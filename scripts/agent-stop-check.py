@@ -30,13 +30,17 @@ TIMEOUT_SECONDS = 120
 
 FIX = (
     "The change check found things to fix before this work is done. "
-    "Fix them, or say plainly which you are leaving and why.\n"
+    "Fix them, or say plainly which you are leaving and why, and write the "
+    "reason for each change in target/code-health/change-notes.toml "
+    "(AGENTS.md section 6).\n"
 )
 ASK = (
     "The change check found questions only a person can answer. Do not settle "
-    "them yourself and do not edit the rules to make them pass: end your turn "
-    "by putting each one to the person, with the file and the reason for the "
-    "change.\n"
+    "them yourself and do not edit the rules to make them pass. First write "
+    "why each flagged change was needed in target/code-health/change-notes.toml "
+    "(AGENTS.md section 6) wherever the check says `why: not stated`. Then end "
+    "your turn by putting each question to the person, with the file and your "
+    "reason.\n"
 )
 
 

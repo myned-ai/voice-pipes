@@ -54,6 +54,7 @@ h2 { font-size: 16px; margin: 0 0 4px; }
 h3 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 p { margin: 6px 0; }
 .note { color: var(--muted); font-size: 12px; max-width: 80ch; }
+small.why { display: block; margin-top: 3px; color: var(--ink); } small.why.none { color: var(--warn); }
 .toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .toolbar label { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
 select, input[type=text], input[type=number] { border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--panel); }
@@ -223,10 +224,16 @@ function allFindings() {
     functionality: f.file ? ((data.change.files.find((x) => x.path === f.file) || {}).functionality || null) : null });
   return out;
 }
+// The author's stated reason for the change a finding is about, or that none was given.
+function whyLine(f) {
+  if (f.source !== "change" && f.reason === undefined) return null;
+  if (f.reason) return h("small", { class: "why" }, h("b", {}, "Why (author): "), f.reason);
+  return f.action === "note" ? null : h("small", { class: "why none" }, "No reason stated for this change.");
+}
 function findingBlock(f) {
   return h("div", { class: "finding " + f.action },
     h("b", {}, f.rule_id), " ", f.message, h("small", {}, f.file ? editorLink(f.file, f.line) : "whole change"),
-    h("small", {}, f.remediation));
+    whyLine(f), h("small", {}, f.remediation));
 }
 
 // ── Architecture and change map ─────────────────────────────
@@ -325,6 +332,8 @@ function viewChange(stage) {
     h("span", {}, of("prod_files") + " production files, " + of("crates") + " crates, " + of("prod_lines") + " production lines, "
       + num(s.test_lines) + " test lines, " + of("functionalities") + " functionalities"),
     h("span", { class: "note" }, "Mode: " + c.mode + (c.scope.length ? ". Declared scope: " + c.scope.join(", ") : ". No scope declared"))));
+  put(stage, h("p", { class: "note" }, c.task ? [h("b", {}, "Task (author): "), c.task + " "] : "No task stated. ",
+    s.unexplained ? plural(s.unexplained, "finding") + " without a stated reason." : null));
   drawMap(stage, "change");
   const outside = c.components.filter((x) => !x.layer);
   if (outside.length) {
@@ -476,7 +485,7 @@ function viewFindings(stage) {
     h("span", { class: "note" }, shown.length + " of " + all.length)));
   put(stage, table(["Action", "Rule", "Where", "What", "Known debt"], shown.slice(0, 500).map((f) => ({
     cells: [h("span", { class: "chip " + ({ ask_human: "bad", fix: "warn", note: "plain", advisory: "plain" }[f.action]) }, f.action.replace("_", " ")),
-      h("code", {}, f.rule_id), f.file ? editorLink(f.file, f.line) : "whole change", f.message, f.known_debt ? "yes" : ""],
+      h("code", {}, f.rule_id), f.file ? editorLink(f.file, f.line) : "whole change", h("div", {}, f.message, whyLine(f)), f.known_debt ? "yes" : ""],
     onclick: (e) => { if (e.target.tagName !== "A" && f.file) select("file", f.file); } })), "No findings match."));
   if (shown.length > 500) put(stage, h("p", { class: "note" }, "Showing the first 500."));
 }
