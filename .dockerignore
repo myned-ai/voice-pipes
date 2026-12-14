@@ -17,8 +17,10 @@ voice-pipes/models/
 **/node_modules/
 
 # Misc
-*.wav
-# The benchmark's built-in caller clips are compiled into the binary.
-!voice-pipes-bench/assets/interruptions/*.wav
+# No blanket `*.wav` rule: the benchmark's caller clips under
+# voice-pipes-bench/assets are compiled into the binary, and a `!` negation to
+# re-include them makes BuildKit walk every ignored directory (which fails on
+# symlinks inside voice-pipes/models on Windows). Name the WAV dirs instead.
+voice-pipes/fixtures/
 *.log
 .env
