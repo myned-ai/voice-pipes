@@ -241,6 +241,7 @@ before relying on it.
 | `enabled` | bool | `true` | |
 | `min_chunks` | integer | `3` | `> 0`; ~20 ms per chunk |
 | `speech_threshold` | float | `2000.0` | `> 0`; RMS on the i16 scale |
+| `during_processing` | bool | `false` | Also cancel a reply while it is being prepared, before its first audio. If the speech had no words in it, `serve` answers the question after all. Not used with a realtime provider, which detects interruptions itself |
 
 ## `[transport]`
 

@@ -89,6 +89,11 @@ describe('buildInterruptTooltip', () => {
     expect(result).toContain('trigger: server VAD');
   });
 
+  it('includes early_barge trigger label', () => {
+    const result = buildInterruptTooltip({ interrupt_trigger: 'early_barge' });
+    expect(result).toContain('trigger: early barge (before first audio)');
+  });
+
   it('includes client_cancel trigger label', () => {
     const result = buildInterruptTooltip({ interrupt_trigger: 'client_cancel' });
     expect(result).toContain('trigger: client cancel');
@@ -359,6 +364,12 @@ describe('deriveTurnDisplayState', () => {
   it('returns "interrupted" for client_cancel trigger even without interrupted flag', () => {
     expect(
       deriveTurnDisplayState({ interrupt_trigger: 'client_cancel' }),
+    ).toBe('interrupted');
+  });
+
+  it('returns "interrupted" for early_barge trigger even without interrupted flag', () => {
+    expect(
+      deriveTurnDisplayState({ interrupt_trigger: 'early_barge' }),
     ).toBe('interrupted');
   });
 

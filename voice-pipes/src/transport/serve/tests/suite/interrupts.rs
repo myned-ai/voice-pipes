@@ -599,6 +599,227 @@ async fn listener_state_when_the_slow_cancel_began(
         .expect("the interrupt cancels the synthesis session")
 }
 
+/// A turn's cancellation token is in place before the turn is published as
+/// Processing. With `during_processing` on, speech is judged by that state,
+/// so the other order let it cancel the previous turn's token instead.
+#[tokio::test(start_paused = true)]
+async fn a_turn_can_be_cancelled_as_soon_as_it_is_processing() {
+    let mut bed = AgentTestBed::new(vec![]);
+    bed.fake_completed_turn(6);
+    bed.text_message("and another thing").await;
+    let injected = bed.text_utt_rx.try_recv().expect("utterance injected");
+
+    // The token an earlier turn left behind.
+    let stale = tokio_util::sync::CancellationToken::new();
+    stale.cancel();
+    let cancel_watch_rx = bed.cancel_watch_tx.subscribe();
+    bed.cancel_watch_tx.send(stale).unwrap();
+
+    // A client that has stopped reading holds the runner at the state change.
+    let (out_tx, _out_rx) = mpsc::channel(1);
+    out_tx
+        .try_send(ServerMessage::Control(ServerControl::StateChanged {
+            state: crate::transport::PipelineState::Listening,
+        }))
+        .unwrap();
+    bed.out_tx = out_tx;
+    {
+        let mut ctx = classic_ctx!(bed);
+        let held = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            ctx.handle_utterance(
+                injected,
+                &bed.cancel_watch_tx,
+                &bed.proc_audio_tx,
+                &bed.post_processors,
+                &None,
+                &bed.metrics_tx,
+                &bed.tts_cold_start,
+                &bed.state,
+            ),
+        )
+        .await;
+        assert!(held.is_err(), "the runner waits on the client");
+    };
+    assert_eq!(get_turn_state(&bed.turn_state), TurnState::Processing);
+    assert!(
+        !cancel_watch_rx.borrow().is_cancelled(),
+        "speech would cancel the previous turn's token"
+    );
+}
+
+/// Hears a question in the first utterance and no words in any later one.
+struct QuestionThenNoise;
+
+#[async_trait::async_trait]
+impl crate::stt::SttProvider for QuestionThenNoise {
+    async fn transcribe(
+        &self,
+        _audio: &crate::audio::AudioFrame,
+    ) -> Result<crate::stt::TranscriptionResult, crate::stt::SttError> {
+        Ok(crate::stt::TranscriptionResult::new("", true))
+    }
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<crate::stt::TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), crate::stt::SttError> {
+        let mut words = "what time is it";
+        while let Some(chunk) = audio_rx.recv().await {
+            if chunk.is_last {
+                let heard = crate::stt::TranscriptionResult::new(words, true);
+                let _ = tx.send(heard).await;
+                words = "";
+            }
+        }
+        Ok(())
+    }
+    fn expected_sample_rate(&self) -> u32 {
+        16_000
+    }
+    fn name(&self) -> &'static str {
+        "question-then-noise"
+    }
+    fn capabilities(&self) -> std::collections::HashSet<voice_pipes_sdk::SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// A sound with no words in it cancels a reply the caller has not heard any
+/// of. Nothing else is coming, so the question is answered after all.
+#[tokio::test]
+async fn a_question_whose_reply_a_noise_cancelled_is_still_answered() {
+    use crate::transport::{ClientControl, ClientMessage};
+
+    let state = test_state_customised(true, true, None, |state| {
+        Arc::get_mut(&mut state.config).unwrap().barge_in = Some(crate::config::BargeInConfig {
+            during_processing: true,
+            ..Default::default()
+        });
+        state.stt = Some(Arc::new(QuestionThenNoise));
+        state.tts = Some(Arc::new(
+            crate::test_support::FakeTts::new(16_000)
+                .with_frame(1600, 100)
+                .with_delay(std::time::Duration::from_secs(1)),
+        ));
+    });
+    let (client, server) = crate::transport::direct::channel_pair();
+    let session = tokio::spawn(crate::transport::serve::run_session(
+        Box::new(server),
+        state,
+    ));
+    handshake_with_rate(&client, Some(16_000)).await;
+
+    let sound = async || {
+        for _ in 0..10 {
+            let chunk = crate::pipeline::AudioChunk::audio(vec![8_000; 320], 16_000);
+            client
+                .send_client(ClientMessage::Audio(chunk))
+                .await
+                .unwrap();
+        }
+    };
+    let end_of_sound = ClientMessage::Control(ClientControl::CommitInput);
+
+    sound().await;
+    client.send_client(end_of_sound.clone()).await.unwrap();
+
+    let mut trace = Vec::new();
+    let answered = tokio::time::timeout(AGENT_TEST_TIMEOUT, async {
+        while let Ok(Some(msg)) = client.recv_server().await {
+            match msg {
+                ServerMessage::Audio(c) if !c.samples.is_empty() => return true,
+                ServerMessage::Control(ServerControl::StateChanged { state }) => {
+                    trace.push(format!("{state:?}"));
+                    match (trace.len(), state) {
+                        (1, PipelineState::Processing) => sound().await,
+                        (_, PipelineState::Listening) => {
+                            client.send_client(end_of_sound.clone()).await.unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+                ServerMessage::Control(ServerControl::UtteranceDropped { reason, .. }) => {
+                    trace.push(reason);
+                }
+                _ => {}
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(
+        trace,
+        [
+            "Processing",
+            "Draining",
+            "Listening",
+            "empty_transcript",
+            "Processing",
+            "Speaking",
+        ]
+    );
+    assert_eq!(answered, Ok(true), "the caller was left without an answer");
+
+    drop(client);
+    let _ = tokio::time::timeout(AGENT_TEST_TIMEOUT, session).await;
+}
+
+/// The question goes in again only when nothing replaced it: not once it has
+/// been asked again, after new words, after the client's own cancel, or when
+/// the user had already heard some of the reply.
+#[tokio::test(start_paused = true)]
+async fn a_question_is_repeated_only_when_nothing_replaced_it() {
+    async fn ask(bed: &mut AgentTestBed, text: &str) {
+        let question = crate::pipeline::Utterance {
+            text: text.into(),
+            utterance_id: bed.tracker.current_utterance_id + 1,
+            ..Default::default()
+        };
+        classic_ctx!(bed)
+            .handle_utterance(
+                question,
+                &bed.cancel_watch_tx,
+                &bed.proc_audio_tx,
+                &bed.post_processors,
+                &None,
+                &bed.metrics_tx,
+                &bed.tts_cold_start,
+                &bed.state,
+            )
+            .await;
+    }
+    async fn repeated(bed: &mut AgentTestBed) -> Option<String> {
+        let tx = bed.text_utt_tx.clone();
+        classic_ctx!(bed).answer_unheard_question(&tx).await;
+        bed.text_utt_rx.try_recv().ok().map(|u| u.text)
+    }
+
+    let mut bed = AgentTestBed::new(vec![]);
+    ask(&mut bed, "first").await;
+    assert_eq!(repeated(&mut bed).await, None, "its reply is on the way");
+
+    bed.barge_in().await;
+    assert_eq!(repeated(&mut bed).await.as_deref(), Some("first"));
+    assert_eq!(repeated(&mut bed).await, None, "already asked again");
+
+    ask(&mut bed, "second").await;
+    bed.barge_in().await;
+    ask(&mut bed, "third").await;
+    assert_eq!(repeated(&mut bed).await, None, "new words replaced it");
+
+    bed.barge_in().await;
+    bed.cancel().await;
+    assert_eq!(repeated(&mut bed).await, None, "the client cancelled it");
+
+    ask(&mut bed, "fourth").await;
+    crate::pipeline::set_turn_state(&bed.turn_state, TurnState::Speaking);
+    bed.barge_in().await;
+    assert_eq!(repeated(&mut bed).await, None, "its reply was being heard");
+}
+
 /// The listener is served before the synthesiser: output is suppressed and
 /// the client told to flush before the runner waits on a session that may
 /// take seconds to cancel. In the other order a barge-in keeps playing

@@ -1007,6 +1007,7 @@ fn default_silence_timeout_ms() -> u64 {
 /// enabled = true
 /// min_chunks = 3            # consecutive speech chunks to trigger (default 3)
 /// speech_threshold = 2000.0 # RMS threshold for speech detection
+/// during_processing = false # also interrupt before the reply's first audio
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1022,6 +1023,10 @@ pub struct BargeInConfig {
     /// Higher values reduce false positives from background noise.
     #[serde(default = "default_barge_in_threshold")]
     pub speech_threshold: f64,
+    /// Also evaluate barge-in while the reply is being prepared, before its
+    /// first audio is released (default false: only while speaking).
+    #[serde(default)]
+    pub during_processing: bool,
 }
 
 impl Default for BargeInConfig {
@@ -1030,6 +1035,7 @@ impl Default for BargeInConfig {
             enabled: default_barge_in_enabled(),
             min_chunks: default_barge_in_min_chunks(),
             speech_threshold: default_barge_in_threshold(),
+            during_processing: false,
         }
     }
 }

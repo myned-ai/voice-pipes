@@ -212,6 +212,13 @@ impl ComponentParamSchema for BargeInConfig {
                 0.0,
                 10_000.0,
             ),
+            ParamDescriptor::mutable_bool(
+                "during_processing",
+                "During processing",
+                "Also interrupt while the reply is being prepared, before its first \
+                 audio is released, so a user who resumes speaking after a pause \
+                 cancels a reply they have not heard yet.",
+            ),
         ]
     }
 
@@ -222,6 +229,10 @@ impl ComponentParamSchema for BargeInConfig {
         m.insert(
             "speech_threshold".into(),
             serde_json::json!(self.speech_threshold),
+        );
+        m.insert(
+            "during_processing".into(),
+            serde_json::json!(self.during_processing),
         );
         m
     }

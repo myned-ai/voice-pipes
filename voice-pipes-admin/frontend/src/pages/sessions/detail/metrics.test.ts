@@ -226,9 +226,11 @@ describe('computeSessionMetrics — turn counts', () => {
       completedUtt(2, { interrupted: true, interrupt_trigger: 'client_cancel' }),
       completedUtt(3, { client_interrupted: true }),
       completedUtt(4),
+      completedUtt(5, { interrupted: true, interrupt_trigger: 'early_barge' }),
     ];
     const m = computeSessionMetrics(utterances, []);
-    expect(m.serverBargeIns).toBe(1);
+    // An early barge (before the reply's first audio) is the server's too.
+    expect(m.serverBargeIns).toBe(2);
     expect(m.clientBargeIns).toBe(1);
     expect(m.playbackBargeIns).toBe(1);
   });

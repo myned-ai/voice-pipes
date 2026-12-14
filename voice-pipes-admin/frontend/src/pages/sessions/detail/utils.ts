@@ -57,6 +57,8 @@ export function buildInterruptTooltip(summary: TurnSummary | undefined): string 
   }
   if (summary.interrupt_trigger === 'server_vad') {
     parts.push('trigger: server VAD');
+  } else if (summary.interrupt_trigger === 'early_barge') {
+    parts.push('trigger: early barge (before first audio)');
   } else if (summary.interrupt_trigger === 'client_cancel') {
     parts.push('trigger: client cancel');
   } else if (summary.client_interrupted) {
@@ -328,7 +330,8 @@ export function firstSentenceStartupMs(opts: {
  * - `terminated`: server aborted the turn (failure path).
  * - `interrupted`: server-side barge-in stopped LLM/TTS generation.
  *   Detected via `interrupted === true` OR an explicit `interrupt_trigger` of
- *   `server_vad` / `client_cancel` (server-mediated cancellation).
+ *   `server_vad` / `early_barge` / `client_cancel` (server-mediated
+ *   cancellation).
  * - `playback_barge_in`: client-only interruption — `client_interrupted === true`
  *   without any server-side interruption. The turn completed on the server but
  *   the client stopped audio playback early. This is NOT a failure.
@@ -344,6 +347,7 @@ export function deriveTurnDisplayState(
   const serverInterrupted =
     summary.interrupted === true ||
     summary.interrupt_trigger === 'server_vad' ||
+    summary.interrupt_trigger === 'early_barge' ||
     summary.interrupt_trigger === 'client_cancel';
   if (serverInterrupted) return 'interrupted';
 

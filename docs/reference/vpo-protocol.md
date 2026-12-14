@@ -284,6 +284,10 @@ sequenceDiagram
     S-->>C: turn_metrics(snapshot{ interrupted:true, open spans })
 ```
 
+An `early_barge` is the server hearing speech during `processing`, before any of the turn's audio was
+sent. Steps 2–4 do not apply to it: there is nothing to flush or report, and the server returns to
+`listening` on its own.
+
 A conformant server MUST send `clear_audio` before `text_truncated`, and MUST prefer the client's
 `last_played_offset_ms` over a best-effort boundary when present. A conformant client MUST honor
 `clear_audio` synchronously and MUST send `playback_report` after an interruption it observed.

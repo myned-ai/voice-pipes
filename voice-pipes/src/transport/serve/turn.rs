@@ -104,6 +104,11 @@ pub(super) struct TurnTracker {
     /// into the session aggregate). An interrupt arriving after this point
     /// only cuts the client-side tail; it must not emit a second snapshot.
     pub metrics_emitted: bool,
+    /// What the user asked in the current turn (`None` for agent speech).
+    pub question: Option<String>,
+    /// A question whose reply speech cancelled before any of it was heard.
+    /// Answered after all if that speech turns out to have no words in it.
+    pub unanswered: Option<String>,
 }
 
 /// Running aggregate of per-turn metrics for a single session.
@@ -247,6 +252,8 @@ impl TurnTracker {
             eou_sent: false,
             last_interruption_trigger: None,
             metrics_emitted: false,
+            question: None,
+            unanswered: None,
         }
     }
 

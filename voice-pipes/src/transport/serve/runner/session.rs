@@ -1128,6 +1128,8 @@ impl<'s> ClassicSession<'s> {
                     audio_ms,
                 }))
                 .await;
+            let (mut ctx, refs) = self.split();
+            ctx.answer_unheard_question(refs.text_utt_tx).await;
         }
         GO_ON
     }

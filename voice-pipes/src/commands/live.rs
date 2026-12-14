@@ -205,7 +205,9 @@ pub async fn run_live(
     let barge_in_settings = cfg
         .barge_in
         .as_ref()
-        .map(|bi| pipeline::BargeInSettings::new(bi.speech_threshold, bi.min_chunks, false))
+        .map(|bi| {
+            pipeline::BargeInSettings::new(bi.speech_threshold, bi.min_chunks, bi.during_processing)
+        })
         .unwrap_or_default();
 
     // If barge-in is enabled, split mic audio to both STT and interrupt monitor.
@@ -392,7 +394,6 @@ pub async fn run_live(
             break;
         }
 
-        pipeline::set_turn_state(&turn_state, pipeline::TurnState::Processing);
         tracing::info!(
             utterance_id = utterance.utterance_id,
             chars = utterance.text.chars().count(),
@@ -412,6 +413,8 @@ pub async fn run_live(
         if let Some(ref tx) = cancel_watch_tx {
             let _ = tx.send(cancel.clone());
         }
+        // After the token: speech is judged by the state and cancels the token.
+        pipeline::set_turn_state(&turn_state, pipeline::TurnState::Processing);
 
         // Spawn process_utterance (LLM -> TTS) for this utterance.
         let proc_tx = utterance_audio_tx.clone();
