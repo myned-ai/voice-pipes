@@ -2067,56 +2067,97 @@ impl SttProvider for SlowSecondSegment {
     }
 }
 
-/// The text committed when the user speaks, pauses and speaks on, with a
-/// silence timeout shorter than the recogniser takes over the second part.
-/// Without `second_ends` the audio stops before the second part's end.
-async fn committed_after_a_pause(stt: SlowSecondSegment, second_ends: bool) -> String {
-    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
-    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
-    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(500));
-    let handle = tokio::spawn(stt_task(
-        mic_rx,
-        text_tx,
-        None,
-        Arc::new(stt),
-        td,
-        None,
-        None,
-        0,
-        None,
-        None,
-    ));
-    for ends in [true, second_ends] {
+/// A session in which the user speaks, pauses and speaks on, with a silence
+/// timeout shorter than the recogniser takes over the second part. Without
+/// `second_ends` the audio stops before the second part's end.
+struct PausedSpeech {
+    mic_tx: mpsc::Sender<AudioChunk>,
+    text_rx: mpsc::Receiver<Utterance>,
+    events: tokio::sync::broadcast::Receiver<crate::pipeline::events::PipelineEvent>,
+}
+
+impl PausedSpeech {
+    async fn spoken(stt: SlowSecondSegment, second_ends: bool) -> Self {
+        let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
+        let (text_tx, text_rx) = mpsc::channel::<Utterance>(4);
+        let (events_tx, events) = tokio::sync::broadcast::channel(16);
+        let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(500));
+        tokio::spawn(stt_task(
+            mic_rx,
+            text_tx,
+            None,
+            Arc::new(stt),
+            td,
+            None,
+            Some(events_tx),
+            0,
+            None,
+            None,
+        ));
+        let session = Self {
+            mic_tx,
+            text_rx,
+            events,
+        };
+        for ends in [true, second_ends] {
+            session.speak(ends).await;
+            // The pause: long enough for the first answer, shorter than the
+            // timeout.
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        session
+    }
+
+    async fn speak(&self, ends: bool) {
         let spoken_at = Some(std::time::Instant::now());
         let speech = AudioChunk::audio(vec![1000; 320], 16000).with_last_speech_at(spoken_at);
-        let end = AudioChunk::audio(Vec::new(), 16000)
-            .with_end_of_utterance(true)
-            .with_last_speech_at(spoken_at);
-        mic_tx.send(speech).await.unwrap();
+        self.mic_tx.send(speech).await.unwrap();
         if ends {
-            mic_tx.send(end).await.unwrap();
+            let end = AudioChunk::audio(Vec::new(), 16000)
+                .with_end_of_utterance(true)
+                .with_last_speech_at(spoken_at);
+            self.mic_tx.send(end).await.unwrap();
         }
-        // The pause: long enough for the first answer, shorter than the timeout.
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
-    let utterance = tokio::time::timeout(std::time::Duration::from_secs(10), text_rx.recv())
-        .await
-        .expect("utterance timed out")
-        .expect("utterance channel closed");
-    handle.abort();
-    utterance.text
+
+    async fn committed(&mut self) -> String {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.text_rx.recv())
+            .await
+            .expect("utterance timed out")
+            .expect("utterance channel closed")
+            .text
+    }
 }
 
 /// Silence does not end a turn on its first part while the recogniser still
 /// owes the second; if that never comes, the first part is committed.
 #[tokio::test]
 async fn silence_waits_for_the_part_still_being_recognised() {
+    let committed = async |second, second_ends| {
+        let mut session = PausedSpeech::spoken(SlowSecondSegment(second), second_ends).await;
+        session.committed().await
+    };
     let (answered, unanswered, cut_off) = tokio::join!(
-        committed_after_a_pause(SlowSecondSegment(Some("what else can I take")), true),
-        committed_after_a_pause(SlowSecondSegment(None), true),
-        committed_after_a_pause(SlowSecondSegment(None), false),
+        committed(Some("what else can I take"), true),
+        committed(None, true),
+        committed(None, false),
     );
     assert_eq!(answered, "my flight got canceled what else can I take");
     assert_eq!(unanswered, "my flight got canceled");
     assert_eq!(cut_off, "my flight got canceled");
+}
+
+/// Once a turn has ended without the text it was owed, what the user says
+/// next is not given up on in its place.
+#[tokio::test]
+async fn text_owed_to_an_ended_turn_does_not_time_out_the_next_one() {
+    let mut session = PausedSpeech::spoken(SlowSecondSegment(None), true).await;
+    session.committed().await;
+    session.speak(false).await;
+    tokio::time::pause();
+    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    assert!(
+        session.events.try_recv().is_err(),
+        "the next turn was dropped"
+    );
 }

@@ -114,8 +114,7 @@ pub async fn stt_task(
             // The tick keeps its own time: a timer started afresh in each
             // pass of this loop never fired while audio kept arriving.
             _ = silence_tick.tick(),
-                if !task.turn.text.trim().is_empty()
-                    && task.turn.last_final_result.is_some() =>
+                if !task.turn.text.trim().is_empty() && task.turn.last_final_result.is_some() =>
             {
                 if !task.awaits_more_text() && !task.on_silence_tick(&sink).await {
                     break;
@@ -368,6 +367,7 @@ impl SttLoop {
         if !signal.is_complete() || owed || self.turn.text.trim().is_empty() {
             return true;
         }
+        self.final_due_since = None;
         self.turn
             .complete(
                 sink,
@@ -400,6 +400,9 @@ impl SttLoop {
         if !signal.is_complete() {
             return true;
         }
+        // What the recogniser still owes goes with the turn: the next one
+        // must not be given up on for it.
+        self.final_due_since = None;
         self.turn
             .complete(
                 sink,
