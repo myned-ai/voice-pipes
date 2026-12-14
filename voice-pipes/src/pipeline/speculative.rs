@@ -8,6 +8,10 @@ use crate::config::SpeculativeConfig;
 use crate::text::{self, TextFragment, TextProcessor};
 use crate::tts::TtsProvider;
 
+/// How long a cancelled run that was already committed may take to record
+/// its turn in history; the same grace a turn's own LLM task gets.
+const COMMITTED_RUN_CANCEL_GRACE: Duration = Duration::from_millis(250);
+
 /// The result of committing a turn.
 #[derive(Debug)]
 pub enum SpeculativeCommitResult {
@@ -51,7 +55,8 @@ impl std::fmt::Debug for SpeculativeSessionManager {
 }
 
 pub(crate) struct SpeculativeState {
-    /// Baseline history snapshot taken at the start of the turn
+    /// Baseline history snapshot taken at the start of the turn. Cleared at
+    /// commit: from then on a cancel must not undo the turn.
     baseline_snapshot: Option<Vec<Option<Box<dyn std::any::Any + Send + Sync>>>>,
     /// Last partial text we triggered speculation for
     pub(crate) last_speculative_input: String,
@@ -369,6 +374,7 @@ impl SpeculativeSessionManager {
     pub async fn commit(&self, final_text: &str) -> SpeculativeCommitResult {
         let mut state = self.state.lock().await;
         state.turn_active = false;
+        let baseline_snapshot = state.baseline_snapshot.take();
 
         let final_normalized = normalize_text(final_text);
         let speculative_normalized = normalize_text(&state.last_speculative_input);
@@ -455,7 +461,7 @@ impl SpeculativeSessionManager {
             }
 
             // Restore history baseline to clear out speculation mutations
-            if let Some(ref snapshot) = state.baseline_snapshot {
+            if let Some(ref snapshot) = baseline_snapshot {
                 for (p, snap) in self.processors.iter().zip(snapshot) {
                     if let Some(s) = snap {
                         p.restore_history(s.as_ref());
@@ -474,7 +480,8 @@ impl SpeculativeSessionManager {
         }
     }
 
-    /// Cancel the current speculative run immediately.
+    /// Cancel the current run. Before the commit its history is undone; after
+    /// it the run is the user's turn, which gets a moment to record itself.
     pub async fn cancel(&self) {
         let mut state = self.state.lock().await;
         state.turn_active = false;
@@ -482,11 +489,20 @@ impl SpeculativeSessionManager {
         if let Some(cancel) = state.active_cancel.take() {
             cancel.cancel();
         }
-        if let Some(h) = state.active_llm_task.take() {
-            h.abort();
-        }
         if let Some(h) = state.active_coordinator_task.take() {
             h.abort();
+        }
+        if let Some(mut h) = state.active_llm_task.take() {
+            let committed = state.baseline_snapshot.is_none();
+            if !committed
+                || tokio::time::timeout(COMMITTED_RUN_CANCEL_GRACE, &mut h)
+                    .await
+                    .is_err()
+            {
+                h.abort();
+                // Ended, not just told to: it must not write history later.
+                let _ = h.await;
+            }
         }
 
         // Restore baseline history state

@@ -209,6 +209,9 @@ impl ConversationMemoryWrapper {
         self.last_turn_truncatable
             .store(false, std::sync::atomic::Ordering::Release);
         let mut history = self.history.write();
+        Self::close_interrupted_turn(&mut history);
+        // Turns cut off one after the other record no reply to trim it after.
+        Self::evict_oldest_turns(&mut history, self.history_max_turns);
         // Append user's input to history
         history.push(Message {
             role: "user".to_string(),
@@ -227,6 +230,26 @@ impl ConversationMemoryWrapper {
         }
 
         prompt
+    }
+
+    /// Answer a user message that an interrupted turn left without a reply
+    /// with the interruption marker, so what the user said stays in history
+    /// and the next turn reads as its continuation. Context may have been
+    /// injected after the message.
+    fn close_interrupted_turn(history: &mut Vec<Message>) {
+        let unanswered = history
+            .iter()
+            .rposition(|m| m.role != "system")
+            .filter(|&i| history.get(i).is_some_and(|m| m.role == "user"));
+        if let Some(index) = unanswered {
+            history.insert(
+                index + 1,
+                Message {
+                    role: "assistant".to_string(),
+                    content: INTERRUPTED_MARKER.to_string(),
+                },
+            );
+        }
     }
 
     /// Roll back the trailing user message that was optimistically appended for
@@ -497,7 +520,7 @@ impl TextProcessor for ConversationMemoryWrapper {
 
         let stream_result = self
             .inner
-            .process_stream(&prompt, intercept_tx, cancel)
+            .process_stream(&prompt, intercept_tx, cancel.clone())
             .await;
 
         // Collect whatever the inner processor streamed before finishing or
@@ -516,6 +539,9 @@ impl TextProcessor for ConversationMemoryWrapper {
                 // what the user actually heard.
                 self.append_assistant_response(&text);
             }
+            // The user cut in before any reply: what they said stays, and the
+            // next turn closes it (`close_interrupted_turn`).
+            None if cancel.is_cancelled() => {}
             None => {
                 // Nothing was produced (immediate failure or empty stream);
                 // roll back the optimistic user message to avoid a dangling turn.
@@ -540,6 +566,7 @@ impl TextProcessor for ConversationMemoryWrapper {
             .store(false, std::sync::atomic::Ordering::Release);
         let prompt = {
             let mut history = self.history.write();
+            Self::close_interrupted_turn(&mut history);
             history.push(Message {
                 role: "system".to_string(),
                 content: context.to_string(),
@@ -598,6 +625,7 @@ impl TextProcessor for ConversationMemoryWrapper {
     async fn append_assistant_message(&self, text: &str) {
         // Agent `Say` turn spoken via the TTS-only path: record it so
         // history stays complete (and barge-in truncation can find it).
+        Self::close_interrupted_turn(&mut self.history.write());
         self.append_assistant_response(text);
     }
 

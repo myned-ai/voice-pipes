@@ -266,6 +266,7 @@ impl OpenAiCompatProcessor {
                 // Barge-in before the model answered: end the turn
                 // quietly, the same way a cancelled stream does.
                 tracing::info!("OpenAI-compat request cancelled before a response");
+                self.record_streamed_turn(input, input_role, String::new(), &[], true);
                 let _ = tx
                     .send(TextFragment::new(String::new()).with_is_end_of_response(true))
                     .await;
@@ -402,7 +403,13 @@ impl OpenAiCompatProcessor {
         // Record the turn in conversation history before awaiting channel sends
         // so that a cancelled downstream consumer cannot abort the task before
         // the partial assistant entry is available for `truncate_history`.
-        self.record_streamed_turn(input, input_role, turn.full_response, &tool_calls);
+        self.record_streamed_turn(
+            input,
+            input_role,
+            turn.full_response,
+            &tool_calls,
+            cancelled,
+        );
 
         if !final_text.is_empty() {
             tracing::debug!(
@@ -477,12 +484,17 @@ impl OpenAiCompatProcessor {
     /// turn (there is no native tool-role history here — see
     /// `enforce_role_alternation` for why the wire shape stays plain
     /// user/assistant text).
+    ///
+    /// A turn cancelled before any reply keeps its input. A user's words are
+    /// answered by the interruption marker, so their next ones continue them;
+    /// context an agent injected has nothing to continue.
     fn record_streamed_turn(
         &self,
         input: &str,
         input_role: &str,
         response: String,
         tool_calls: &[PendingToolCall],
+        cancelled: bool,
     ) {
         let mut assistant_entry = response;
         for call in tool_calls {
@@ -496,25 +508,31 @@ impl OpenAiCompatProcessor {
             );
         }
         let proc_id = std::ptr::from_ref(self) as usize;
-        if assistant_entry.is_empty() {
+        let has_reply = !assistant_entry.is_empty();
+        if !has_reply && !cancelled {
             tracing::warn!(
                 proc_id,
                 "process_stream: empty response and no tool calls, skipping history append"
             );
             return;
         }
+        if !has_reply && input_role == "user" {
+            assistant_entry.push_str(crate::INTERRUPTED_MARKER);
+        }
         let mut history = self.history.lock();
         history.push(ChatMessage {
             role: input_role.into(),
             content: input.to_string(),
         });
-        history.push(ChatMessage {
-            role: "assistant".into(),
-            content: assistant_entry,
-        });
+        if !assistant_entry.is_empty() {
+            history.push(ChatMessage {
+                role: "assistant".into(),
+                content: assistant_entry,
+            });
+        }
         Self::evict_oldest_turns(&mut history, self.config.history_max_turns as usize);
         self.last_turn_truncatable
-            .store(true, std::sync::atomic::Ordering::Release);
+            .store(has_reply, std::sync::atomic::Ordering::Release);
         tracing::debug!(
             proc_id,
             history_len = history.len(),

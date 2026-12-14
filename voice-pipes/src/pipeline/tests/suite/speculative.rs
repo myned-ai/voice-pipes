@@ -565,3 +565,94 @@ async fn test_speculative_speedup_proof() {
         "Expected speculative audio to be at least 6x faster, got {speedup_audio:.2}x"
     );
 }
+
+const RECORD_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// A processor whose history is the inputs it answered, each recorded a
+/// moment after its reply.
+struct Remembering(Arc<parking_lot::Mutex<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl TextProcessor for Remembering {
+    fn name(&self) -> &'static str {
+        "remembering"
+    }
+
+    async fn process(&self, input: &str) -> Result<String, crate::text::TextProcessorError> {
+        self.0.lock().push(input.to_string());
+        Ok("ok".to_string())
+    }
+
+    async fn process_stream(
+        &self,
+        input: &str,
+        tx: mpsc::Sender<crate::text::TextFragment>,
+        _cancel: CancellationToken,
+    ) -> Result<(), crate::text::TextProcessorError> {
+        let _ = tx
+            .send(crate::text::TextFragment::new("ok").with_is_end_of_response(true))
+            .await;
+        tokio::time::sleep(RECORD_DELAY).await;
+        self.0.lock().push(input.to_string());
+        Ok(())
+    }
+
+    fn snapshot_history(&self) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        Some(Box::new(self.0.lock().clone()))
+    }
+
+    fn restore_history(&self, snapshot: &(dyn std::any::Any + Send + Sync)) {
+        if let Some(history) = snapshot.downcast_ref::<Vec<String>>() {
+            self.0.lock().clone_from(history);
+        }
+    }
+}
+
+/// A manager over a [`Remembering`] processor, its turn started, with a
+/// speculation on "what is the cost" that has replied.
+async fn speculated_turn() -> (
+    SpeculativeSessionManager,
+    Arc<parking_lot::Mutex<Vec<String>>>,
+) {
+    let history = Arc::new(parking_lot::Mutex::new(vec!["earlier".to_string()]));
+    let processors: Arc<Vec<Box<dyn TextProcessor>>> =
+        Arc::new(vec![Box::new(Remembering(Arc::clone(&history)))]);
+    let config = crate::config::SpeculativeConfig {
+        enabled: true,
+        speculative_tts: false,
+        min_partial_interval_ms: 0,
+    };
+    let manager = SpeculativeSessionManager::new(processors, Arc::new(FakeTts::new(16000)), config);
+    manager.start_turn().await;
+    manager.handle_partial("what is the cost").await;
+    let start = tokio::time::Instant::now();
+    while manager.state.lock().await.tokens_generated == 0 {
+        assert!(start.elapsed() <= std::time::Duration::from_millis(500));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(history.lock().len(), 1, "not recorded yet");
+    (manager, history)
+}
+
+/// A barge-in after the commit keeps the turn the user had just spoken, even
+/// when it is still to be recorded.
+#[tokio::test(start_paused = true)]
+async fn a_barge_in_after_the_commit_keeps_the_committed_turn() {
+    let (manager, history) = speculated_turn().await;
+    assert!(matches!(
+        manager.commit("what is the cost").await,
+        SpeculativeCommitResult::Accepted { .. }
+    ));
+    manager.cancel().await;
+    assert_eq!(*history.lock(), ["earlier", "what is the cost"]);
+}
+
+/// Before the commit a cancel undoes the speculation.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_before_the_commit_undoes_the_speculation() {
+    let (manager, history) = speculated_turn().await;
+    tokio::time::sleep(2 * RECORD_DELAY).await;
+    assert_eq!(history.lock().len(), 2, "the speculation is recorded");
+    manager.cancel().await;
+    assert_eq!(*history.lock(), ["earlier"]);
+}

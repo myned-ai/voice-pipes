@@ -586,3 +586,135 @@ async fn a_history_past_the_window_is_trimmed_to_fit() {
     assert_eq!(h.first().map(|m| m.role.as_str()), Some("user"));
     assert!(h.len() < 8, "older turns dropped: {} left", h.len());
 }
+
+/// An inner processor that never replies to the user: it ends on the cancel,
+/// or with `hang` not even then (a prompt ingest outlasting the runner's
+/// grace). It does reply to a prompt that ends with the agent's context.
+struct Silent {
+    hang: bool,
+}
+
+const CONTEXT: &str = "the order has shipped";
+
+#[async_trait]
+impl TextProcessor for Silent {
+    fn name(&self) -> &'static str {
+        "silent"
+    }
+
+    async fn process(&self, _input: &str) -> Result<String, TextProcessorError> {
+        Ok("reply".into())
+    }
+
+    async fn process_stream(
+        &self,
+        input: &str,
+        tx: mpsc::Sender<TextFragment>,
+        cancel: CancellationToken,
+    ) -> Result<(), TextProcessorError> {
+        if input.contains(CONTEXT) {
+            let reply = TextFragment::new("it is on its way").with_is_end_of_response(true);
+            let _ = tx.send(reply).await;
+            return Ok(());
+        }
+        cancel.cancelled().await;
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+}
+
+/// A conversation of one answered turn, then one cut off before any reply: by
+/// the cancel or, with `hang`, by an abort after it.
+async fn cut_off_turn(hang: bool) -> ConversationMemoryWrapper {
+    let w = ConversationMemoryWrapper::new(
+        Box::new(Silent { hang }),
+        Box::new(ChatMlTemplate),
+        "system",
+        None,
+    );
+    w.process("first").await.unwrap();
+    cut_off(&w, "where was I").await;
+    w
+}
+
+async fn cut_off(w: &ConversationMemoryWrapper, input: &str) {
+    let cancel = CancellationToken::new();
+    let (tx, _rx) = mpsc::channel::<TextFragment>(4);
+    let turn = w.process_stream(input, tx, cancel.clone());
+    // Dropped if it has not ended by then, as an aborted task is.
+    let turn = tokio::time::timeout(std::time::Duration::from_millis(50), turn);
+    let _ = tokio::join!(turn, async { cancel.cancel() });
+}
+
+fn contents(w: &ConversationMemoryWrapper) -> Vec<String> {
+    w.history.read().iter().map(|m| m.content.clone()).collect()
+}
+
+/// A turn cut off before any reply keeps what the user said: the next turn
+/// finds it answered by the marker, ahead of any context injected since.
+#[tokio::test]
+async fn a_turn_cancelled_before_any_reply_is_closed_by_the_next_one() {
+    for hang in [false, true] {
+        let w = cut_off_turn(hang).await;
+        assert_eq!(w.truncate_history(""), None, "not the previous reply");
+        w.inject_context(CONTEXT).await;
+        w.process("and then").await.unwrap();
+        assert_eq!(
+            contents(&w),
+            [
+                "first",
+                "reply",
+                "where was I",
+                INTERRUPTED_MARKER,
+                CONTEXT,
+                "and then",
+                "reply"
+            ],
+            "hang: {hang}"
+        );
+    }
+}
+
+/// What the agent says by itself after a turn was cut off does not read as
+/// the answer to it.
+#[tokio::test]
+async fn an_agent_turn_does_not_answer_the_turn_that_was_cut_off() {
+    let said = cut_off_turn(false).await;
+    said.append_assistant_message("anything else?").await;
+    assert_eq!(
+        contents(&said)[2..],
+        ["where was I", INTERRUPTED_MARKER, "anything else?"]
+    );
+
+    let generated = cut_off_turn(false).await;
+    let (tx, _rx) = mpsc::channel::<TextFragment>(4);
+    generated
+        .process_context_stream(CONTEXT, tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        contents(&generated)[2..],
+        [
+            "where was I",
+            INTERRUPTED_MARKER,
+            CONTEXT,
+            "it is on its way"
+        ]
+    );
+}
+
+/// Turns cut off one after the other stay within the history window: no reply
+/// is recorded that would trim it.
+#[tokio::test]
+async fn turns_cut_off_in_a_row_stay_within_the_window() {
+    let w = cut_off_turn(false).await.with_history_max_turns(2);
+    for _ in 0..5 {
+        cut_off(&w, "and").await;
+    }
+    assert_eq!(
+        contents(&w),
+        ["and", INTERRUPTED_MARKER, "and", INTERRUPTED_MARKER, "and"]
+    );
+}
