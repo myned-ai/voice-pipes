@@ -657,3 +657,68 @@ async fn metric_conformance() {
     .unwrap();
     assert_eq!(ttft, 25.0);
 }
+
+fn roles_and_contents(proc: &OpenAiCompatProcessor) -> Vec<(String, String)> {
+    proc.history
+        .lock()
+        .iter()
+        .map(|m| (m.role.clone(), m.content.clone()))
+        .collect()
+}
+
+/// A turn cancelled before the first token keeps what the user said, and
+/// the next request reads as its continuation.
+#[tokio::test]
+async fn a_turn_cancelled_before_any_reply_keeps_the_user_input() {
+    let (url, _) = serve(Script::ok(vec![(
+        Duration::from_secs(5),
+        sse_content("Sure. "),
+    )]))
+    .await;
+    // At once: before the response. Later: before its first token.
+    for cancel_after in [Duration::ZERO, Duration::from_millis(200)] {
+        let proc = processor(&url, 10, 0);
+        let cancel = CancellationToken::new();
+        let canceller = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(cancel_after).await;
+            canceller.cancel();
+        });
+        let (res, _) = stream_turn(&proc, cancel).await;
+        res.expect("a cancelled turn ends quietly");
+        assert_eq!(proc.truncate_history(""), None);
+
+        let next = proc.build_request_as("and then", true, "user");
+        let chat: Vec<&str> = next
+            .messages
+            .iter()
+            .skip(1)
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(
+            chat,
+            [
+                "hello",
+                "[interrupted by user]",
+                "(interrupted you mid-sentence) and then",
+            ]
+        );
+    }
+}
+
+/// Context an agent injected is kept without the marker: the user said
+/// nothing that was interrupted.
+#[tokio::test]
+async fn a_cancelled_agent_turn_keeps_its_context_without_a_marker() {
+    let (url, _) = serve(Script::ok(vec![(Duration::ZERO, sse_finish())])).await;
+    let proc = processor(&url, 5, 0);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let (tx, _rx) = mpsc::channel::<TextFragment>(16);
+    proc.process_context_stream("the order has shipped", tx, cancel)
+        .await
+        .expect("a cancelled turn ends quietly");
+    let history = roles_and_contents(&proc);
+    assert_eq!(history.len(), 1, "{history:?}");
+    assert_eq!(history[0].1, "the order has shipped");
+}

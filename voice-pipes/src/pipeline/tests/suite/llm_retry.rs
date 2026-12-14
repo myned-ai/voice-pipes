@@ -247,3 +247,47 @@ async fn a_rate_limit_longer_than_a_turn_can_wait_fails_the_turn() {
     assert_eq!(attempts.load(Ordering::SeqCst), 1, "not retried");
     assert_eq!(started.elapsed(), std::time::Duration::ZERO);
 }
+
+/// A processor that never finishes, holding a sender that closes with it.
+struct NeverEnds(mpsc::Sender<()>);
+
+#[async_trait::async_trait]
+impl TextProcessor for NeverEnds {
+    fn name(&self) -> &'static str {
+        "never-ends"
+    }
+
+    async fn process(&self, _input: &str) -> Result<String, TextProcessorError> {
+        unreachable!("retry path uses process_stream only")
+    }
+
+    async fn process_stream(
+        &self,
+        _input: &str,
+        _tx: mpsc::Sender<TextFragment>,
+        _cancel: CancellationToken,
+    ) -> Result<(), TextProcessorError> {
+        let _ = self.0.send(()).await;
+        std::future::pending().await
+    }
+}
+
+/// Aborting the turn ends the processor chain with it. A chain left running
+/// would write its outcome into the history of the turn that follows.
+#[tokio::test]
+async fn aborting_the_turn_ends_the_processor_chain() {
+    let (alive, mut chain) = mpsc::channel(1);
+    let (tx, _rx) = mpsc::channel::<TextFragment>(16);
+    let turn = tokio::spawn(super::super::orchestrate::run_llm_chain_with_retry(
+        Arc::new(vec![Box::new(NeverEnds(alive)) as Box<dyn TextProcessor>]),
+        "hi".into(),
+        tx,
+        CancellationToken::new(),
+        0,
+        false,
+    ));
+    assert_eq!(chain.recv().await, Some(()), "the chain started");
+    turn.abort();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), chain.recv()).await;
+    assert_eq!(ended, Ok(None), "the chain outlived its turn");
+}

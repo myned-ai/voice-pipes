@@ -586,3 +586,79 @@ async fn a_history_past_the_window_is_trimmed_to_fit() {
     assert_eq!(h.first().map(|m| m.role.as_str()), Some("user"));
     assert!(h.len() < 8, "older turns dropped: {} left", h.len());
 }
+
+/// An inner processor that never replies: it ends on the cancel, or with
+/// `hang` not even then (a prompt ingest outlasting the runner's grace).
+struct Silent {
+    hang: bool,
+}
+
+#[async_trait]
+impl TextProcessor for Silent {
+    fn name(&self) -> &'static str {
+        "silent"
+    }
+
+    async fn process(&self, input: &str) -> Result<String, TextProcessorError> {
+        Ok(format!("reply to {input}"))
+    }
+
+    async fn process_stream(
+        &self,
+        _input: &str,
+        _tx: mpsc::Sender<TextFragment>,
+        cancel: CancellationToken,
+    ) -> Result<(), TextProcessorError> {
+        cancel.cancelled().await;
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+}
+
+/// A turn cut off before any reply, by the cancel or by an abort after it,
+/// keeps what the user said: the next turn finds it answered by the marker,
+/// ahead of any context injected since.
+#[tokio::test]
+async fn a_turn_cancelled_before_any_reply_is_closed_by_the_next_one() {
+    for hang in [false, true] {
+        let w = Arc::new(ConversationMemoryWrapper::new(
+            Box::new(Silent { hang }),
+            Box::new(ChatMlTemplate),
+            "system",
+            None,
+        ));
+        let cancel = CancellationToken::new();
+        let turn = {
+            let (w, cancel) = (Arc::clone(&w), cancel.clone());
+            tokio::spawn(async move {
+                let (tx, _rx) = mpsc::channel::<TextFragment>(4);
+                w.process_stream("where was I", tx, cancel).await
+            })
+        };
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        if hang {
+            tokio::task::yield_now().await;
+            turn.abort();
+        }
+        let _ = turn.await;
+        assert_eq!(w.truncate_history(""), None);
+        w.inject_context("the order has shipped").await;
+
+        w.process("and then").await.unwrap();
+        let history = w.history.read();
+        let contents: Vec<&str> = history.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(
+            contents[..4],
+            [
+                "where was I",
+                INTERRUPTED_MARKER,
+                "the order has shipped",
+                "and then"
+            ],
+            "hang: {hang}"
+        );
+    }
+}

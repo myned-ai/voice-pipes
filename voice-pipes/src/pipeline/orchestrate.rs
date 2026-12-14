@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
 use super::speculative::{SpeculativeCommitResult, SpeculativeSessionManager};
 use crate::config::OutputChunkingConfig;
@@ -898,7 +899,9 @@ pub(super) async fn run_llm_chain_with_retry(
         let processors_attempt = std::sync::Arc::clone(&processors);
         let text_attempt = text.clone();
         let cancel_attempt = cancel.clone();
-        let chain_handle = tokio::spawn(async move {
+        // Aborted with this task: a chain that outlived its turn would write
+        // into the next turn's history.
+        let chain_handle = AbortOnDropHandle::new(tokio::spawn(async move {
             if context_mode {
                 text::run_chain_context_stream(
                     &processors_attempt,
@@ -911,7 +914,7 @@ pub(super) async fn run_llm_chain_with_retry(
                 text::run_chain_stream(&processors_attempt, &text_attempt, inner_tx, cancel_attempt)
                     .await
             }
-        });
+        }));
 
         // Relay fragments until the inner channel closes.
         while let Some(frag) = inner_rx.recv().await {
