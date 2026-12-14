@@ -323,3 +323,54 @@ describe("WordTimingTable.wordsHeardAtMs", () => {
     expect(table.wordsHeardAtMs(1000, 4)).toBe(4);
   });
 });
+
+describe("WordTimingTable.replaceLastFragmentTimings", () => {
+  it("swaps the last fragment's estimate for the server's timings and keeps earlier fragments", () => {
+    const table = new WordTimingTable();
+    table.append([{ word: "hi", start_ms: 0, end_ms: 500 }], 500);
+    // Estimated when the fragment opened: two words over 600 ms.
+    table.append(
+      [
+        { word: "good", start_ms: 0, end_ms: 300 },
+        { word: "morning", start_ms: 300, end_ms: 600 },
+      ],
+      600,
+    );
+
+    table.replaceLastFragmentTimings(
+      [
+        { word: "good", start_ms: 40, end_ms: 210 },
+        { word: "morning", start_ms: 250, end_ms: 820 },
+      ],
+      900,
+    );
+
+    expect(table.timings).toEqual([
+      { word: "hi", start_ms: 0, end_ms: 500 },
+      { word: "good", start_ms: 540, end_ms: 710 },
+      { word: "morning", start_ms: 750, end_ms: 1320 },
+    ]);
+    expect(table.totalDurationMs).toBe(1400);
+
+    // The next fragment starts where the measured one ends.
+    table.append([{ word: "all", start_ms: 0, end_ms: 100 }], 100);
+    expect(table.timings[3]).toEqual({ word: "all", start_ms: 1400, end_ms: 1500 });
+  });
+
+  it("ends the fragment at its last word when that is later than the reported length", () => {
+    const table = new WordTimingTable();
+    table.append([{ word: "hi", start_ms: 0, end_ms: 200 }], 200);
+    table.replaceLastFragmentTimings([{ word: "hi", start_ms: 0, end_ms: 450 }], 400);
+    expect(table.totalDurationMs).toBe(450);
+  });
+
+  it("changes nothing without a fragment or without timings", () => {
+    const table = new WordTimingTable();
+    table.replaceLastFragmentTimings([{ word: "hi", start_ms: 0, end_ms: 100 }], 100);
+    expect(table.wordCount).toBe(0);
+    table.append([{ word: "hi", start_ms: 0, end_ms: 200 }], 200);
+    table.replaceLastFragmentTimings([], 900);
+    expect(table.timings).toEqual([{ word: "hi", start_ms: 0, end_ms: 200 }]);
+    expect(table.totalDurationMs).toBe(200);
+  });
+});

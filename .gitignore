@@ -23,6 +23,8 @@ __pycache__/
 # Reference feature matrices a plugin's tests are held to: ~100 KB each, committed on purpose.
 !/plugins/stt/nemotron35/tests/data/*.bin
 *.wav
+# Caller clips compiled into voice-pipes-bench.
+!voice-pipes-bench/assets/interruptions/*.wav
 
 # Runtime output dirs (session captures, audit taps). Anchored to the two
 # working directories the stack runs from — do NOT un-anchor: source dirs

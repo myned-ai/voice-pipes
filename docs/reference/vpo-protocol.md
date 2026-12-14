@@ -125,8 +125,9 @@ client-epoch timestamp from a server timestamp without this correlation.
 ### 3.3 Reconnection
 On a dropped connection the client reconnects and sends
 `Control(Resume { session_token })`. The server responds with `SessionReady` carrying
-`resumed: true` when the prior session state was recovered. A server MAY decline resumption (issue
-a fresh session); clients MUST handle `resumed: false`.
+`resumed: true` when the prior session's id and configuration were recovered. It does not promise
+the conversation history or messages sent while the client was away; Voice Pipes keeps neither. A
+server MAY decline resumption (issue a fresh session); clients MUST handle `resumed: false`.
 
 ### 3.4 Teardown
 The server SHOULD send `Control(SessionSummary { … })` (Layer 1 §7) **immediately before**
@@ -180,7 +181,7 @@ truncate the assistant's retained history at the heard boundary (Layer 2 §2.4,
 | `session_ready` | `SessionInfo` | Handshake complete (§3.1). |
 | `pong` | `client_timestamp_ms`, `server_timestamp_ms` | Liveness echo + RTT basis (§3.2). |
 | `state_changed` | `state: PipelineState` | Turn state transition (§6). |
-| `quality_update` | `quality: ConnectionQuality`, `tier: QualityTier` | Connection-quality assessment and adaptive fidelity tier (§7.2). |
+| `quality_update` | `quality: ConnectionQuality`, `tier: QualityTier` | Connection-quality assessment and link tier, for the client to adapt to (§7.2). |
 | `error` | `code`, `message`, `severity`, `turn_id?`, `component?` | A pipeline error (§10). |
 | `closing` | `reason` | Session teardown (§3.4). |
 | `session_summary` | aggregate metrics | Per-session rollup, sent before `closing` (Layer 1 §7). |

@@ -59,7 +59,7 @@ pub fn schema(cfg: &TextProcessorConfig) -> ProviderSchema {
             ParamDescriptor::static_int_display(
                 "timeout_secs",
                 "Timeout (s)",
-                "Per-request HTTP timeout, in seconds.",
+                "Longest wait for the response headers, then for each chunk of the reply.",
             ),
             v.clone(),
         );

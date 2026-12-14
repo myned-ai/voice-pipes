@@ -91,8 +91,7 @@ $$\sum_{\text{stage}} (\text{pool\_size}_{\text{stage}} \times \text{threads}_{\
 
 | Provider | Mode | Notes for 100 CPU sessions |
 |---|---|---|
-| `deepfilter` | Pure-Rust DSP (`model` omitted) | Lightweight per-frame spectral subtraction; safe for 100 sessions on 32+ vCPUs |
-| `deepfilter` | Full ONNX (`model` set) | Runs 3 ONNX sub-graphs every 10 ms frame per session; reserve for $\le 25$ sessions per worker or dedicated filter hosts |
+| `deepfilter` | Pure-Rust DSP (ERB Wiener, no model) | One FFT per 10 ms hop per session; safe for 100 sessions on 32+ vCPUs |
 
 ---
 

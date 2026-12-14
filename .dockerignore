@@ -18,5 +18,7 @@ voice-pipes/models/
 
 # Misc
 *.wav
+# The benchmark's built-in caller clips are compiled into the binary.
+!voice-pipes-bench/assets/interruptions/*.wav
 *.log
 .env

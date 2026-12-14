@@ -18,7 +18,10 @@ pub use conformance::{back_to_back_utterances_stay_apart, two_utterances_on_one_
 pub use factory::build_refuses_what_validate_refuses;
 #[cfg(feature = "testing")]
 pub use metrics::{
-    MetricConformanceError, assert_filter_metrics_conformance, assert_llm_metrics_conformance,
-    assert_s2s_metrics_conformance, assert_stt_metrics_conformance, assert_tts_metrics_conformance,
+    MetricConformanceError, TtsConformance, assert_codec_roundtrip_conformance,
+    assert_dialect_mark_conformance, assert_filter_metrics_conformance,
+    assert_llm_metrics_conformance, assert_s2s_metrics_conformance, assert_stt_metrics_conformance,
+    assert_tts_first_frame_conformance, assert_tts_metrics_conformance,
+    assert_turn_detector_metrics_conformance, assert_vad_backend_conformance,
     assert_vad_metrics_conformance,
 };

@@ -24,12 +24,19 @@ Twilio Voice
           • Verifies single-use stream token (fail-closed, bounded replay cache)
           • Transcodes 8 kHz G.711 µ-law ◄──► 16 kHz 16-bit mono PCM
           • Maps barge-in ClearAudio ──► outbound Twilio `clear` frame
+          • Reports what the caller heard (PlaybackReport) from Twilio's `mark` echoes
           • Drives the standard Voice Pipes session loop (STT → LLM → TTS or S2S)
 ```
 
 Supported Twilio Media Streams events:
 - **Inbound:** `connected`, `start`, `media`, `mark`, `dtmf`, `stop`
 - **Outbound:** `media`, `mark`, `clear` (instant barge-in playback flush)
+
+### Barge-in on a phone call
+
+A browser client tells the worker how much of a reply it had played when the caller interrupted (`playback_report`), and the worker cuts the conversation history to that. A phone has no client code, so the transport does it from Twilio's `mark` events: a mark is sent after every 200 ms of outbound audio and after the reply's last frame, and Twilio echoes each mark when it has played the audio before it. At barge-in (`ClearAudio`) the transport takes the last echoed mark's offset, adds the wall-clock time since that echo (Twilio plays what it is handed, so the position advances at real time between echoes), caps the sum at the audio actually sent, and submits it as the caller's `PlaybackReport`. The echo of the mark behind the last frame is reported as `playback_complete`. Each echo also appears in the turn's timeline as a `playback_mark` timing event.
+
+The report is an estimate between echoes: it can be up to one mark interval (200 ms of audio) ahead of what the caller heard if the carrier stalled after the last echo. It is never more than the audio sent to the carrier.
 
 ---
 

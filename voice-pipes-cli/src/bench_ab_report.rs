@@ -91,11 +91,13 @@ fn render_cell_html(entry: Option<&Value>) -> String {
         return format!("<td class='err'>Error: {}</td>", esc_html(err));
     }
     let wer = fmt_opt_pct(e.get("wer").and_then(Value::as_f64));
-    let ttfb = fmt_opt_ms(
-        e.get("audible_ttfb_ms")
-            .or_else(|| e.get("ttfb_ms"))
-            .and_then(Value::as_f64),
-    );
+    let audible = e.get("audible_ttfb_ms").and_then(Value::as_f64);
+    let (ttfb_label, ttfb_ms) = if audible.is_some() {
+        ("Audible TTFB", audible)
+    } else {
+        ("TTFB", e.get("ttfb_ms").and_then(Value::as_f64))
+    };
+    let ttfb = fmt_opt_ms(ttfb_ms);
     let rtf = fmt_opt_rtf(e.get("rtf").and_then(Value::as_f64));
     let audio = e
         .get("audio_path")
@@ -105,7 +107,7 @@ fn render_cell_html(entry: Option<&Value>) -> String {
         .unwrap_or_default();
     let diff = render_diff_html(e);
     format!(
-        "<td><div class='meta'><b>WER {wer}</b> · TTFB {ttfb} · RTF {rtf}</div>{audio}{diff}</td>"
+        "<td><div class='meta'><b>WER {wer}</b> · {ttfb_label} {ttfb} · RTF {rtf}</div>{audio}{diff}</td>"
     )
 }
 

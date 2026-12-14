@@ -192,6 +192,7 @@ Usage: voice-pipes orchestrate [OPTIONS]
 Options:
       --orchestrator-config <PATH>     Path to orchestrator config TOML
       --tts-scorer-config <PATH>       Optional pipeline config TOML(s) whose [stt] provider(s) score synthesised TTS benchmark utterances for round-trip WER/CER. May be repeated for multi-judge consensus scoring (falls back to comma-separated VP_BENCH_TTS_SCORER_CONFIG when unset)
+      --reaction-judge-config <PATH>   Optional pipeline config TOML whose last [[text_processor]] judges interruption benchmarks: whether the agent repeated, continued, answered or dropped its reply, when the words alone do not tell (falls back to VP_BENCH_REACTION_JUDGE_CONFIG when unset)
       --log-format <LOG_FORMAT>        Log format. Without it, `[pipeline] log_format` in the config decides, and compact lines when that is unset [possible values: compact, json]
       --captures-dir <CAPTURES_DIR>    Enable audit trail and write to this directory
       --audit-tap <SIDE>               Record audio around resampling stages for auditing. Values: before, after, both
@@ -255,7 +256,7 @@ Options:
           [default: whisper,parakeet]
 
       --reps <REPS>
-          Repetitions per utterance
+          Takes of each utterance; naming an A/B winner needs repeated takes (3 or more)
           
           [default: 1]
 

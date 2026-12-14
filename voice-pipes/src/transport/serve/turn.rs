@@ -189,6 +189,48 @@ impl SessionAggregator {
     }
 }
 
+/// What the classic session's turn is doing, read from the tracker's
+/// three flags. The flags stay the storage; this names what they mean
+/// together, so a reader asks one question instead of combining three.
+///
+/// | token held | `eou_sent` | `metrics_emitted` | phase |
+/// |---|---|---|---|
+/// | no | no | no | [`Idle`](Self::Idle) |
+/// | yes | no | no | [`Producing`](Self::Producing) |
+/// | yes | yes | no | [`Finishing`](Self::Finishing) |
+/// | yes | yes | yes | [`Tail`](Self::Tail) |
+/// | no | no | yes | [`Interrupted`](Self::Interrupted) |
+/// | no | yes | yes | [`Finished`](Self::Finished) |
+/// | yes | no | yes | none: metrics are reported only after the end of the audio or after the token is released |
+/// | no | yes | no | none: the end of the audio is forwarded only while the token is held, and the report follows in the same step |
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TurnPhase {
+    /// No turn: none has started yet, or the last one's token was
+    /// released and its report has not been written yet.
+    Idle,
+    /// The pipeline is working on the turn; its audio has not ended.
+    Producing,
+    /// The last audio chunk went to the client and the turn's metrics are
+    /// being collected. The session loop does not observe this phase: it
+    /// lasts for the metrics wait inside one handler.
+    Finishing,
+    /// The server finished the turn and reported it; the client is still
+    /// playing what it received. An interrupt here only cuts that tail.
+    Tail,
+    /// The turn was cut before its audio ended, and reported as such.
+    Interrupted,
+    /// The turn ran to its end and the client finished (or was told to
+    /// stop) playing it.
+    Finished,
+}
+
+impl TurnPhase {
+    /// The server still owes this turn its metrics report.
+    pub(super) fn is_unreported(self) -> bool {
+        matches!(self, Self::Producing | Self::Finishing)
+    }
+}
+
 impl TurnTracker {
     pub(super) fn new() -> Self {
         Self {
@@ -289,6 +331,25 @@ impl TurnTracker {
         self.eou_sent = false;
         self.last_interruption_trigger = None;
         self.metrics_emitted = false;
+    }
+
+    /// The turn's phase, or `None` when the flags hold a combination that
+    /// no path through the session produces (see the table on
+    /// [`TurnPhase`]).
+    pub(super) fn phase(&self) -> Option<TurnPhase> {
+        match (
+            self.current_cancel.is_some(),
+            self.eou_sent,
+            self.metrics_emitted,
+        ) {
+            (false, false, false) => Some(TurnPhase::Idle),
+            (true, false, false) => Some(TurnPhase::Producing),
+            (true, true, false) => Some(TurnPhase::Finishing),
+            (true, true, true) => Some(TurnPhase::Tail),
+            (false, false, true) => Some(TurnPhase::Interrupted),
+            (false, true, true) => Some(TurnPhase::Finished),
+            (true, false, true) | (false, true, false) => None,
+        }
     }
 
     /// Allocate the next text-input utterance ID.

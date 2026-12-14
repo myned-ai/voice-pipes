@@ -193,6 +193,7 @@ pub(super) async fn run_synthetic_caller_scenario(
         barge_in: None,
         synthetic_caller: Some(synth_result),
         gym: None,
+        tool_wait: None,
     }
 }
 
@@ -274,6 +275,7 @@ pub(super) fn synthetic_caller_error(scenario: &TestScenario, reason: String) ->
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }
 }
 
@@ -588,6 +590,7 @@ pub(super) async fn run_synthetic_caller_session(
                 }
             }
         }
+        acknowledge_playback(&mut sink, outcome.utterance_id).await;
     }
 
     result.total_duration_ms = Some(session_start.elapsed().as_millis() as u64);

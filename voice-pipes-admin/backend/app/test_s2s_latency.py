@@ -411,7 +411,9 @@ class CaptureReplayTests(unittest.TestCase):
         self.assertEqual(flags, ["2:stt.endpointing_high:warn", "2:tts.ttfb_high:error",
                                  "3:s2s.anchor_proxy:info", "3:tts.ttfb_high:warn"])
         v = r["verdict"]
-        self.assertEqual(v["level"], "degraded")
+        # One turn in the severe band (turn 2); turn 3 is over target, not
+        # severe. A single severe turn makes the session fair, not degraded.
+        self.assertEqual(v["level"], "fair")
         self.assertEqual(v["primary_culprit"], "s2s")
         self.assertIn("speech-to-speech model answers late (TTFB p50 1623 ms from input_transcript_proxy)", v["headline"])
         t2 = next(t for t in r["turns"] if t["utt"] == 2)

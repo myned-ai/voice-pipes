@@ -33,7 +33,7 @@ Two bearer tokens, on two different surfaces:
 | Surface | Header | Token | Notes |
 |---|---|---|---|
 | Orchestrator admin API (`:9090/api/v1/*`) | `Authorization: Bearer <VP_ADMIN_TOKEN>` | `VP_ADMIN_TOKEN` | Enforced only when the variable is set on the orchestrator; `[auth] required = true` makes an unset variable a startup error. See [Deployment › Authentication](../guides/deployment.md#authentication). |
-| Admin backend / BFF (`:8000/api/v1/*`, `/api/v1/stream/*`, `/api/v1/playground/ws`) | `Authorization: Bearer <ADMIN_UI_TOKEN>` | `ADMIN_UI_TOKEN` | Always required unless `ADMIN_UI_AUTH_REQUIRED=false`. Also accepted as the `vp_admin_ui` cookie set by `POST /api/v1/auth/login`, and as a `token` query parameter only where a browser cannot send a header: the WebSocket upgrade, the SSE streams (`/api/v1/stream/*`) and the audio files (`.../audio/...`). Anywhere else a `?token=` is ignored, so the request is refused rather than the token written to access logs. Unauthenticated requests get `401` with the standard error envelope (`code: UNAUTHORIZED`); WebSocket upgrades are closed with code `4401`. `GET /livez`, `GET /api/v1/auth/check`, `POST /api/v1/auth/login` and `POST /api/v1/auth/logout` are exempt. |
+| Admin backend / BFF (`:8000/api/v1/*`, `/api/v1/stream/*`, `/api/v1/playground/ws`) | `Authorization: Bearer <ADMIN_UI_TOKEN>` | `ADMIN_UI_TOKEN` | Always required unless `ADMIN_UI_AUTH_REQUIRED=false`. Also accepted as the `vp_admin_ui` cookie that `POST /api/v1/auth/login` sets: an `HttpOnly`, signed, expiring session derived from the token, never the token itself. Login is rate limited per client address (10 failures a minute, then `429`). |
 
 Comparison is constant-time on both surfaces. Neither token is ever echoed in a response.
 
@@ -913,7 +913,7 @@ The orchestrator's `/api/v1/metrics` provides a lightweight aggregated view suit
 ## Admin Backend (BFF) Analytics Endpoints
 
 > **Base URL:** `http://{admin_backend_host}:8000/api/v1`  
-> **Authentication:** `Authorization: Bearer <ADMIN_UI_TOKEN>` (or `vp_admin_ui` login cookie)
+> **Authentication:** `Authorization: Bearer <ADMIN_UI_TOKEN>` (or the signed `vp_admin_ui` session cookie from `POST /api/v1/auth/login`)
 
 ### `GET /api/v1/analytics`
 

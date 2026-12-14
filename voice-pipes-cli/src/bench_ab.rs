@@ -19,6 +19,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::bench_ab_verdict::{compute_winner_line, missing_takes_warning};
+
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub(crate) enum CorpusPreset {
     /// Clean conversational baseline across short, medium, and long lengths (4 utterances)
@@ -75,8 +77,8 @@ pub(crate) struct BenchAbArgs {
     #[arg(long, default_value = "whisper,parakeet")]
     pub(crate) judges: String,
 
-    /// Repetitions per utterance
-    #[arg(long, default_value_t = 1)]
+    /// Takes of each utterance; naming an A/B winner needs repeated takes (3 or more)
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1000))]
     pub(crate) reps: u32,
 
     /// Orchestrator URL (starts a local orchestrator automatically if unreachable)
@@ -683,83 +685,6 @@ async fn wait_for_workers(
     bail!("timed out waiting for {worker_desc} to register:\n{logs}");
 }
 
-fn compute_winner_line(results: &Value) -> String {
-    let Some(variants) = results.get("variant_results").and_then(Value::as_array) else {
-        return "Benchmark complete".into();
-    };
-    if variants.iter().any(|v| {
-        v.pointer("/summary/scenarios_failed")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            > 0
-    }) {
-        return "Benchmark failed — see error details above".into();
-    }
-    let Some(a) = variants.first() else {
-        return "Benchmark complete".into();
-    };
-    let name_a = a
-        .get("variant_name")
-        .and_then(Value::as_str)
-        .unwrap_or("Variant A");
-    let sa = a.get("summary").unwrap_or(&Value::Null);
-
-    let Some(b) = variants.get(1) else {
-        let mut metrics: Vec<String> = Vec::new();
-        if let Some(wer) = sa.get("avg_wer").and_then(Value::as_f64) {
-            metrics.push(format!("Avg WER {:.1}%", wer * 100.0));
-        }
-        if let Some(ttfb) = sa
-            .get("p50_tts_audible_ttfb_ms")
-            .or_else(|| sa.get("p50_tts_ttfb_ms"))
-            .and_then(Value::as_f64)
-        {
-            metrics.push(format!("P50 TTFB {ttfb:.0} ms"));
-        }
-        if let Some(rtf) = sa.get("avg_tts_rtf").and_then(Value::as_f64) {
-            metrics.push(format!("Avg RTF {rtf:.3}"));
-        }
-        return if metrics.is_empty() {
-            format!("{name_a}: Benchmark complete")
-        } else {
-            format!("{name_a}: {}", metrics.join(", "))
-        };
-    };
-    let name_b = b
-        .get("variant_name")
-        .and_then(Value::as_str)
-        .unwrap_or("Variant B");
-    let sb = b.get("summary").unwrap_or(&Value::Null);
-
-    if let (Some(wa), Some(wb)) = (
-        sa.get("avg_wer").and_then(Value::as_f64),
-        sb.get("avg_wer").and_then(Value::as_f64),
-    ) && (wa - wb).abs() > 0.002
-    {
-        return if wb < wa {
-            format!("Winner: {name_b} ({:.1} pp lower WER)", (wa - wb) * 100.0)
-        } else {
-            format!("Winner: {name_a} ({:.1} pp lower WER)", (wb - wa) * 100.0)
-        };
-    }
-    if let (Some(la), Some(lb)) = (
-        sa.get("p50_tts_audible_ttfb_ms")
-            .or_else(|| sa.get("p50_tts_ttfb_ms"))
-            .and_then(Value::as_f64),
-        sb.get("p50_tts_audible_ttfb_ms")
-            .or_else(|| sb.get("p50_tts_ttfb_ms"))
-            .and_then(Value::as_f64),
-    ) && (la - lb).abs() >= 5.0
-    {
-        return if lb < la {
-            format!("Winner: {name_b} ({:.0} ms faster P50 TTFB)", la - lb)
-        } else {
-            format!("Winner: {name_a} ({:.0} ms faster P50 TTFB)", lb - la)
-        };
-    }
-    format!("Close tie between {name_a} and {name_b}")
-}
-
 fn print_summary(results: &Value, winner_line: &str) {
     let variants = results
         .get("variant_results")
@@ -1132,6 +1057,10 @@ pub(crate) async fn run_bench_ab(args: BenchAbArgs) -> Result<()> {
     .await?;
     let winner_line = compute_winner_line(&results);
     print_summary(&results, &winner_line);
+    let expected_takes = entries.len().saturating_mul(args.reps as usize);
+    if let Some(warning) = missing_takes_warning(&results, expected_takes) {
+        eprintln!("{warning}");
+    }
 
     if let Some(report_path) = &args.report {
         crate::bench_ab_report::write_html_report(

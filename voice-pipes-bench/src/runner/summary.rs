@@ -373,6 +373,7 @@ pub(super) fn empty_variant_result(
             barge_in: None,
             synthetic_caller: None,
             gym: None,
+            tool_wait: None,
         })
         .collect::<Vec<_>>();
 

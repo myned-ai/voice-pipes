@@ -70,10 +70,10 @@ pub(crate) struct ClassicSessionContext<'a> {
     pub audio_ledgers:
         &'a mut std::collections::HashMap<u32, std::sync::Arc<parking_lot::Mutex<AudioLedger>>>,
     pub barge_in_sent_at: &'a mut Option<std::time::Instant>,
-    pub tts_session: Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>>,
-    pub spec_manager: Option<Arc<pipeline::SpeculativeSessionManager>>,
-    pub sanitize_cfg: Option<voice_pipes_sdk::SanitizeConfig>,
-    pub default_tts_hints: Option<voice_pipes_sdk::SynthesisHints>,
+    pub tts_session: &'a Arc<tokio::sync::Mutex<Option<Box<dyn crate::tts::TtsSession>>>>,
+    pub spec_manager: &'a Option<Arc<pipeline::SpeculativeSessionManager>>,
+    pub sanitize_cfg: &'a Option<voice_pipes_sdk::SanitizeConfig>,
+    pub default_tts_hints: &'a Option<voice_pipes_sdk::SynthesisHints>,
     /// Per-session client-tool allowlist.
     /// On cascade the driving LLM surfaces calls as
     /// [`AgentEvent::ClientToolCall`](crate::agent::AgentEvent); the
@@ -86,6 +86,9 @@ pub(crate) struct ClassicSessionContext<'a> {
     /// In-flight client tool calls awaiting a `ClientToolResult`
     /// (bounded: hard cap + TTL; session-local).
     pub client_calls: &'a mut crate::agent::client_tools::ClientToolCalls,
+    /// `[agent.tool_wait]` phrases spoken in the current wait, for the
+    /// `client_tool_result` audit record.
+    pub tool_wait_phrases: u32,
 }
 
 impl ClassicSessionContext<'_> {
@@ -236,7 +239,7 @@ impl ClassicSessionContext<'_> {
         *self.barge_in_sent_at = Some(std::time::Instant::now());
 
         let _ = self.cancel_turn().await;
-        if let Some(ref manager) = self.spec_manager {
+        if let Some(manager) = self.spec_manager {
             manager.cancel().await;
         }
         self.cancel_tts_session("client cancel").await;
@@ -336,7 +339,7 @@ impl ClassicSessionContext<'_> {
                     TurnTrigger::PlaybackFinalized,
                 )
                 .await;
-                if let Some(ref manager) = self.spec_manager {
+                if let Some(manager) = self.spec_manager {
                     manager.start_turn().await;
                 }
             }
@@ -416,6 +419,62 @@ impl ClassicSessionContext<'_> {
         self.tracker.playback_health = Some(health);
     }
 
+    /// The text the user heard by `offset_ms` of `utterance_id`.
+    ///
+    /// The server's own ledger is the only authority: it knows what audio it
+    /// sent and which words that audio carried. No ledger, or nothing played
+    /// of it, means nothing was heard. The client's `last_played_text` never
+    /// reaches the history; otherwise a client could put words the agent never
+    /// said into it, or take back ones it did.
+    fn heard_text(&self, utterance_id: u32, offset_ms: u32, claimed: Option<&str>) -> String {
+        let heard = self
+            .resolve_played_text(utterance_id, offset_ms)
+            .unwrap_or_default();
+        if let Some(claimed) = claimed.filter(|t| !t.is_empty() && *t != heard) {
+            debug!(
+                session_id = %self.session_id,
+                utterance_id,
+                claimed_len = claimed.len(),
+                ledger_len = heard.len(),
+                "client's last_played_text differs from the ledger; the ledger wins"
+            );
+        }
+        heard
+    }
+
+    /// Cut the conversation history of `utterance_id` to `played_text`, and
+    /// tell the client and the session record what was kept.
+    async fn truncate_to_heard(&self, utterance_id: u32, played_ms: u32, played_text: &str) {
+        for proc in self.session_processors.iter() {
+            if let Some(original) = proc.truncate_history(played_text) {
+                info!(
+                    session_id = %self.session_id,
+                    utterance_id,
+                    original_len = original.len(),
+                    retained_len = played_text.len(),
+                    "truncated conversation history via playback report"
+                );
+                let _ = self.pe_tx.send(PipelineEvent::HistoryModified {
+                    modification: HistoryModification {
+                        utterance_id,
+                        original_text: original,
+                        retained_text: played_text.to_string(),
+                        method: TruncationMethod::PlaybackReport,
+                        played_ms: Some(played_ms),
+                    },
+                });
+                let _ = self
+                    .out_tx
+                    .send(ServerMessage::Control(ServerControl::TextTruncated {
+                        utterance_id,
+                        final_text: played_text.to_string(),
+                    }))
+                    .await;
+                break;
+            }
+        }
+    }
+
     pub(crate) async fn handle_playback_report(
         &mut self,
         utterance_id: u32,
@@ -461,39 +520,14 @@ impl ClassicSessionContext<'_> {
             "received playback report from client"
         );
 
-        let played_text = last_played_text
-            .filter(|t| !t.is_empty())
-            .or_else(|| self.resolve_played_text(utterance_id, last_played_offset_ms))
-            .unwrap_or_default();
+        let played_text = self.heard_text(
+            utterance_id,
+            last_played_offset_ms,
+            last_played_text.as_deref(),
+        );
 
-        for proc in self.session_processors.iter() {
-            if let Some(original) = proc.truncate_history(&played_text) {
-                info!(
-                    session_id = %self.session_id,
-                    utterance_id,
-                    original_len = original.len(),
-                    retained_len = played_text.len(),
-                    "truncated conversation history via playback report"
-                );
-                let _ = self.pe_tx.send(PipelineEvent::HistoryModified {
-                    modification: HistoryModification {
-                        utterance_id,
-                        original_text: original,
-                        retained_text: played_text.clone(),
-                        method: TruncationMethod::PlaybackReport,
-                        played_ms: Some(last_played_offset_ms),
-                    },
-                });
-                let _ = self
-                    .out_tx
-                    .send(ServerMessage::Control(ServerControl::TextTruncated {
-                        utterance_id,
-                        final_text: played_text.clone(),
-                    }))
-                    .await;
-                break;
-            }
-        }
+        self.truncate_to_heard(utterance_id, last_played_offset_ms, &played_text)
+            .await;
 
         let mut barge_in_rtt_ms = None;
         if let Some(sent_at) = self.barge_in_sent_at.take() {
@@ -764,7 +798,7 @@ impl ClassicSessionContext<'_> {
         }
 
         self.annotators.cancel(self.tracker.current_utterance_id);
-        if let Some(ref manager) = self.spec_manager {
+        if let Some(manager) = self.spec_manager {
             manager.cancel().await;
         }
         self.cancel_tts_session("server barge-in").await;
@@ -827,7 +861,7 @@ impl ClassicSessionContext<'_> {
                 self.proc_audio_rx,
             )
             .await;
-            if let Some(ref manager) = self.spec_manager {
+            if let Some(manager) = self.spec_manager {
                 manager.start_turn().await;
             }
             if let Some(question) = self.tracker.question.take() {
@@ -867,8 +901,15 @@ impl ClassicSessionContext<'_> {
     /// is still in `Processing` (no audio played yet) bypass barge-in. Without
     /// cancelling the in-flight task here, two turns run LLM/TTS concurrently,
     /// interleave audio on the client, and cross-contaminate turn metrics.
-    async fn supersede_active_turn(&mut self, next_utterance_id: u32) {
-        if self.tracker.current_cancel.is_none() || self.tracker.metrics_emitted {
+    pub(crate) async fn supersede_active_turn(&mut self, next_utterance_id: u32) {
+        // Only a turn the server has not reported yet is superseded: with
+        // no turn there is nothing to cancel, and a reported one has only
+        // its client-side tail left.
+        if !self
+            .tracker
+            .phase()
+            .is_some_and(turn::TurnPhase::is_unreported)
+        {
             return;
         }
         let prev_id = self.tracker.current_utterance_id;
@@ -885,7 +926,7 @@ impl ClassicSessionContext<'_> {
 
         self.suppress_audio.store(true, Ordering::Release);
         let _ = self.cancel_turn().await;
-        if let Some(ref manager) = self.spec_manager {
+        if let Some(manager) = self.spec_manager {
             manager.cancel().await;
         }
         self.annotators.cancel(prev_id);
@@ -1061,7 +1102,7 @@ impl ClassicSessionContext<'_> {
             }
         }
 
-        let tts_session_arg = Arc::clone(&self.tts_session);
+        let tts_session_arg = Arc::clone(self.tts_session);
         let spec_manager_arg = self.spec_manager.clone();
         let sanitize_cfg_arg = self.sanitize_cfg.clone();
         let default_tts_hints_arg = self.default_tts_hints.clone();
@@ -1378,7 +1419,11 @@ impl ClassicSessionContext<'_> {
     ) -> Option<crate::agent::AgentEvent> {
         use crate::agent::client_tools;
         // Peek before resolving — a terminal result removes the entry.
-        let name = self.client_calls.peek(call_id).map(|m| m.name.clone());
+        let meta = self.client_calls.peek(call_id).cloned();
+        let name = meta.as_ref().map(|m| m.name.clone());
+        let since_call_ms = meta
+            .as_ref()
+            .map(|m| m.created_at.elapsed().as_millis() as u64);
         let disposition = client_tools::resolve_result(
             self.client_calls,
             call_id,
@@ -1409,6 +1454,8 @@ impl ClassicSessionContext<'_> {
                     result,
                     spoken,
                     speak_requested,
+                    since_call_ms,
+                    self.tool_wait_phrases,
                 ),
             )));
         }
@@ -1448,7 +1495,14 @@ impl ClassicSessionContext<'_> {
 
         self.tracker.record_ttfb(!c.samples.is_empty());
 
-        if let Some(ref caption) = c.caption {
+        // One event per caption. The TTS task closes each fragment with a
+        // chunk of no samples that repeats the caption with what was not
+        // known when the fragment opened (its length, and word timings that
+        // came after the first audio). That is an update to a caption the
+        // client already has, not a second caption.
+        if let Some(ref caption) = c.caption
+            && !c.updates_a_sent_caption()
+        {
             let _ = self.pe_tx.send(PipelineEvent::CaptionEmitted {
                 utterance_id: self.tracker.current_utterance_id,
                 fragment_idx: caption.fragment_idx,
@@ -1457,26 +1511,33 @@ impl ClassicSessionContext<'_> {
         }
 
         let is_end = c.is_end_of_utterance;
-        if !c.samples.is_empty() || is_end {
-            // Tee for off-path annotators: the chunk has already been through
-            // the inline chain, so annotators see mutated samples. Never blocks.
-            self.annotators.offer(&c);
-            // Same tee for the turn detector's agent channel: a detector that
-            // predicts from both sides needs what the client will hear. The
-            // built-in rule detectors ignore it.
-            if let Some(detector) = self.turn_detector {
-                detector.feed_agent_audio(&c.samples, c.sample_rate);
+        if c.samples.is_empty() && !is_end {
+            // Nothing to play. A caption still goes to the client: without
+            // it a fragment's final length and late word timings never
+            // arrive. Anything else without samples is dropped as before.
+            if c.caption.is_some() {
+                let _ = self.out_tx.send(ServerMessage::Audio(c)).await;
             }
-            if let Some(recorder) = self.session_recorder {
-                recorder.record(
-                    crate::audit::SessionAudioSide::Agent,
-                    &c.samples,
-                    c.sample_rate,
-                    c.channels,
-                );
-            }
-            let _ = self.out_tx.send(ServerMessage::Audio(c)).await;
+            return;
         }
+        // Tee for off-path annotators: the chunk has already been through
+        // the inline chain, so annotators see mutated samples. Never blocks.
+        self.annotators.offer(&c);
+        // Same tee for the turn detector's agent channel: a detector that
+        // predicts from both sides needs what the client will hear. The
+        // built-in rule detectors ignore it.
+        if let Some(detector) = self.turn_detector {
+            detector.feed_agent_audio(&c.samples, c.sample_rate);
+        }
+        if let Some(recorder) = self.session_recorder {
+            recorder.record(
+                crate::audit::SessionAudioSide::Agent,
+                &c.samples,
+                c.sample_rate,
+                c.channels,
+            );
+        }
+        let _ = self.out_tx.send(ServerMessage::Audio(c)).await;
 
         if is_end {
             self.finalize_audio_output(client_config, state).await;

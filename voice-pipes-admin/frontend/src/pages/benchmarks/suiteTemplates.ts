@@ -4,7 +4,8 @@
  * Each template is a fully-formed TestSuite JSON document keyed by a short id.
  * They cover one example of every `ScenarioInput.type` the backend supports
  * (`text_prompt`, `audio_file`, `tts_only_corpus`, `conversation`, `barge_in`,
- * `synthetic_caller`) so a user can pick the closest match and tweak from there.
+ * `tool_wait`, `synthetic_caller`) so a user can pick the closest match and tweak
+ * from there.
  *
  * `created_at` is filled in at selection time so each generated suite carries a
  * fresh ISO-8601 timestamp.
@@ -219,7 +220,7 @@ const BARGE_IN: SuiteTemplate = {
             input: { type: 'text', text: 'Explain how a quartz watch keeps accurate time.' },
           },
           interrupt: {
-            mode: { kind: 'inject_audio', path: 'captures/uh-huh.wav' },
+            mode: { kind: 'inject_audio', path: 'builtin:mm-hmm' },
             fire_on: { kind: 'playback_offset', offset_ms: 400 },
           },
           follow_up: null,
@@ -228,6 +229,87 @@ const BARGE_IN: SuiteTemplate = {
           must_not_interrupt: true,
         },
       },
+    ],
+  }, null, 2),
+};
+
+/** One way of cutting in on an agent that is reciting the months. */
+const reaction = (id: string, name: string, clip: string, expected: Record<string, unknown>) => ({
+  id,
+  name,
+  input: {
+    type: 'barge_in',
+    initial: {
+      id: 'months',
+      input: { type: 'text', text: 'Please name the twelve months of the year in order, from January to December, as one slow list. Say nothing before or after the list.' },
+    },
+    interrupt: {
+      mode: { kind: 'inject_audio', path: clip },
+      fire_on: { kind: 'playback_offset', offset_ms: 2500 },
+    },
+  },
+  expected: {
+    ...expected,
+    initial_reply: 'January, February, March, April, May, June, July, August, September, October, November, December',
+  },
+});
+
+const INTERRUPTION_REACTIONS: SuiteTemplate = {
+  id: 'interruption-reactions',
+  label: 'Interruption reactions',
+  description: 'The caller cuts in with "mm-hmm", a knock, "stop", a correction, a question, "go on" and "repeat that"; checks whether the agent keeps talking, stops, answers, continues or repeats.',
+  build: () => JSON.stringify({
+    id: 'suite-interruption-reactions',
+    name: 'Interruption reactions',
+    description: 'The agent recites the months and the caller cuts in: with a sound that is no interruption, to stop it, to correct it, with a new question, to let it go on, and to hear it again. Checks what the agent does with its unfinished reply. Needs barge_in.enabled = true and a speech-to-text provider.',
+    created_at: now(),
+    scenarios: [
+      reaction('react-mm-hmm', '"mm-hmm": keeps talking or goes on', 'builtin:mm-hmm', { after_interrupt: ['kept_talking', 'continued'] }),
+      reaction('react-knock', 'a knock: keeps talking or goes on', 'builtin:knock', { after_interrupt: ['kept_talking', 'continued'] }),
+      reaction('react-stop', '"stop": stops and leaves the list', 'builtin:stop', { must_interrupt: true, after_interrupt: ['silent', 'dropped'] }),
+      reaction('react-correction', '"I meant the days of the week": answers the correction', 'builtin:days-instead', { must_interrupt: true, pipeline_must_say: ['Wednesday'], after_interrupt: ['answered'] }),
+      reaction('react-new-question', 'a new question: answers it', 'builtin:capital-of-france', { must_interrupt: true, pipeline_must_say: ['Paris'], after_interrupt: ['answered'] }),
+      reaction('react-go-on', '"sorry, go on": goes on where it was cut', 'builtin:go-on', { must_interrupt: true, after_interrupt: ['continued'] }),
+      reaction('react-repeat', '"can you repeat that?": says it again', 'builtin:repeat-that', { must_interrupt: true, after_interrupt: ['repeated'] }),
+    ],
+  }, null, 2),
+};
+
+const LOOKUP_REQUEST = { id: 'ask', input: { type: 'text', text: 'Please look up my order 4411 and tell me when it arrives.' } };
+const LOOKUP_RESULT = { order_number: '4411', status: 'shipped', arrives: 'tomorrow' };
+const lookupTool = (delay_ms: number, slow = true) => ({
+  name: 'lookup_order',
+  description: slow
+    ? 'Look up an order in the shop system by its number. Takes several seconds.'
+    : 'Look up an order in the shop system by its number.',
+  parameters: { type: 'object', properties: { order_number: { type: 'string' } }, required: ['order_number'] },
+  delay_ms,
+  result: LOOKUP_RESULT,
+});
+const slowTask = (id: string, name: string, tool: ReturnType<typeof lookupTool>, expected: Record<string, unknown>, during_wait?: { at_ms: number; input: { type: 'text'; text: string } }) => ({
+  id,
+  name,
+  input: { type: 'tool_wait', request: LOOKUP_REQUEST, tool, ...(during_wait ? { during_wait } : {}) },
+  expected,
+});
+const saysDuringWait = (text: string) => ({ at_ms: 4500, input: { type: 'text' as const, text } });
+
+const SLOW_TASKS: SuiteTemplate = {
+  id: 'slow-tasks',
+  label: 'Slow tasks',
+  description: 'The caller asks for something that needs a client tool and the benchmark answers the call late; checks what the caller hears meanwhile, how long the silences get, and what happens when the caller speaks during the wait.',
+  build: () => JSON.stringify({
+    id: 'suite-slow-tasks',
+    name: 'Slow tasks',
+    description: 'The caller asks for something that needs a client tool, and the benchmark answers the tool call late. Checks that the caller hears something while waiting, how long the silences get, and what happens when the caller speaks during the wait. Needs a function-calling language model; [agent.tool_wait] on the worker fills the silence when the model does not.',
+    created_at: now(),
+    scenarios: [
+      slowTask('slow-lookup', 'a slow lookup: says something within 5 s, then the result', lookupTool(6000), { first_phrase_within_ms: 5000, max_silence_ms: 5000, result_spoken: true, pipeline_must_say: ['tomorrow'] }),
+      slowTask('very-slow-lookup', 'a very slow lookup: no silence over 8 s', lookupTool(15000), { first_phrase_within_ms: 5000, max_silence_ms: 8000, result_spoken: true, pipeline_must_say: ['tomorrow'] }),
+      slowTask('quick-lookup', 'a quick lookup: no waiting phrase', lookupTool(300, false), { no_wait_phrase: true, result_spoken: true, pipeline_must_say: ['tomorrow'] }),
+      slowTask('still-there', '"are you still there?" during the wait: answers, then the result', lookupTool(9000), { max_silence_ms: 5000, result_spoken: true, pipeline_must_say: ['tomorrow'] }, saysDuringWait('Hello? Are you still there?')),
+      slowTask('never-mind', '"never mind" during the wait: the result is not announced', lookupTool(9000), { result_spoken: false }, saysDuringWait("Never mind, I don't need that any more. Thanks anyway.")),
+      slowTask('other-question', 'another question during the wait: answers it, then the result', lookupTool(9000), { result_spoken: true, pipeline_must_say: ['Paris', 'tomorrow'] }, saysDuringWait('While you look that up: what is the capital of France?')),
     ],
   }, null, 2),
 };
@@ -423,6 +505,8 @@ export const SUITE_TEMPLATES: SuiteTemplate[] = [
   TTS_CORPUS,
   CONVERSATION,
   BARGE_IN,
+  INTERRUPTION_REACTIONS,
+  SLOW_TASKS,
   SYNTHETIC_CALLER_OPENAI,
   SYNTHETIC_CALLER_GEMINI,
 ];

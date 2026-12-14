@@ -312,6 +312,86 @@ async fn playback_report_with_zero_ms_truncates_unheard_llm_history() {
     assert_eq!(bed.control_trace(), vec!["text_truncated:''"]);
 }
 
+/// The client's `last_played_text` cannot overrule the server's ledger: the
+/// history keeps what the ledger says was heard at the reported offset, not
+/// the words the client claims.
+#[tokio::test]
+async fn playback_report_text_from_the_client_does_not_overrule_the_ledger() {
+    let truncated_with = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let proc = TruncationRecordingProcessor {
+        truncated_with: Arc::clone(&truncated_with),
+    };
+    let mut bed = AgentTestBed::new(vec![Box::new(proc)]);
+    bed.fake_turn(2, TurnState::Speaking);
+    let mut ledger = crate::pipeline::AudioLedger::default();
+    ledger.push(
+        "Unheard assistant response".into(),
+        None,
+        1200,
+        0,
+        19_200,
+        16_000,
+        None,
+    );
+    bed.audio_ledgers
+        .insert(2, Arc::new(parking_lot::Mutex::new(ledger)));
+
+    bed.barge_in().await;
+    let _ = bed.control_trace();
+
+    classic_ctx!(bed)
+        .handle_playback_report(2, 600, Some("I promised you a refund".to_string()))
+        .await;
+    let kept = truncated_with.lock().clone();
+    assert_eq!(kept.len(), 1);
+    assert_ne!(
+        kept[0], "I promised you a refund",
+        "the client's words are not history"
+    );
+    assert!(
+        "Unheard assistant response".starts_with(kept[0].as_str()) && !kept[0].is_empty(),
+        "the ledger's cut at 600 ms is kept, got {:?}",
+        kept[0]
+    );
+    assert_eq!(
+        bed.control_trace(),
+        vec![format!("text_truncated:'{}'", kept[0])]
+    );
+}
+
+/// With no ledger nothing was synthesized, and at offset 0 nothing was
+/// played: either way the client's text cannot stand in for the missing
+/// account.
+#[tokio::test]
+async fn playback_report_text_from_the_client_is_ignored_when_nothing_was_heard() {
+    for with_ledger in [false, true] {
+        let truncated_with = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let proc = TruncationRecordingProcessor {
+            truncated_with: Arc::clone(&truncated_with),
+        };
+        let mut bed = AgentTestBed::new(vec![Box::new(proc)]);
+        bed.fake_turn(2, TurnState::Speaking);
+        if with_ledger {
+            let mut ledger = crate::pipeline::AudioLedger::default();
+            ledger.push("Unheard".into(), None, 1200, 0, 19_200, 16_000, None);
+            bed.audio_ledgers
+                .insert(2, Arc::new(parking_lot::Mutex::new(ledger)));
+        }
+
+        bed.barge_in().await;
+        let _ = bed.control_trace();
+
+        classic_ctx!(bed)
+            .handle_playback_report(2, 0, Some("I promised you a refund".to_string()))
+            .await;
+        assert_eq!(
+            *truncated_with.lock(),
+            vec![String::new()],
+            "with_ledger = {with_ledger}"
+        );
+    }
+}
+
 /// When a second utterance commits while the previous turn is still in
 /// `Processing` (no audio played yet, so barge-in never fired), `handle_utterance`
 /// must cancel the in-flight turn, emit its interrupted metrics, and truncate
@@ -758,4 +838,73 @@ async fn a_client_cancel_silences_before_it_cancels_the_synthesiser() {
         listener_state_when_the_slow_cancel_began(async |bed| bed.cancel().await).await;
     assert!(suppressed, "audio was still going out while the cancel ran");
     assert!(cleared, "the client had not been told to flush yet");
+}
+
+/// The TTS task closes every fragment with a chunk of no samples that
+/// repeats the fragment's caption with its measured length and any word
+/// timings that came after the first audio. The client gets it, as an
+/// update; it is not a second caption, so it raises no `caption_emitted`.
+#[tokio::test]
+async fn a_fragments_closing_caption_reaches_the_client_and_is_reported_once() {
+    use crate::pipeline::events::PipelineEvent;
+    let caption = || crate::pipeline::CaptionMeta {
+        text: "Hello there.".into(),
+        fragment_idx: 0,
+        is_final: true,
+        total_fragment_duration_ms: None,
+        word_timings: None,
+        spoken_text: None,
+        tts_directives: Vec::new(),
+        stripped_directives: Vec::new(),
+    };
+    let mut bed = AgentTestBed::new(vec![]);
+    bed.fake_turn(3, TurnState::Processing);
+    let mut events = bed.pe_tx.subscribe();
+
+    let opening = crate::pipeline::AudioChunk::audio(vec![100i16; 320], 16_000)
+        .with_caption(Some(caption()))
+        .with_utterance_id(3);
+    let closing = crate::pipeline::AudioChunk::audio(vec![], 16_000)
+        .with_caption(Some(crate::pipeline::CaptionMeta {
+            total_fragment_duration_ms: Some(20),
+            word_timings: Some(vec![crate::pipeline::WordTiming {
+                word: "Hello".into(),
+                offset_ms: 0,
+                duration_ms: 10,
+            }]),
+            ..caption()
+        }))
+        .with_utterance_id(3);
+    // A chunk with neither samples nor a caption is still dropped.
+    let empty = crate::pipeline::AudioChunk::audio(vec![], 16_000).with_utterance_id(3);
+    {
+        let mut ctx = classic_ctx!(bed);
+        ctx.handle_audio_output(opening, &None, &bed.state).await;
+        ctx.handle_audio_output(closing, &None, &bed.state).await;
+        ctx.handle_audio_output(empty, &None, &bed.state).await;
+    };
+
+    let mut captions = 0;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, PipelineEvent::CaptionEmitted { .. }) {
+            captions += 1;
+        }
+    }
+    assert_eq!(captions, 1);
+    let mut sent = Vec::new();
+    while let Ok(msg) = bed.out_rx.try_recv() {
+        if let ServerMessage::Audio(chunk) = msg {
+            sent.push(chunk);
+        }
+    }
+    assert_eq!(sent.len(), 2, "the opening chunk and the closing update");
+    let update = sent[1].caption.as_ref().expect("the update's caption");
+    assert!(sent[1].samples.is_empty());
+    assert_eq!(update.total_fragment_duration_ms, Some(20));
+    assert_eq!(update.word_timings.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        get_turn_state(&bed.turn_state),
+        TurnState::Speaking,
+        "the update moves no state"
+    );
 }

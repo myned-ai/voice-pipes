@@ -49,6 +49,11 @@ class AuthGateTests(unittest.TestCase):
     def tearDownClass(cls):
         os.environ.pop("ADMIN_DEBUG", None)
 
+    def setUp(self):
+        # A header-authenticated response sets the session cookie, and the
+        # client keeps it like a browser would; each test starts signed out.
+        self.client.cookies.clear()
+
     def _http_routes(self):
         """Every HTTP route as (path, methods), from the OpenAPI schema.
 
@@ -135,12 +140,16 @@ class AuthGateTests(unittest.TestCase):
 
         ok = self.client.post("/api/v1/auth/login", json={"token": TOKEN})
         self.assertEqual(ok.status_code, 200)
-        self.assertEqual(ok.cookies.get(COOKIE_NAME), TOKEN)
+        cookie = ok.cookies.get(COOKIE_NAME)
+        self.assertIsNotNone(cookie)
+        self.assertNotEqual(cookie, TOKEN, "the cookie is a session, never the token")
+        self.assertNotIn(TOKEN, cookie)
         set_cookie = ok.headers.get("set-cookie", "")
         self.assertIn("HttpOnly", set_cookie)
         self.assertIn("SameSite=lax", set_cookie)
+        self.assertIn("Max-Age=", set_cookie)
 
-        resp = self.client.get("/api/v1/debug_paths", cookies={COOKIE_NAME: TOKEN})
+        resp = self.client.get("/api/v1/debug_paths", headers={"Cookie": f"{COOKIE_NAME}={cookie}"})
         self.assertEqual(resp.status_code, 200)
 
         out = self.client.post("/api/v1/auth/logout")
@@ -155,7 +164,7 @@ class AuthGateTests(unittest.TestCase):
         )
         self.assertEqual(self.client.get("/api/v1/debug_paths?token=wrong").status_code, 401)
         self.assertEqual(
-            self.client.get("/api/v1/debug_paths", cookies={COOKIE_NAME: "wrong"}).status_code, 401
+            self.client.get("/api/v1/debug_paths", headers={"Cookie": f"{COOKIE_NAME}=wrong"}).status_code, 401
         )
 
     def test_check_reports_state_without_leaking_token(self):

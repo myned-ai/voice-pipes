@@ -40,4 +40,5 @@ fn write_html_report_renders_single_variant_cleanly() {
     assert!(!html.contains("Side-by-Side Utterances"));
     assert!(html.contains("Piper (lessac)"));
     assert!(html.contains("plain-short-01"));
+    assert!(html.contains("· Audible TTFB 140 ms ·"));
 }

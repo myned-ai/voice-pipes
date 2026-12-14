@@ -203,7 +203,7 @@ zero-overhead passthrough.
 
 ```toml
 [[audio_filter]]
-provider = "deepfilter"        # "deepfilter" (aliases: "deepfilternet", "deepfilternet3")
+provider = "deepfilter"        # pure-Rust ERB Wiener filter (classical DSP, no model)
 attenuation_limit_db = 30.0    # maximum noise floor attenuation in dB (0.0..=100.0, default 30.0)
 ```
 
@@ -347,8 +347,9 @@ min_partial_interval_ms = 150
 
 ### `[adaptive_quality]`
 
-Network-aware degradation of outbound session traffic (`serve` only; off by
-default). When enabled, the controller observes client `arrival_rtf`, playback
+Link-quality tiers reported to the client (`serve` only; off by default). The
+server sends the same audio and annotations at every tier; the client is the
+one that adapts, for example with a deeper jitter buffer. When enabled, the controller observes client `arrival_rtf`, playback
 `underruns`, ping RTT bucket, and server socket `send_latency_ms`, stepping
 down through four fidelity tiers (`full` → `reduced` → `minimal` → `critical`)
 after `downgrade_observations` consecutive degraded samples and climbing back

@@ -21,6 +21,7 @@ use super::types::{AudioChunk, SttLatencyMissing, TurnEndTrigger, Utterance};
 /// turn is announced on it as `UtteranceDropped`, which is how the client is
 /// told; the session's recorder writes it to the capture. Without one (the
 /// `live` command) the event goes straight to `audit`.
+#[tracing::instrument(name = "stt_task", skip_all, fields(provider = stt.name()))]
 pub async fn stt_task(
     mut audio_rx: mpsc::Receiver<AudioChunk>,
     text_tx: mpsc::Sender<Utterance>,

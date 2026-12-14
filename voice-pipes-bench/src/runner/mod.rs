@@ -4,8 +4,8 @@
 //! The top-level entry point is [`run_experiment`]. Per-scenario flows live in
 //! focused submodules; the shared session-drain and scoring helpers are in
 //! [`collect`] and [`summary`]:
-//! - [`conversation`], [`barge_in`], [`synthetic_caller`], [`tts_only`]: one
-//!   scenario flow each, dispatched from `run_scenario`.
+//! - [`conversation`], [`barge_in`], [`tool_wait`], [`synthetic_caller`],
+//!   [`tts_only`]: one scenario flow each, dispatched from `run_scenario`.
 //! - [`collect`]: drain a WebSocket session into a [`RunOutcome`].
 //! - [`summary`]: scenario scoring and variant-summary aggregation.
 
@@ -30,8 +30,11 @@ mod barge_in;
 mod collect;
 mod conversation;
 mod gym;
+mod interrupt_watch;
+mod playback;
 mod summary;
 mod synthetic_caller;
+mod tool_wait;
 mod tts_only;
 pub(crate) use tts_only::{recompute_human_adjusted_wer, resolve_audio_path};
 
@@ -39,8 +42,11 @@ use self::barge_in::*;
 use self::collect::*;
 use self::conversation::*;
 use self::gym::*;
+use self::interrupt_watch::*;
+use self::playback::*;
 use self::summary::*;
 use self::synthetic_caller::*;
+use self::tool_wait::*;
 use self::tts_only::*;
 
 // ── Configuration ───────────────────────────────────────────
@@ -73,6 +79,8 @@ pub struct RunnerConfig {
     /// When non-empty, supersedes `tts_scorer` and records per-judge scores
     /// plus median consensus WER/CER.
     pub tts_scorers: Option<crate::scoring::ScorerRegistry>,
+    /// Optional judge of interruption reactions word overlap leaves unclear.
+    pub reaction_judge: Option<Arc<dyn crate::reaction::ReactionJudge>>,
     /// Optional live progress bus & cancellation handle for SSE streaming.
     pub progress: Option<Arc<crate::progress::ActiveRunHandle>>,
 }
@@ -88,6 +96,10 @@ impl std::fmt::Debug for RunnerConfig {
             .field("target_worker_id", &self.target_worker_id)
             .field("tts_scorer", &self.tts_scorer.as_ref().map(|_| "<scorer>"))
             .field("tts_scorers", &self.tts_scorers)
+            .field(
+                "reaction_judge",
+                &self.reaction_judge.as_ref().map(|_| "<judge>"),
+            )
             .field("progress", &self.progress.as_ref().map(|_| "<progress>"))
             .finish()
     }
@@ -104,6 +116,7 @@ impl Default for RunnerConfig {
             target_worker_id: None,
             tts_scorer: None,
             tts_scorers: None,
+            reaction_judge: None,
             progress: None,
         }
     }
@@ -711,10 +724,11 @@ async fn run_scenario(
     match &scenario.input {
         ScenarioInput::TtsOnlyCorpus { entries } => {
             // TTS-only corpora bypass the audio-injection pipeline
-            // entirely: each entry drives one rep against the variant's
-            // TTS provider directly, sharing a single WebSocket so
-            // cold-start tracking is meaningful.
-            return run_tts_only_scenario(ws_url, variant, scenario, entries, config).await;
+            // entirely: each entry is spoken by the variant's TTS provider
+            // once per repetition, sharing a single WebSocket so cold-start
+            // tracking is meaningful.
+            return run_tts_only_scenario(ws_url, variant, scenario, entries, repetitions, config)
+                .await;
         }
         ScenarioInput::Conversation { turns } => {
             return run_conversation_scenario(ws_url, experiment_id, scenario, turns, config).await;
@@ -741,6 +755,22 @@ async fn run_scenario(
         }
         ScenarioInput::GymTask { task } => {
             return run_gym_scenario(ws_url, experiment_id, scenario, task, config).await;
+        }
+        ScenarioInput::ToolWait {
+            request,
+            tool,
+            during_wait,
+        } => {
+            return run_tool_wait_scenario(
+                ws_url,
+                experiment_id,
+                scenario,
+                request,
+                tool,
+                during_wait.as_ref(),
+                config,
+            )
+            .await;
         }
         ScenarioInput::AudioFile { .. } | ScenarioInput::TextPrompt { .. } => {
             // Fall through to the single-turn loop below.
@@ -944,6 +974,7 @@ async fn run_scenario(
         barge_in: None,
         synthetic_caller: None,
         gym: None,
+        tool_wait: None,
     }
 }
 
@@ -993,6 +1024,20 @@ async fn run_single_with_retry(
 }
 
 /// Execute a single repetition: WS connect -> inject -> collect -> close.
+/// The `type` tag a scenario input carries in the suite JSON.
+fn input_kind(input: &ScenarioInput) -> &'static str {
+    match input {
+        ScenarioInput::AudioFile { .. } => "audio_file",
+        ScenarioInput::TextPrompt { .. } => "text_prompt",
+        ScenarioInput::TtsOnlyCorpus { .. } => "tts_only_corpus",
+        ScenarioInput::Conversation { .. } => "conversation",
+        ScenarioInput::BargeIn { .. } => "barge_in",
+        ScenarioInput::SyntheticCaller { .. } => "synthetic_caller",
+        ScenarioInput::GymTask { .. } => "gym_task",
+        ScenarioInput::ToolWait { .. } => "tool_wait",
+    }
+}
+
 async fn run_single(
     ws_url: &str,
     experiment_id: &str,
@@ -1074,23 +1119,19 @@ async fn run_single(
             )
             .await;
         }
-        ScenarioInput::TtsOnlyCorpus { .. } => {
-            // Routed via `run_tts_only_scenario` from `run_scenario`; this
-            // path is unreachable in practice but the match must be total.
-            anyhow::bail!("tts_only_corpus scenarios are not driven via run_single");
-        }
-        ScenarioInput::Conversation { .. } | ScenarioInput::BargeIn { .. } => {
-            // Routed via dedicated runners from `run_scenario`; not
-            // reachable here.
-            anyhow::bail!("conversation/barge_in scenarios are not driven via run_single");
-        }
-        ScenarioInput::SyntheticCaller { .. } => {
-            // Routed via `run_synthetic_caller_scenario` from
-            // `run_scenario`; not reachable here.
-            anyhow::bail!("synthetic_caller scenarios are not driven via run_single");
-        }
-        ScenarioInput::GymTask { .. } => {
-            anyhow::bail!("gym_task scenarios are not driven via run_single");
+        // Every other kind has its own runner, dispatched from
+        // `run_scenario`; the match stays total so a new kind cannot fall
+        // through to the single-turn path by omission.
+        ScenarioInput::TtsOnlyCorpus { .. }
+        | ScenarioInput::Conversation { .. }
+        | ScenarioInput::BargeIn { .. }
+        | ScenarioInput::SyntheticCaller { .. }
+        | ScenarioInput::GymTask { .. }
+        | ScenarioInput::ToolWait { .. } => {
+            anyhow::bail!(
+                "{} scenarios are not driven via run_single",
+                input_kind(&scenario.input)
+            );
         }
     };
 

@@ -49,8 +49,8 @@ pub(super) struct BootstrappedSession {
     /// frames); the controller task fuses them into a
     /// [`QualityTier`](crate::transport::QualityTier).
     pub observations: crate::transport::adaptive::ObservationSink,
-    /// Live view of the link, for consumers that act on the tier (the
-    /// annotator hub, the client via `quality_update`).
+    /// Live view of the link. The quality reporter reads it to tell the
+    /// client the tier (`quality_update`); nothing on the server acts on it.
     pub conditions: watch::Receiver<crate::transport::NetworkConditions>,
 }
 
@@ -121,7 +121,6 @@ pub(super) async fn bootstrap_session(
         &handshake.session_id,
         &handshake.session_token,
         handshake.resumed,
-        &handshake.replay_messages,
         &out_tx,
         wire_codec_slots.as_ref(),
     )
@@ -253,7 +252,6 @@ pub(super) struct HandshakeResult {
     pub session_token: String,
     pub resumed: bool,
     pub client_config: Option<SessionConfig>,
-    pub replay_messages: Vec<ServerMessage>,
 }
 
 /// Wait for the client's first control message (up to 5 s).
@@ -329,20 +327,18 @@ pub(super) async fn perform_handshake(
                         session_token,
                         resumed: false,
                         client_config: Some(cfg),
-                        replay_messages: Vec::new(),
                     })
                 }
                 Some(ClientMessage::Control(ClientControl::Resume { session_token })) => {
                     info!(session_id = %session_id, "client Resume received");
                     match state.session_store.reconnect(&session_token) {
-                        Ok((session_id, new_token, replay_messages)) => {
+                        Ok((session_id, new_token)) => {
                             let client_config = state.session_store.get_config(&session_id);
                             Some(HandshakeResult {
                                 session_id,
                                 session_token: new_token,
                                 resumed: true,
                                 client_config,
-                                replay_messages,
                             })
                         }
                         Err(err) => {
@@ -696,7 +692,6 @@ pub(super) async fn negotiate_and_announce(
     session_id: &str,
     session_token: &str,
     resumed: bool,
-    replay_messages: &[ServerMessage],
     out_tx: &mpsc::Sender<ServerMessage>,
     wire_codec_slots: Option<&crate::transport::session::WireCodecSlots>,
 ) -> NegotiatedConfig {
@@ -910,10 +905,6 @@ pub(super) async fn negotiate_and_announce(
             },
         )))
         .await;
-
-    for msg in replay_messages {
-        let _ = out_tx.send(msg.clone()).await;
-    }
 
     negotiated
 }
