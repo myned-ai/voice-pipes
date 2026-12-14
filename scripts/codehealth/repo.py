@@ -234,10 +234,10 @@ def head_info(root: Path = ROOT) -> dict:
     }
 
 
-@lru_cache(maxsize=1)
-def known_long_functions() -> frozenset[tuple[str, str]]:
+@lru_cache(maxsize=4)
+def known_long_functions(root: Path = ROOT) -> frozenset[tuple[str, str]]:
     """The functions `workspace_rules.rs` already lists as too long."""
-    path = ROOT / "voice-pipes-cli" / "tests" / "workspace_rules.rs"
+    path = root / "voice-pipes-cli" / "tests" / "workspace_rules.rs"
     try:
         text = path.read_text(encoding="utf-8")
         block = text[text.index("const LONG_FUNCTIONS") :]

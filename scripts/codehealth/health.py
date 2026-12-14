@@ -29,6 +29,7 @@ from .repo import (
     load_crates,
     matches,
     percentile,
+    repo_root,
     size_norms,
     tracked_rust_files,
 )
@@ -208,7 +209,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
     hist = config.history
     churn_days = hist.get("churn_days", 90)
     coupling_days = hist.get("coupling_days", 180)
-    long_known = known_long_functions()
+    long_known = known_long_functions(root)
 
     # Files and functions.
     files: dict[str, dict] = {}
@@ -718,21 +719,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown", help="what to print")
     parser.add_argument("--open", action="store_true", help="open the interactive viewer with this report loaded")
     parser.add_argument("--change", type=Path, help="a change-check JSON file to load into the viewer as well")
+    parser.add_argument("--repo", type=Path, default=None,
+                        help="the checkout to measure (default: the one holding this script), "
+                        "such as a worktree of another branch")
+    parser.add_argument("--out", type=Path, default=OUT_DIR, help=f"where to write the report (default {OUT_DIR})")
     args = parser.parse_args(argv)
+    out_dir = args.out.resolve()
     try:
         config = load_config()
-        crates = load_crates(config)
+        root = repo_root(args.repo) if args.repo else ROOT
+        crates = load_crates(config, root)
         if args.component and args.component not in {c.name for c in crates}:
             raise ToolError(f"no crate named {args.component}")
-        report = build(config, crates)
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
-        (OUT_DIR / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+        report = build(config, crates, root)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         markdown = render_markdown(report, args.view, args.top, args.component)
-        (OUT_DIR / "report.md").write_text(markdown, encoding="utf-8")
+        (out_dir / "report.md").write_text(markdown, encoding="utf-8")
         if args.open:
             change = json.loads(args.change.read_text(encoding="utf-8")) if args.change else None
-            write_viewer(report, change, OUT_DIR / "viewer.html")
-            webbrowser.open((OUT_DIR / "viewer.html").as_uri())
+            write_viewer(report, change, out_dir / "viewer.html")
+            webbrowser.open((out_dir / "viewer.html").as_uri())
     except ToolError as e:
         print(f"code-health: {e}", file=sys.stderr)
         return 3
@@ -748,6 +755,6 @@ def main(argv: list[str] | None = None) -> int:
                           Counter(f["rule_id"] for f in report["findings"]).most_common()))
         print(f"{len(report['interactions']['coupling'])} file pairs change together, {hidden} with no dependency; "
               f"{len(report['interactions']['cycles'])} module cycles")
-        print(f"Report: {OUT_DIR / 'report.md'}")
-        print(f"Data:   {OUT_DIR / 'report.json'}")
+        print(f"Report: {out_dir / 'report.md'}")
+        print(f"Data:   {out_dir / 'report.json'}")
     return 0
