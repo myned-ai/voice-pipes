@@ -114,7 +114,9 @@ pub async fn stt_task(
             // The tick keeps its own time: a timer started afresh in each
             // pass of this loop never fired while audio kept arriving.
             _ = silence_tick.tick(),
-                if !task.turn.text.trim().is_empty() && task.turn.last_final_result.is_some() =>
+                if !task.turn.text.trim().is_empty()
+                    && task.turn.last_final_result.is_some()
+                    && !task.awaits_more_text() =>
             {
                 if !task.on_silence_tick(&sink).await {
                     break;
@@ -193,6 +195,9 @@ struct SttLoop {
     /// `merge_final_text` decides whether each one appends or supersedes.
     cumulative_finals: bool,
     last_speech_instant: std::time::Instant,
+    last_final_at: Option<std::time::Instant>,
+    /// The VAD heard speech after the last final: its text is still to come.
+    speech_since_final: bool,
     last_audio_sr: u32,
     /// Set when an end-of-utterance is forwarded, cleared by the next
     /// final: tells "stuck in listening" with audio endpointed but no final
@@ -216,6 +221,8 @@ impl SttLoop {
             input: RecogniserInput::new(expected_sr, stt.needs_flush_silence()),
             cumulative_finals: stt.supports(&crate::stt::SttCapability::CumulativeFinals),
             last_speech_instant: std::time::Instant::now(),
+            last_final_at: None,
+            speech_since_final: false,
             last_audio_sr: expected_sr,
             final_due_since: None,
             final_overdue_warned: false,
@@ -241,6 +248,7 @@ impl SttLoop {
         // timer started then would charge the gap to the next real utterance.
         if let Some(speech_at) = chunk.last_speech_at {
             self.last_speech_instant = speech_at;
+            self.speech_since_final = self.last_final_at.is_some_and(|at| speech_at > at);
         } else if !is_end && !chunk.samples.is_empty() {
             self.last_speech_instant = std::time::Instant::now();
         }
@@ -324,6 +332,8 @@ impl SttLoop {
         );
         if result.is_final {
             self.turn.fold_final(sink, &result, self.cumulative_finals);
+            self.last_final_at = Some(std::time::Instant::now());
+            self.speech_since_final = false;
             self.final_due_since = None;
             self.final_overdue_warned = false;
         } else {
@@ -354,7 +364,10 @@ impl SttLoop {
         if result.is_final {
             self.turn.record_final(sink);
         }
-        if !signal.is_complete() || self.turn.text.trim().is_empty() {
+        // As on the silence tick, unless the provider itself ended the turn.
+        let owed =
+            !result.is_final && result.is_end_of_turn != Some(true) && self.awaits_more_text();
+        if !signal.is_complete() || owed || self.turn.text.trim().is_empty() {
             return true;
         }
         self.turn
@@ -367,6 +380,13 @@ impl SttLoop {
                 self.last_speech_instant.elapsed(),
             )
             .await
+    }
+
+    /// The user spoke on after a pause and the recogniser still owes that
+    /// part, so silence alone must not end the turn on the first one. Not
+    /// waited for once overdue: it may have been a noise with no words.
+    fn awaits_more_text(&self) -> bool {
+        self.speech_since_final && !self.final_overdue_warned
     }
 
     /// The detector re-evaluated on the last final as silence grows.

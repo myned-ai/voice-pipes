@@ -2009,3 +2009,109 @@ fn segment_metrics_replace_a_resent_segment_and_never_total_a_partial_report() {
 
     assert!(SegmentMetrics::default().take_total().is_none());
 }
+
+/// Answers the first utterance at once. The second gets a partial result
+/// after `PARTIAL_AFTER` and its final as long after that, if it has one.
+struct SlowSecondSegment(Option<&'static str>);
+
+impl SlowSecondSegment {
+    const PARTIAL_AFTER: std::time::Duration = std::time::Duration::from_millis(700);
+}
+
+#[async_trait]
+impl SttProvider for SlowSecondSegment {
+    async fn transcribe(&self, _audio: &AudioFrame) -> Result<TranscriptionResult, SttError> {
+        Err(SttError::NetworkError("batch not used".into()))
+    }
+
+    async fn transcribe_stream(
+        &self,
+        _request: crate::stt::RecognitionRequest,
+        mut audio_rx: mpsc::Receiver<crate::stt::AudioChunk>,
+        tx: mpsc::Sender<TranscriptionResult>,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), SttError> {
+        let mut ends = 0;
+        while let Some(chunk) = audio_rx.recv().await {
+            if !chunk.is_last {
+                continue;
+            }
+            ends += 1;
+            let text = if ends == 1 {
+                Some("my flight got canceled")
+            } else {
+                tokio::time::sleep(Self::PARTIAL_AFTER).await;
+                let _ = tx.send(TranscriptionResult::new("what", false)).await;
+                tokio::time::sleep(Self::PARTIAL_AFTER).await;
+                self.0
+            };
+            if let Some(text) = text {
+                let _ = tx
+                    .send(TranscriptionResult::new(text, true).with_segment_index(ends))
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
+    fn expected_sample_rate(&self) -> u32 {
+        16000
+    }
+
+    fn name(&self) -> &'static str {
+        "mock-slow-second-segment"
+    }
+
+    fn capabilities(&self) -> std::collections::HashSet<SttCapability> {
+        std::collections::HashSet::new()
+    }
+}
+
+/// The text committed when the user speaks, pauses and speaks on, with a
+/// silence timeout shorter than the recogniser takes over the second part.
+async fn committed_after_a_pause(stt: SlowSecondSegment) -> String {
+    let (mic_tx, mic_rx) = mpsc::channel::<AudioChunk>(8);
+    let (text_tx, mut text_rx) = mpsc::channel::<Utterance>(4);
+    let td = std::sync::Arc::new(crate::stt::turn::SilenceTimeoutDetector::new(500));
+    let handle = tokio::spawn(stt_task(
+        mic_rx,
+        text_tx,
+        None,
+        Arc::new(stt),
+        td,
+        None,
+        None,
+        0,
+        None,
+        None,
+    ));
+    for _ in 0..2 {
+        let spoken_at = Some(std::time::Instant::now());
+        let speech = AudioChunk::audio(vec![1000; 320], 16000).with_last_speech_at(spoken_at);
+        let end = AudioChunk::audio(Vec::new(), 16000)
+            .with_end_of_utterance(true)
+            .with_last_speech_at(spoken_at);
+        mic_tx.send(speech).await.unwrap();
+        mic_tx.send(end).await.unwrap();
+        // The pause: long enough for the first answer, shorter than the timeout.
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    let utterance = tokio::time::timeout(std::time::Duration::from_secs(10), text_rx.recv())
+        .await
+        .expect("utterance timed out")
+        .expect("utterance channel closed");
+    handle.abort();
+    utterance.text
+}
+
+/// Silence does not end a turn on its first part while the recogniser still
+/// owes the second; if it never answers, the first part is committed.
+#[tokio::test]
+async fn silence_waits_for_the_part_still_being_recognised() {
+    let (answered, unanswered) = tokio::join!(
+        committed_after_a_pause(SlowSecondSegment(Some("what else can I take"))),
+        committed_after_a_pause(SlowSecondSegment(None)),
+    );
+    assert_eq!(answered, "my flight got canceled what else can I take");
+    assert_eq!(unanswered, "my flight got canceled");
+}
