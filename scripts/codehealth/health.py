@@ -215,7 +215,7 @@ def inherit_parent_imports(mods: dict[tuple[str, ...], str], masked: dict[str, s
     for mod in sorted(mods, key=len):
         parent = mods.get(mod[:-1]) if mod else None
         if parent and _GLOB_FROM_PARENT.search(masked[mods[mod]]):
-            edges[mods[mod]] |= edges.get(parent, set()) - {mods[mod]}
+            edges.setdefault(mods[mod], set()).update(edges.get(parent, set()) - {mods[mod]})
 
 
 def _related(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
