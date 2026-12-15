@@ -172,6 +172,14 @@ def render(report: dict) -> str:
     return "\n".join(out)
 
 
+def _head(root: Path) -> dict | None:
+    """The commit the counts are of, or None in a repository with no commit yet."""
+    try:
+        return head_info(root)
+    except ToolError:
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--repo", type=Path, help="the repository to measure (default: the one you are in)")
@@ -213,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
             baseline = read_baseline(baseline_file)
         report = {
             "schema_version": 1, "kind": "lint-ratchet", "mode": mode,
-            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "head": head_info(root),
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "head": _head(root),
             "repo_root": root.as_posix(),
             "baseline_file": baseline_file.relative_to(root).as_posix(),
             "totals": {r["name"]: sum(counts[r["name"]].values()) for r in rules},

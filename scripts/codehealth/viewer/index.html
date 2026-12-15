@@ -104,6 +104,9 @@ a { color: var(--accent); }
 #treemap text { font-size: 11px; fill: var(--ink); pointer-events: none; }
 #tip { position: fixed; z-index: 30; background: var(--ink); color: var(--bg); padding: 6px 9px; border-radius: 6px; font-size: 12px;
   pointer-events: none; display: none; max-width: 420px; }
+[data-help] { cursor: help; }
+#nav a[data-help] { cursor: pointer; }
+h2[data-help], h3[data-help], th[data-help], dt[data-help], label[data-help] { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
 #drop { border: 2px dashed var(--line); border-radius: 14px; padding: 48px 24px; text-align: center; color: var(--muted); max-width: 640px; margin: 8vh auto; }
 #drop b { color: var(--ink); font-size: 16px; display: block; margin-bottom: 8px; }
 body.dragging #stage { outline: 3px dashed var(--accent); outline-offset: -8px; }
@@ -650,6 +653,122 @@ function pick(it) {
   go(it.view, it.selKind, it.id);
 }
 
+// ── Explanations shown on hover ─────────────────────────────
+// One place for what each screen, section, column and label means. A label is
+// matched by its text (the longest entry it starts with), so a new heading
+// gets an explanation by adding a line here.
+const HELP_TABS = {
+  architecture: "The crates, arranged in layers, with what each depends on. Use it to see where problems cluster and how far a change to one crate can reach.",
+  change: "What the current change touches, measured against this repository's own history: its size, the crates involved, and every finding of the change check. Use it to review a change before it is committed or merged.",
+  files: "Every production file as a rectangle sized by its code lines. Large, strongly coloured files are where most of the editing, or most of the complexity, is.",
+  interactions: "How code is tied together in practice: files that keep changing in the same commits, modules that import each other in a circle, and modules that depend on many neighbours.",
+  functionalities: "The code grouped by what it does for the product, not by crate. Shows how much code, testing, change and debt each feature carries.",
+  findings: "Every finding from the health report and the change check in one list you can filter. Start here to decide what to fix.",
+  lints: "Compiler and Clippy lints that are not switched on yet because they fire too often. Shows today's count against a baseline that may only go down.",
+};
+const HELP = {
+  // Shared measures
+  "Findings": "Places where the code breaks one of the tool's rules, such as a function that is too long. Many are known debt: listed so they are visible, not because they must be fixed now.",
+  "Lines changed": "Lines added plus lines removed in the history window (churn). Code that changes a lot is where bugs are most often introduced.",
+  "Code lines": "Lines of production code, without blank lines, comments or tests.",
+  "Production lines": "Lines of production code this change adds or removes.",
+  "Test lines": "Lines of test code. Compare with code lines to see how much testing an area has.",
+  "Other lines": "Changed lines that are neither production code nor tests: documentation, configuration, scripts.",
+  "Test / production": "Test lines divided by production lines. A low value means little test code guards this crate.",
+  "Commits": "How many commits touched this in the history window. A high number means the code is edited often.",
+  "Big commits": "Commits that touched many files of this crate at once. Many of them suggest sweeping edits instead of focused ones.",
+  "Files": "How many production source files are counted here.",
+  "Functions": "How many functions the crate's production code defines.",
+  "Crates": "The crates involved. A feature spread over many crates takes more care to change.",
+  "Crate": "The crate (a Rust package of the workspace) this row is about.",
+  "Functionalities": "The product features this code serves, as mapped by path in the configuration.",
+  "Functionality": "The product feature this code serves.",
+  "Relative churn": "Lines changed divided by the file's size. A small file rewritten several times scores higher than a large file with a few edits: it shows instability, not size.",
+  "Deepest nesting": "The most levels of blocks (if, match, loop) inside one another in this file. Deep nesting is hard to follow and to test.",
+  "Longest function": "The length of the file's longest function in code lines. Long functions do several things at once and are the hardest to change safely.",
+  "Hotspot (heuristic)": "Commits multiplied by code lines: large files that are edited often, where a clean-up pays back soonest. A rule of thumb for where to look, not a validated measure.",
+  "External crates": "Third-party crates this crate depends on directly. Each one is code you did not write and have to keep up to date.",
+  "Age": "The file was first committed inside the history window, so its churn is mostly its own creation, not instability.",
+  "File": "One of the two files of the pair.",
+  "none": "The tool found no link in the code between the two files, yet they keep changing together.",
+  "PASS": "The change check found nothing to fix and nothing to ask.",
+  "FIX": "The change check found something the author should fix before finishing.",
+  "ASK HUMAN": "The change check found something only a person can decide. The author should ask before going on.",
+  // Architecture
+  "Shade by": "Choose which measure colours the crates. Darker means more of it.",
+  "Uses": "Crates this one depends on. A change in any of them can affect it.",
+  "Used by": "Crates that depend on this one. A change here can affect all of them.",
+  // Change
+  "Refactoring score": "How much existing code the change reworks, from 0 (only adds new code) to 3 (an architectural redesign). A higher score needs a stated reason, because rewriting working code is the main way an agent introduces regressions.",
+  "Protected:": "The change edits a component marked as load-bearing in the configuration. It needs a stated reason.",
+  "Changed outside the crates": "Changed files that belong to no crate: documentation, scripts, CI and configuration.",
+  "This change": "The verdict on the change: how many findings ask for a person's decision, how many the author can fix alone, and how many are only notes.",
+  "Stated reasons": "Why the author says the change was made, taken from the change notes file or from `Why` lines in commit messages. Shown beside findings so a reviewer can judge them.",
+  "In this change": "What the current change does to this crate.",
+  "Files changed": "The files of this crate the change touches.",
+  "out of scope": "The change touches code outside the scope the author declared for the task.",
+  "outside the declared scope": "The change touches code outside the scope the author declared for the task.",
+  "no reason": "The author has not said why this was changed. A reviewer has to work the reason out alone.",
+  // Files
+  "Colour by": "Choose which measure colours the files. Size always shows code lines.",
+  "Changes together with": "Files that were often committed together with this one. If nothing in the code links them, the link exists only in people's heads.",
+  "Most-changed files": "The files of this feature with the most lines changed in the history window.",
+  // Interactions
+  "Files that change together": "Pairs of files that keep landing in the same commits. With a dependency between them that is expected. Without one it is hidden coupling: change one and you must remember the other.",
+  "Changing together": "Why these two files are listed as a pair, and what the code says about their relationship.",
+  "Shared commits": "How many commits changed both files.",
+  "Coupling": "Shared commits divided by the average number of commits of the two files. 100% means they always change together.",
+  "Coupling at least": "Hide pairs below this coupling percentage.",
+  "Only pairs with no dependency": "Show only pairs where neither file uses the other. These are the surprising ones.",
+  "Dependency": "Whether one file uses the other in code (an import, or an item reached through a parent module). `none` means the tool found no link.",
+  "Where": "For a finding, the file and line. For a pair, whether both files are in the same crate; a pair across crates is the harder one to keep in mind.",
+  "Module cycles": "Groups of modules that import each other in a circle. None can be understood, tested or moved without the others.",
+  "Members": "The modules that form the cycle.",
+  "Modules that import the most siblings": "Modules that depend on many neighbours in their crate. They break most easily when a neighbour changes.",
+  "Module": "A source file or directory of a crate.",
+  "Fan-out": "How many sibling modules this one imports. High means it knows about a lot.",
+  "Fan-in": "How many sibling modules import this one. High means many places depend on it, so change it with care.",
+  // Findings
+  "From": "Which tool reported the finding: the health report (state of the code) or the change check (the current change).",
+  "Rule": "The identifier of the rule that was broken. Select one to see only its findings.",
+  "Text": "Show only findings whose file or message contains this text.",
+  "Action": "What the finding asks for. `ask human`: a person must decide. `fix`: the author can fix it alone. `note`: listed for the reviewer. `advisory`: the state of the code, nothing is blocked.",
+  "What": "What was found, and where one exists the author's stated reason.",
+  "Known debt": "`yes` means the repository already lists this as accepted debt. Nothing to do now; fix it when you next change that code.",
+  "ask human": "A person has to decide: the tool cannot tell whether this is intended.",
+  "fix": "The author can and should fix this without asking.",
+  "note": "Listed so a reviewer sees it. Blocks nothing.",
+  "advisory": "Describes the state of the code. Blocks nothing.",
+  // Lint debt
+  "Lint debt": "Lints worth having that fire too often to switch on at once. Their counts are held by a ratchet: they may fall, never rise.",
+  "Lint": "The name of the Rust or Clippy lint. Select a row to see every place it fires.",
+  "Now": "How many times the lint fires in the code today.",
+  "Baseline": "The recorded count the code must not exceed. It is lowered when hits are fixed, never raised without a person's decision.",
+  "State": "`held`: same as the baseline. `fell`: hits were fixed, lock it in with --update. `rose`: a new hit appeared. `zero`: no hits, the lint can be switched on for good.",
+  "Most hits in": "The three crates with the most hits: where a clean-up would remove the most.",
+  "Why it matters": "What goes wrong in code this lint flags, and the usual fix.",
+  "held": "The count equals the baseline: no new hits.",
+  "fell": "Hits were fixed. Run the ratchet with --update to lower the baseline.",
+  "rose in": "A new hit appeared in these crates since the baseline was recorded.",
+  "zero": "No hits. The lint can move to the workspace lint table.",
+  "No count rose": "No lint fires more often than its baseline allows.",
+};
+const HELP_KEYS = Object.keys(HELP).sort((a, b) => b.length - a.length);
+function explain() {
+  for (const a of $("nav").children) a.dataset.help = HELP_TABS[a.getAttribute("href").slice(1).split("/")[0]] || "";
+  for (const el of document.querySelectorAll("main h2, main h3, main th, main dt, main label, main .chip")) {
+    const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(" ").trim();
+    const key = HELP_KEYS.find((k) => own === k || (own.startsWith(k) && !/[A-Za-z]/.test(own[k.length])));
+    if (key) el.dataset.help = HELP[key];
+  }
+}
+let helpShown = false;
+addEventListener("mousemove", (e) => {
+  const el = e.target.closest ? e.target.closest("[data-help]") : null;
+  if (el && el.dataset.help) { tip(e, el.dataset.help); helpShown = true; }
+  else if (helpShown) { tip(); helpShown = false; }
+});
+
 // ── Render ──────────────────────────────────────────────────
 function render() {
   const sel = route(), stage = $("stage"), panel = $("detail");
@@ -666,6 +785,7 @@ function render() {
   ({ architecture: viewArchitecture, change: viewChange, files: viewFiles, interactions: viewInteractions,
     functionalities: viewFunctionalities, findings: viewFindings, lints: viewLints })[sel.view](stage);
   if (sel.kind && sel.kind !== "lint") detail(panel, sel);
+  explain();
 }
 addEventListener("resize", () => { if (["files", "architecture", "change"].includes(route().view)) render(); });
 

@@ -68,6 +68,10 @@ the last one into the page's **Lint debt** tab: count against baseline per
 lint, what rose, and where each hit is. The page warns when the counts are
 from another commit than the health report.
 
+Every tab, section heading, column and label with a dotted underline explains
+itself on hover: what it measures and what to read from it. The texts are in
+one table, `HELP`, in `viewer/index.html`.
+
 ## Turning it off and on
 
 Each checkout has its own switch, stored in `.git/config` and never committed:
