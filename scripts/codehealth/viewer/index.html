@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Code health viewer</title>
 <!--
-  A viewer for the JSON that scripts/code-health.py and scripts/change-check.py write.
+  A viewer for the JSON that scripts/codehealth/code-health.py, scripts/codehealth/change-check.py and scripts/codehealth/lint-ratchet.py write.
   One file, no build step, no network: it draws only what the JSON contains.
-  Open it from disk and drop the files on it, or run `py -3 scripts/code-health.py --open`.
+  Open it from disk and drop the files on it, or run `py -3 scripts/codehealth/code-health.py --open`.
 -->
 <style>
 :root {
@@ -111,6 +111,10 @@ h2[data-help], h3[data-help], th[data-help], dt[data-help], label[data-help] { t
 #drop b { color: var(--ink); font-size: 16px; display: block; margin-bottom: 8px; }
 body.dragging #stage { outline: 3px dashed var(--accent); outline-offset: -8px; }
 .error { background: var(--bad-soft); color: var(--bad); padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
+pre.out { white-space: pre-wrap; word-break: break-word; font: 12px ui-monospace, Consolas, monospace; background: var(--dim);
+  padding: 8px 10px; border-radius: 6px; max-height: 50vh; overflow: auto; margin: 6px 0; }
+.chip.link { cursor: pointer; }
+tr.sel { background: var(--accent-soft); }
 </style>
 </head>
 <body>
@@ -129,8 +133,9 @@ body.dragging #stage { outline: 3px dashed var(--accent); outline-offset: -8px; 
 "use strict";
 const SCHEMA = 1;
 const VIEWS = [["architecture", "Architecture"], ["change", "Change"], ["files", "Files"],
-  ["interactions", "Interactions"], ["functionalities", "Functionalities"], ["findings", "Findings"], ["lints", "Lint debt"]];
-const data = { health: null, change: null, lints: null };
+  ["interactions", "Interactions"], ["functionalities", "Functionalities"], ["findings", "Findings"], ["lints", "Lint debt"],
+  ["invariants", "Invariants"], ["runs", "Runs"]];
+const data = { health: null, change: null, lints: null, runs: null };
 let errors = [];
 const $ = (id) => document.getElementById(id);
 
@@ -213,6 +218,7 @@ function accept(doc, name) {
   if (doc.kind === "code-health") data.health = doc;
   else if (doc.kind === "change-check") data.change = doc;
   else if (doc.kind === "lint-ratchet") data.lints = doc;
+  else if (doc.kind === "runs") data.runs = doc;
   else errors.push(name + ": unknown kind \"" + doc.kind + "\"");
 }
 async function loadFiles(files) {
@@ -253,7 +259,8 @@ function whyLine(f) {
 function findingBlock(f) {
   return h("div", { class: "finding " + f.action },
     h("b", {}, f.rule_id), " ", f.message, h("small", {}, f.file ? editorLink(f.file, f.line) : "whole change"),
-    whyLine(f), h("small", {}, f.remediation));
+    whyLine(f), h("small", {}, f.remediation),
+    f.example ? h("small", {}, "Code to follow: ", editorLink(f.example)) : null);
 }
 
 // ── Architecture and change map ─────────────────────────────
@@ -343,7 +350,7 @@ function viewArchitecture(stage) {
 
 function viewChange(stage) {
   const c = data.change;
-  if (!c) return needs(stage, "a change report (py -3 scripts/change-check.py --format json --out change.json)");
+  if (!c) return needs(stage, "a change report (py -3 scripts/codehealth/change-check.py --format json --out change.json)");
   const s = c.summary, lim = c.limits;
   const status = { PASS: "ok", FIX: "warn", ASK_HUMAN: "bad" }[c.status];
   const of = (k) => num(s[k]) + (lim[k] != null ? " (norm " + lim[k] + ")" : "");
@@ -354,6 +361,20 @@ function viewChange(stage) {
     h("span", { class: "note" }, "Mode: " + c.mode + (c.scope.length ? ". Declared scope: " + c.scope.join(", ") : ". No scope declared"))));
   put(stage, h("p", { class: "note" }, c.task ? [h("b", {}, "Task (author): "), c.task + " "] : "No task stated. ",
     s.unexplained ? plural(s.unexplained, "finding") + " without a stated reason." : null));
+  // Who else looked at this exact state of the change.
+  const reviews = allRuns().filter((r) => r.type === "review" && c.fingerprint && r.fingerprint === c.fingerprint);
+  put(stage, h("div", { class: "toolbar" }, reviews.length
+    ? reviews.map((r) => h("span", { class: "chip link " + (r.verdict ? VERDICT[r.verdict] : (RUN_STATE[r.status] || ["plain"])[0]), onclick: () => go("runs", "run", r.id) },
+        "Reviewed by " + r.agent + ": " + (r.verdict || (RUN_STATE[r.status] || [0, r.status])[1])))
+    : h("span", { class: "chip plain" }, "No agent review of this change")));
+  const d = c.design;
+  if (d && (d.is_design || d.unsure.length)) {
+    put(stage, h("h3", {}, "Open design questions"),
+      d.is_design ? h("p", { class: "note" }, "A design change: " + d.why.join("; ") + ".") : null,
+      d.unsure.length ? h("ol", {}, d.unsure.map((q) => h("li", {}, q)))
+        : h("p", {}, h("span", { class: "chip warn" }, "No uncertain decision written down")),
+      d.alternatives.length ? [h("p", { class: "note" }, "Alternatives the author considered:"), h("ul", {}, d.alternatives.map((a) => h("li", {}, a)))] : null);
+  }
   if (c.refactoring) {
     const names = { queues: "queue", tasks: "task", locks: "lock", shared_state: "shared mutable state", root_tokens: "root cancellation token" };
     const adds = Object.entries(c.architecture || {}).filter(([, n]) => n).map(([k, n]) => n + " new " + names[k] + (n > 1 && k !== "shared_state" ? "s" : ""));
@@ -403,7 +424,7 @@ function squarify(items, x, y, w, h0) {
   }
   return out;
 }
-const FILE_COLOURS = { relative_churn: "Relative churn", commits: "Commits", max_nesting: "Deepest nesting", findings: "Findings", max_fn_lines: "Longest function" };
+const FILE_COLOURS = { relative_churn: "Relative churn", commits: "Commits", fix_commits: "Fix commits", max_nesting: "Deepest nesting", findings: "Findings", max_fn_lines: "Longest function" };
 let fileColour = "relative_churn";
 function viewFiles(stage) {
   if (!data.health) return needs(stage, "the health report");
@@ -522,14 +543,14 @@ function viewFindings(stage) {
 // ── Lint debt ───────────────────────────────────────────────
 function viewLints(stage) {
   const l = data.lints, openLint = route().kind === "lint" ? route().id : null;
-  if (!l) return needs(stage, "a lint ratchet report (py -3 scripts/lint-ratchet.py writes target/code-health/lints.json)");
+  if (!l) return needs(stage, "a lint ratchet report (py -3 scripts/codehealth/lint-ratchet.py writes target/code-health/lints.json)");
   const base = (name) => Object.values(l.baseline[name] || {}).reduce((a, b) => a + b, 0);
   const rose = (name) => l.rose.filter((r) => r.lint === name), fell = (name) => l.fell.filter((r) => r.lint === name);
   const stale = data.health && l.head && data.health.head.sha !== l.head.sha;
   put(stage, h("h2", {}, "Lint debt"), h("p", { class: "note" },
     "Lints that are not switched on yet, counted per crate. The baseline (" + l.baseline_file + ") may only shrink: what is there is known debt, and a new hit is reported. "
     + "Counted " + (l.generated_at || "at an unknown time") + (l.head ? " on " + l.head.branch + " @ " + l.head.sha.slice(0, 8) : "") + "."),
-    stale ? h("div", { class: "error" }, "These counts are from another commit than the health report. Run py -3 scripts/lint-ratchet.py again.") : null,
+    stale ? h("div", { class: "error" }, "These counts are from another commit than the health report. Run py -3 scripts/codehealth/lint-ratchet.py again.") : null,
     h("div", { class: "toolbar" }, h("span", { class: "chip " + (l.rose.length ? "bad" : "ok") }, l.rose.length ? l.rose.length + " rose" : "No count rose"),
       l.fell.length ? h("span", { class: "chip ok" }, l.fell.length + " fell: lock in with --update") : null));
   put(stage, table(["Lint", ["Now"], ["Baseline"], "State", "Most hits in", "Why it matters"], Object.keys(l.totals).sort((a, b) => rose(b).length - rose(a).length || l.totals[b] - l.totals[a]).map((name) => {
@@ -552,20 +573,109 @@ function lintLink(path, line) {
   return h("a", { class: "path", href: "vscode://file/" + encodeURI(root + "/" + path) + ":" + line, title: "Open in the editor" }, path + ":" + line);
 }
 
+// ── Invariants and the code to copy ─────────────────────────
+function viewInvariants(stage) {
+  if (!data.health) return needs(stage, "the health report");
+  const inv = data.health.invariants || [], ex = data.health.exemplars || [];
+  const count = (s) => inv.filter((i) => i.status === s).length;
+  put(stage, h("h2", {}, "Invariants"), h("p", { class: "note" }, (data.health.notes || {}).invariants || ""));
+  if (!inv.length) put(stage, h("p", { class: "note" }, "The configuration has no [[invariant]] entries. Add one per rule of the project, with the type, lint or test that enforces it."));
+  else put(stage, h("div", { class: "toolbar" },
+      h("span", { class: "chip ok" }, count("enforced") + " of " + inv.length + " enforced by the compiler, a lint or a test"),
+      count("prose") ? h("span", { class: "chip warn" }, count("prose") + " held by prose only") : null,
+      count("broken") ? h("span", { class: "chip bad" }, count("broken") + " not found") : null),
+    table(["Invariant", "Enforced by", "Found", "Where", "What it says"],
+      inv.slice().sort((a, b) => (a.status === "enforced") - (b.status === "enforced") || a.name.localeCompare(b.name)).map((i) => ({ cells: [
+        h("b", {}, i.name),
+        i.enforced_by === "prose" ? h("span", { class: "chip warn" }, "prose only") : h("span", { class: "chip plain" }, i.enforced_by),
+        i.status === "enforced" ? h("span", { class: "chip ok" }, "yes") : i.status === "broken" ? h("span", { class: "chip bad" }, "not found") : "",
+        i.file ? h("div", {}, editorLink(i.file, i.line), " ", h("code", {}, i.symbol || "")) : "",
+        h("div", {}, i.statement, i.problem ? h("small", { class: "why none" }, i.problem) : null)] }))));
+  put(stage, h("h3", {}, "Code to copy"), table(["For", "Rule", "Path", "Found", "Note"], ex.map((e) => ({ cells: [
+    e.kind === "*" ? "any crate" : e.kind + " crates", e.rule ? h("code", {}, e.rule) : "any", editorLink(e.path),
+    e.exists ? h("span", { class: "chip ok" }, "yes") : h("span", { class: "chip bad" }, "not found"), e.note] })),
+    "The configuration has no [[exemplar]] entries. Name the code a new crate of each kind should follow; findings then link to it."));
+}
+
+// ── Runs: the agents and probes that were launched ──────────
+const RUN_STATE = { done: ["ok", "done"], failed: ["bad", "failed"], timed_out: ["bad", "timed out"], not_installed: ["warn", "not installed"] };
+const VERDICT = { approve: "ok", concerns: "warn", reject: "bad" };
+const RUN_KIND = { review: "Review", followup: "Follow-up", probe: "Probe" };
+const READING = { missing: "no longer measured", changed: "changed", new: "new", unknown: "noise unknown", noise: "within noise", same: "same" };
+const allRuns = () => (data.runs || {}).runs || [];
+const spread = (s) => (!s ? "not measured" : s.n > 1 && s.min !== s.max ? num(s.median) + " (" + num(s.min) + " to " + num(s.max) + ")" : num(s.median));
+function runResult(r) {
+  if (r.type === "review" && r.verdict) return h("span", {}, h("span", { class: "chip " + VERDICT[r.verdict] }, r.verdict), " " + plural((r.findings || []).length, "finding"));
+  if (r.type === "followup" && r.touched) return plural(r.touched.prod_files, "production file") + " in " + plural(r.touched.crates, "crate") + ", " + plural(r.touched.prod_lines, "line")
+    + (r.builds === false ? "; does not build" : r.builds === true ? "; builds" : "");
+  if (r.type === "probe" && r.metrics) {
+    const n = (v) => r.metrics.filter((m) => m.verdict === v).length;
+    return [n("changed") + " changed", n("missing") ? n("missing") + " no longer measured" : null, n("unknown") ? n("unknown") + " with unknown noise" : null,
+      n("noise") + " within noise", n("same") + " same"].filter(Boolean).join(", ");
+  }
+  return h("small", { class: "why none" }, r.problem || "No result.");
+}
+function viewRuns(stage) {
+  if (!data.runs) return needs(stage, "a run log (target/code-health/runs.json, written when change-check.py is run with --review, --followup or --probe)");
+  const runs = allRuns(), sel = route(), head = data.health && data.health.head.sha;
+  put(stage, h("h2", {}, "Runs"), h("p", { class: "note" }, "What was launched from the change check, newest first: agents asked to review a change or to attempt a follow-up change, and probes run before and after a change. "
+    + "A run that failed, timed out or could not start is listed too. Nothing here blocks a change: an agent's review is an opinion to read, not a verdict."));
+  put(stage, table(["When", "Kind", "By", "Ended", "Took", "Result", "Commit"], runs.map((r) => ({ sel: sel.kind === "run" && sel.id === r.id, cells: [
+    (r.started_at || "").replace("T", " ").slice(0, 16), RUN_KIND[r.type] || r.type,
+    r.type === "probe" ? r.name : h("span", {}, r.agent || "", r.type === "followup" ? h("small", {}, " " + r.name) : null),
+    h("span", { class: "chip " + (RUN_STATE[r.status] || ["plain"])[0] }, (RUN_STATE[r.status] || [0, r.status])[1]),
+    r.seconds == null ? "" : r.seconds + " s", runResult(r),
+    h("span", {}, h("code", {}, (r.head || "").slice(0, 8)), r.uncommitted_work ? " + uncommitted" : "", head && r.head && r.head !== head ? h("small", {}, " not the reported commit") : null)],
+    onclick: () => (sel.id === r.id ? go("runs") : go("runs", "run", r.id)) })), "Nothing has been launched yet."));
+  const r = sel.kind === "run" && runs.find((x) => x.id === sel.id);
+  if (r && r.metrics) put(stage, h("h3", {}, "Numbers of probe " + r.name), h("p", { class: "note" }, "Median of " + plural(r.runs_per_side, "run") + " a side"
+      + (r.runs_per_side < 2 ? ". With one run a side the noise is not measured, so a difference may mean nothing: set `runs` to 3 or more." : ", with the lowest and highest in brackets.")),
+    table(["Number", ["Before"], ["After"], ["Change"], "Reading"], r.metrics.map((m) => ({ cells: [h("code", {}, m.key), spread(m.base), spread(m.head),
+      m.delta == null ? "" : (m.delta > 0 ? "+" : "") + num(+m.delta.toPrecision(4)) + (m.percent == null ? "" : " (" + (m.percent > 0 ? "+" : "") + m.percent + "%)"),
+      h("span", { class: "chip " + ({ missing: "bad", changed: "warn", unknown: "plain", new: "plain", noise: "plain", same: "ok" }[m.verdict]) }, READING[m.verdict])] }))));
+}
+function runDetail(panel, r) {
+  put(panel, h("h2", {}, (RUN_KIND[r.type] || r.type) + ": " + (r.type === "probe" ? r.name : r.agent)),
+    dl([["Started", r.started_at], ["Ended", (RUN_STATE[r.status] || [0, r.status])[1] + (r.exit_code != null ? " (exit code " + r.exit_code + ")" : "")],
+      ["Took", r.seconds == null ? null : r.seconds + " s"], ["Command", h("code", {}, r.command || "")],
+      ["Commit", h("code", {}, (r.head || "").slice(0, 8) + (r.uncommitted_work ? " + uncommitted work" : ""))],
+      r.type === "followup" ? ["Scenario", r.name] : null]));
+  if (r.problem) put(panel, h("div", { class: "error" }, r.problem));
+  if (r.type === "review") {
+    if (r.verdict) put(panel, h("p", {}, h("span", { class: "chip " + VERDICT[r.verdict] }, r.verdict), " ", r.summary || ""));
+    if (r.diff_cut) put(panel, h("p", { class: "note" }, "The diff was too long to hand over whole; the agent saw only its start."));
+    put(panel, h("h3", {}, "What the agent found"), (r.findings || []).length ? r.findings.map((f) => h("div", { class: "finding " + ({ high: "ask_human", medium: "fix" }[f.severity] || "") },
+      h("b", {}, f.severity), " ", f.message, h("small", {}, f.file ? editorLink(f.file, f.line) : "whole change"))) : h("p", { class: "note" }, r.verdict ? "Nothing." : "No findings could be read from its answer."));
+  }
+  if (r.type === "followup") {
+    put(panel, h("h3", {}, "Task given"), h("p", {}, r.task || ""));
+    const t = r.touched;
+    if (t) put(panel, h("h3", {}, "What it had to touch"), dl([["Production files", num(t.prod_files)], ["Crates", num(t.crates)], ["Production lines", num(t.prod_lines)], ["Test lines", num(t.test_lines)],
+        ["New crates", (t.new_crates || []).join(", ") || "none"], ["Functionalities", t.functionalities.join(", ") || "none"], ["Protected components", t.protected.join(", ") || "none"], ["Refactoring score", num(t.refactoring_score)],
+        ["Builds", r.builds == null ? "not checked" : r.builds ? "yes" : "no"]]),
+      h("h3", {}, "Files changed"), t.paths.map((p) => h("p", {}, h("span", { class: "path" }, p))),
+      r.build_output ? [h("h3", {}, "Build output"), h("pre", { class: "out" }, r.build_output)] : null);
+  }
+  if (r.output) put(panel, h("h3", {}, "Output"), h("pre", { class: "out" }, r.output + (r.output_cut ? "\n\n[cut; the whole output is in " + r.output_file + "]" : "")));
+}
+
 function table(headers, rows, empty) {
   if (!rows.length) return h("p", { class: "note" }, empty || "Nothing to show.");
   const isNum = headers.map((x) => Array.isArray(x));
   return h("table", {}, h("thead", {}, h("tr", {}, headers.map((x, i) => h("th", { class: isNum[i] ? "num" : null }, isNum[i] ? x[0] : x)))),
-    h("tbody", {}, rows.map((r) => h("tr", { onclick: r.onclick }, r.cells.map((c, i) => h("td", { class: isNum[i] ? "num" : null }, typeof c === "number" ? num(c) : c))))));
+    h("tbody", {}, rows.map((r) => h("tr", { onclick: r.onclick, class: r.sel ? "sel" : null }, r.cells.map((c, i) => h("td", { class: isNum[i] ? "num" : null }, typeof c === "number" ? num(c) : c))))));
 }
 function needs(stage, what) {
   put(stage, h("div", { id: "drop" }, h("b", {}, "This screen needs " + what), "Drop the JSON file anywhere on this page, or use Load JSON.",
-    h("p", { class: "note", style: "margin:14px auto 0" }, "py -3 scripts/code-health.py --open writes the report and opens this page with it loaded.")));
+    h("p", { class: "note", style: "margin:14px auto 0" }, "py -3 scripts/codehealth/code-health.py --open writes the report and opens this page with it loaded.")));
 }
 
 // ── Detail panel ────────────────────────────────────────────
 function detail(panel, sel) {
-  if (sel.kind === "component") {
+  if (sel.kind === "run") {
+    const r = allRuns().find((x) => x.id === sel.id);
+    if (r) runDetail(panel, r);
+  } else if (sel.kind === "component") {
     const c = component(sel.id), ch = changed(sel.id);
     put(panel, h("h2", {}, sel.id));
     if (c) {
@@ -596,8 +706,11 @@ function detail(panel, sel) {
       put(panel, f.suggestion ? h("p", {}, f.suggestion) : null,
         dl([["Crate", h("a", { href: "#" + route().view + "/component:" + encodeURIComponent(f.component) }, f.component)], ["Functionality", f.functionality || "unmapped"],
           ["Code lines", num(f.code_lines)], ["Functions", num(f.functions)], ["Longest function", num(f.max_fn_lines)], ["Deepest nesting", num(f.max_nesting)],
-          ["Lines changed", num(f.churn)], ["Commits", num(f.commits)], ["Relative churn", num(f.relative_churn)], ["Hotspot (heuristic)", num(f.hotspot)],
+          ["Lines changed", num(f.churn)], ["Commits", num(f.commits)], ["Fix commits", num(f.fix_commits)], ["Relative churn", num(f.relative_churn)], ["Hotspot (heuristic)", num(f.hotspot)],
           f.new_in_window ? ["Age", "first committed inside the window"] : null]));
+      if ((f.fixes || []).length) put(panel, h("h3", {}, "Latest fixes"), f.fixes.map((x) => h("p", {}, h("code", {}, x.sha), " ", x.subject)));
+      const holds = (data.health.invariants || []).filter((i) => i.file === sel.id && i.status === "enforced");
+      if (holds.length) put(panel, h("h3", {}, "Enforces"), holds.map((i) => h("p", {}, h("code", {}, i.symbol), " holds \u201c" + i.name + "\u201d")));
       const pairs = data.health.interactions.coupling.filter((p) => p.a === sel.id || p.b === sel.id);
       if (pairs.length) put(panel, h("h3", {}, "Changes together with"), pairs.map((p) => {
         const other = p.a === sel.id ? p.b : p.a;
@@ -665,6 +778,8 @@ const HELP_TABS = {
   functionalities: "The code grouped by what it does for the product, not by crate. Shows how much code, testing, change and debt each feature carries.",
   findings: "Every finding from the health report and the change check in one list you can filter. Start here to decide what to fix.",
   lints: "Compiler and Clippy lints that are not switched on yet because they fire too often. Shows today's count against a baseline that may only go down.",
+  invariants: "The rules of the project and what enforces each one: a type, a lint, a test, or only a sentence in a document. Use it to see which rules still depend on somebody reading the documentation.",
+  runs: "The agents and probes that were launched from the change check, with how each ended. Use it to see whether a second agent reviewed a change, what it said, and what a change did to the product's numbers.",
 };
 const HELP = {
   // Shared measures
@@ -752,6 +867,55 @@ const HELP = {
   "rose in": "A new hit appeared in these crates since the baseline was recorded.",
   "zero": "No hits. The lint can move to the workspace lint table.",
   "No count rose": "No lint fires more often than its baseline allows.",
+  // Invariants
+  "Invariants": "Rules of the project, each with what enforces it. A rule held by the compiler or a test cannot be skipped by an author; one held by prose can.",
+  "Invariant": "A rule that must hold everywhere in this code base.",
+  "Enforced by": "What stops code that breaks the rule. `type`: it does not compile. `lint`: Clippy rejects it. `test` or `check`: a test or a script fails. `prose only`: nothing stops it; it is written in a document.",
+  "Found": "Whether the type, lint, test or path the configuration names is still in the tree. `not found` means the entry is stale or the enforcement was removed.",
+  "What it says": "The rule in a sentence, and what is wrong with the entry if anything is.",
+  "prose only": "Nothing enforces this rule. A candidate for a type, a lint or a test.",
+  "not found": "The configuration points at something that is no longer there.",
+  "Code to copy": "The code a new crate of each kind should follow. An agent copies the patterns it finds, good or bad, so naming the good one matters. Findings link to it.",
+  "For": "The kind of crate this example is for.",
+  "Path": "Where the example is.",
+  "Note": "Why this is the one to follow, in the maintainer's words.",
+  "Enforces": "Something in this file holds one of the project's invariants. Removing it weakens the rule.",
+  "Fix commits": "Commits in the history window that touched this file and were named as a fix or a revert. Many of them mean edits here often go wrong the first time.",
+  "Latest fixes": "The most recent fix commits that touched this file: what went wrong here before.",
+  // Change: design and review
+  "Open design questions": "The decisions the author says they are least sure of. Agents rarely ask unprompted, so a design change must write these down for a person to answer.",
+  "No uncertain decision written down": "This is a design change and the author named no decision they are unsure of. Ask for them before building on it.",
+  "No agent review of this change": "No second agent has reviewed this exact state of the change. Run change-check.py --review to ask one.",
+  "Reviewed by": "A second agent, with none of the author's reasoning, reviewed this exact state of the change. Select it to read what it found.",
+  // Runs
+  "Runs": "Every launch of an agent or a probe from the change check, with how it ended.",
+  "When": "When the run was started.",
+  "Kind": "`Review`: an agent that did not write the change read it. `Follow-up`: an agent attempted a scripted next change on a throwaway checkout, to measure how costly the design makes it. `Probe`: a configured command was run before and after the change.",
+  "By": "The agent that was called, or the name of the probe.",
+  "Ended": "How the run ended. `done`: it finished. `failed`: it exited with an error. `timed out`: it was stopped at its time limit. `not installed`: the command is not on this machine.",
+  "Took": "How long the run lasted.",
+  "Result": "For a review, the agent's verdict. For a follow-up, how much code the next change needed. For a probe, how many numbers moved.",
+  "Commit": "The commit the run was started on. A run from another commit than the report describes older code.",
+  "done": "The command finished and exited normally.",
+  "failed": "The command exited with an error. Its output is in the run's detail.",
+  "timed out": "The command was stopped, with everything it started, at its time limit.",
+  "not installed": "The agent's command was not found on this machine, so nothing was called.",
+  "approve": "The reviewing agent found nothing that should stop the change. An opinion, not a guarantee.",
+  "concerns": "The reviewing agent found things worth a look before the change goes in.",
+  "reject": "The reviewing agent thinks the change should not go in as it is.",
+  "What the agent found": "The reviewing agent's own findings. They are claims to check, and they never block the change.",
+  "Task given": "The next change the agent was asked to make, from the [[followup]] entry of the configuration.",
+  "What it had to touch": "How much code the next change needed. Fewer files and crates means the design made the change cheap.",
+  "New crates": "Crates the agent created for the follow-up change. They are counted among the crates touched.",
+  "Protected components": "Load-bearing components the follow-up change had to edit. A good design lets the next change leave them alone.",
+  "Builds": "Whether the scenario's check command passed on what the agent wrote.",
+  "Numbers of probe": "Every number the probe printed, before and after the change.",
+  "Number": "The path of the number in the probe's JSON output.",
+  "Before": "The value on the old side of the change.",
+  "After": "The value with the change.",
+  "Change": "After minus before, and the same as a percentage.",
+  "Reading": "What the difference is worth. `within noise`: inside the spread of repeated runs. `noise unknown`: one run a side, so it may mean nothing. `no longer measured`: the number disappeared, which is a fault to look at, not a zero.",
+  "Output": "What the command printed. The whole output is kept in a file beside the log.",
 };
 const HELP_KEYS = Object.keys(HELP).sort((a, b) => b.length - a.length);
 function explain() {
@@ -776,14 +940,15 @@ function render() {
   stage.replaceChildren(); panel.replaceChildren(); tip();
   $("nav").replaceChildren(...VIEWS.map(([id, label]) => h("a", { href: "#" + id + (sel.kind && ["component", "functionality"].includes(sel.kind) ? "/" + sel.kind + ":" + encodeURIComponent(sel.id) : ""),
     class: id === sel.view ? "on" : null }, label + (id === "change" && data.change ? " · " + data.change.status.replace("_", " ").toLowerCase() : ""))));
-  const src = data.health || data.change || data.lints;
+  const src = data.health || data.change || data.lints || data.runs;
   $("source").textContent = !src ? "No data loaded"
     : [data.health ? "Health: " + data.health.head.branch + " @ " + data.health.head.sha.slice(0, 8) + ", " + data.health.generated_at : null,
-       data.change ? "Change: " + data.change.mode + ", " + data.change.status : null].filter(Boolean).join("   |   ");
+       data.change ? "Change: " + data.change.mode + ", " + data.change.status : null,
+       data.runs ? plural(allRuns().length, "run") + " launched" : null].filter(Boolean).join("   |   ");
   for (const e of errors) put(stage, h("div", { class: "error" }, e));
   if (!src) return needs(stage, "a report");
   ({ architecture: viewArchitecture, change: viewChange, files: viewFiles, interactions: viewInteractions,
-    functionalities: viewFunctionalities, findings: viewFindings, lints: viewLints })[sel.view](stage);
+    functionalities: viewFunctionalities, findings: viewFindings, lints: viewLints, invariants: viewInvariants, runs: viewRuns })[sel.view](stage);
   if (sel.kind && sel.kind !== "lint") detail(panel, sel);
   explain();
 }
@@ -791,7 +956,7 @@ addEventListener("resize", () => { if (["files", "architecture", "change"].inclu
 
 const embedded = $("embedded-data");
 if (embedded) {
-  try { const d = JSON.parse(embedded.textContent); if (d.health) accept(d.health, "embedded health report"); if (d.change) accept(d.change, "embedded change report"); if (d.lints) accept(d.lints, "embedded lint ratchet report"); }
+  try { const d = JSON.parse(embedded.textContent); if (d.health) accept(d.health, "embedded health report"); if (d.change) accept(d.change, "embedded change report"); if (d.lints) accept(d.lints, "embedded lint ratchet report"); if (d.runs) accept(d.runs, "embedded run log"); }
   catch (e) { errors.push("embedded data: " + e.message); }
 }
 render();

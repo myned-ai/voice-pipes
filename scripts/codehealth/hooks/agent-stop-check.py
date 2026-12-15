@@ -29,7 +29,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+KIT = Path(__file__).resolve().parents[1]  # scripts/codehealth
 TIMEOUT_SECONDS = 120
 
 FIX = (
@@ -61,8 +61,7 @@ def main() -> int:
         return 0
     try:
         check = subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / "change-check.py")],
-            cwd=ROOT,
+            [sys.executable, str(KIT / "change-check.py")],  # it checks the repository this hook is run in
             capture_output=True,
             text=True,
             encoding="utf-8",

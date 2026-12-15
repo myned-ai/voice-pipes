@@ -1,4 +1,4 @@
-# Settings for scripts/code-health.py and scripts/change-check.py.
+# Settings for scripts/codehealth/code-health.py and scripts/codehealth/change-check.py.
 #
 # This is a rule file: the change check asks a human before it is edited.
 
@@ -29,6 +29,9 @@ min_coupling_percent = 30
 max_changeset_files = 30
 # A commit touching this many files in one component is counted as "big".
 big_commit_files = 20
+# A commit whose subject matches this is a fix: the report counts them per
+# file, to show where edits often go wrong the first time.
+fix_pattern = '^(?:fix|hotfix|revert)\b'
 
 # ── Layers, top to bottom ───────────────────────────────────
 # A crate is placed in the first layer one of its patterns matches.
@@ -185,13 +188,7 @@ rule_files = [
     "deny.toml",
     "supply-chain/**",
     "scripts/dep-budget.json",
-    "scripts/code-health.toml",
-    "scripts/change-check.py",
-    "scripts/agent-stop-check.py",
-    "scripts/code-health.py",
-    "scripts/lint-ratchet.py",
-    "scripts/lint-baseline.json",
-    "scripts/codehealth/**",
+    "scripts/codehealth/**",  # the tool, its configuration, its hooks and the lint baseline
     "voice-pipes-cli/tests/workspace_rules.rs",
     ".githooks/**",
     ".github/workflows/**",
@@ -205,7 +202,7 @@ rule_files = [
 # removing it here once `change-check.py --replay 100` and real sessions show
 # it fires rarely and is right when it does. Questions to a person stay rare,
 # or they get approved unread.
-report_only = ["ARCH-001", "ARCH-002", "ARCH-003", "ARCH-005", "ADR-001"]
+report_only = ["ARCH-001", "ARCH-002", "ARCH-003", "ARCH-005", "ADR-001", "DESIGN-001", "TEST-LOCK-001", "INV-001"]
 
 # Paths where a stall is heard: a new lock here asks a human, elsewhere it is a note.
 realtime_paths = [
@@ -316,13 +313,13 @@ detail = "`{symbol}` blocks a runtime thread from async code."
 remediation = "Use `tokio::time::sleep` or `tokio::fs`, or move the work into `tokio::task::spawn_blocking`."
 
 # ── Lint ratchet ────────────────────────────────────────────
-# Lints worth having that fire too often to switch on. scripts/lint-ratchet.py
+# Lints worth having that fire too often to switch on. scripts/codehealth/lint-ratchet.py
 # counts them per crate against the baseline, which may only shrink: what is
 # there today is known debt, and a new hit is reported. A lint moves from
 # here to the workspace lint table once its count reaches zero.
 # `only` and `exclude` are globs on a crate's directory.
 [lint_ratchet]
-baseline = "scripts/lint-baseline.json"
+baseline = "scripts/codehealth/lint-baseline.json"
 cargo_args = ["--workspace", "--features", "voice-pipes/realtime,voice-pipes/text-grpc"]
 
 [[lint_ratchet.lint]]
@@ -371,3 +368,166 @@ why = "`pub` on an item no other crate can reach. Write `pub(crate)`, so the cra
 name = "clippy::missing_errors_doc"
 why = "A public function of the plugin contract returns `Result` and does not say when it fails. Add an `# Errors` section."
 only = ["voice-pipes-sdk"]
+
+# ── Invariants ──────────────────────────────────────────────
+# The rules of this project (CLAUDE.md, AGENTS.md section 2) and what
+# enforces each. `enforced_by` is type, lint, test, check or prose; all but
+# prose name a `file` and a `symbol` the report checks are still there, and
+# the change check asks a human when a change removes one (INV-001).
+# DRAFT, to be corrected by a maintainer: an entry marked prose is one for
+# which no enforcing test or lint was found, which may only mean it was not
+# found. A prose entry is a candidate for a type, a lint or a rule test.
+[[invariant]]
+name = "No unsafe code"
+statement = "Every crate root carries #![forbid(unsafe_code)]."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "every_workspace_crate_root_forbids_unsafe_code"
+
+[[invariant]]
+name = "Plugins depend only on the SDK"
+statement = "A provider crate depends on voice-pipes-sdk and the shared infrastructure crates, never on the engine."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "providers_depend_only_on_the_sdk_and_shared_infrastructure"
+
+[[invariant]]
+name = "The engine names no provider"
+statement = "The engine and the contracts depend on no provider crate."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "the_engine_and_the_contracts_depend_on_no_provider"
+
+[[invariant]]
+name = "Network clients are built in one place"
+statement = "HTTP and websocket clients come from voice-pipes-net, so every provider has the same TLS stack, timeouts and bounds."
+enforced_by = "lint"
+file = "clippy.toml"
+symbol = "reqwest::Client::new"
+
+[[invariant]]
+name = "Logs carry no payload"
+statement = "No audio frame or transcript is logged at INFO or WARN."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "log_lines_carry_no_payload"
+
+[[invariant]]
+name = "A missing metric is null, never zero"
+statement = "A function that writes metrics keeps a missing value missing."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "a_function_that_writes_metrics_does_not_turn_a_missing_value_into_zero"
+
+[[invariant]]
+name = "Every metric has one definition"
+statement = "Every metric the engine writes is described, and every described metric is written."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "every_metric_the_engine_writes_is_described_and_every_described_metric_is_written"
+
+[[invariant]]
+name = "A conformance test drives the real provider"
+statement = "A provider's metrics conformance test runs the provider against a slow fake, not a stand-in closure."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "a_conformance_test_drives_the_real_provider"
+
+[[invariant]]
+name = "No unbounded queue in production code"
+statement = "Every queue has a bound, and the producer decides what happens when it is full."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "no_production_code_opens_an_unbounded_queue"
+
+[[invariant]]
+name = "Async code does not block the runtime"
+statement = "No thread sleep or blocking file call inside async code."
+enforced_by = "test"
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+symbol = "async_code_does_not_block_the_runtime"
+
+[[invariant]]
+name = "Audio in the pipeline is 16 kHz 16-bit mono PCM"
+statement = "Audio is resampled before it reaches a pipeline buffer. Nothing stops a buffer at another rate from being passed: a sample-rate newtype would."
+enforced_by = "prose"
+
+[[invariant]]
+name = "Subprocess arguments are sanitised and every spawn has a timeout"
+statement = "Every Command::new checks its arguments against a whitelist and kills the child at a time limit."
+enforced_by = "prose"
+
+[[invariant]]
+name = "Critical-path latency is measured by the engine at the trait seam"
+statement = "A provider-reported number is a breakdown that fits inside the engine's span, never a replacement for it."
+enforced_by = "prose"
+
+[[invariant]]
+name = "No pooled slot is held across an await on audio"
+statement = "A streaming STT plugin checks out a PooledSlot only inside each blocking inference step. Clippy's await-holding-invalid-types could enforce this."
+enforced_by = "prose"
+
+# ── Code to copy ────────────────────────────────────────────
+# An agent copies the patterns it finds, good or bad. Name the crate a new
+# one of each kind should follow, and findings in crates of that kind link
+# to it. None is listed yet: which plugin is the model is a maintainer's call.
+# `kind` is a plugin kind (`stt`) or "*"; `rule` narrows it to one rule.
+#
+# [[exemplar]]
+# kind = "stt"
+# path = "plugins/stt/<the one to copy>"
+# note = "Why this one: what it does that the others should."
+
+# ── Agents ──────────────────────────────────────────────────
+# Command-line coding agents the change check may call, and only when a
+# person passes --review or --followup. The first is the default. The
+# prompt holds the diff, so it never goes on a command line: it is sent on
+# standard input, or with `prompt = "file"` written to a file whose path
+# replaces {prompt_file} in the arguments.
+#   review  a run that may read and search, and change nothing
+#   edit    a run that may edit files in the checkout it is started in
+[[agent]]
+name = "claude"
+timeout = 900
+# Where the program is when `claude` is not on PATH: the VS Code extension
+# ships it in a folder named after its version. The newest match is used.
+find = ["~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude.exe",
+        "~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude"]
+review = ["claude", "-p", "Do the review described on standard input.",
+          "--allowedTools", "Read,Grep,Glob", "--permission-mode", "dontAsk"]
+edit = ["claude", "-p", "Do the task described on standard input.",
+        "--permission-mode", "acceptEdits", "--allowedTools", "Bash(cargo check *)"]
+
+# A second agent makes the reviewer independent of the author. Add one per
+# tool you have; its flags are that tool's own, so check them against its
+# documentation before relying on a run:
+#
+# [[agent]]
+# name = "other"
+# prompt = "file"
+# review = ["other-agent", "--read-only", "--prompt-file", "{prompt_file}"]
+
+# ── Follow-up changes ───────────────────────────────────────
+# A design is good when the next change is cheap. `change-check.py --followup`
+# has an agent attempt each of these on a throwaway checkout of HEAD and
+# records what it had to touch; run one before and after a redesign and
+# compare. DRAFT: one scenario, taken from AGENTS.md section 4.
+[[followup]]
+name = "add-stt-provider"
+task = """Add a new speech-to-text provider plugin crate at plugins/stt/echo (package voice-pipes-stt-echo) that returns the fixed transcript "echo" for any audio. Follow AGENTS.md section 4: implement the stage trait and its factory, record telemetry, expose a register function, and wire the crate in wherever the other STT providers are wired in."""
+check = ["cargo", "check", "-p", "voice-pipes-stt-echo"]
+check_timeout = 1200
+
+# ── Probes ──────────────────────────────────────────────────
+# A command that prints JSON, run before and after a change so the author
+# sees what the change did to the product's numbers. None is configured yet:
+# it needs a command that runs one recorded session and prints its report.
+# `runs` repeats it so a difference can be told from noise; `exact` lists
+# the numbers that are deterministic (counts), where any difference is real.
+#
+# [[probe]]
+# name = "session"
+# command = ["cargo", "run", "--release", "-p", "<crate>", "--", "<args that print the session report as JSON>"]
+# runs = 3
+# timeout = 900
+# exact = ["frames.*", "turns"]
