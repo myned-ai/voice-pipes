@@ -63,6 +63,11 @@ depend on the features and platform compiled: build the baseline with the
 same `cargo_args`, on the same platform, as the job that checks it. Once a
 lint's count reaches zero, move it to the workspace lint table.
 
+Each run writes `target/code-health/lints.json`. `code-health.py --open` loads
+the last one into the page's **Lint debt** tab: count against baseline per
+lint, what rose, and where each hit is. The page warns when the counts are
+from another commit than the health report.
+
 ## Turning it off and on
 
 Each checkout has its own switch, stored in `.git/config` and never committed:

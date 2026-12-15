@@ -840,10 +840,10 @@ def render_markdown(report: dict, view: str = "all", top: int = 20, component: s
     return "\n".join(out)
 
 
-def write_viewer(report: dict, change: dict | None, out: Path) -> None:
+def write_viewer(report: dict, change: dict | None, out: Path, lints: dict | None = None) -> None:
     """Write the viewer page with the data inside it, so it opens from disk."""
     page = VIEWER.read_text(encoding="utf-8")
-    payload = json.dumps({"health": report, "change": change}).replace("</", "<\\/")
+    payload = json.dumps({"health": report, "change": change, "lints": lints}).replace("</", "<\\/")
     marker = "<!--EMBEDDED-DATA-->"
     if marker not in page:
         raise ToolError(f"{VIEWER} has no {marker} marker")
@@ -884,7 +884,10 @@ def main(argv: list[str] | None = None) -> int:
         (out_dir / "report.md").write_text(markdown, encoding="utf-8")
         if args.open:
             change = json.loads(args.change.read_text(encoding="utf-8")) if args.change else None
-            write_viewer(report, change, out_dir / "viewer.html")
+            # The last lint ratchet run, if there was one: it compiles, so it is not run here.
+            lints_file = out_dir / "lints.json"
+            lints = json.loads(lints_file.read_text(encoding="utf-8")) if lints_file.is_file() else None
+            write_viewer(report, change, out_dir / "viewer.html", lints)
             webbrowser.open((out_dir / "viewer.html").as_uri())
     except ToolError as e:
         print(f"code-health: {e}", file=sys.stderr)

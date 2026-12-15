@@ -126,8 +126,8 @@ body.dragging #stage { outline: 3px dashed var(--accent); outline-offset: -8px; 
 "use strict";
 const SCHEMA = 1;
 const VIEWS = [["architecture", "Architecture"], ["change", "Change"], ["files", "Files"],
-  ["interactions", "Interactions"], ["functionalities", "Functionalities"], ["findings", "Findings"]];
-const data = { health: null, change: null };
+  ["interactions", "Interactions"], ["functionalities", "Functionalities"], ["findings", "Findings"], ["lints", "Lint debt"]];
+const data = { health: null, change: null, lints: null };
 let errors = [];
 const $ = (id) => document.getElementById(id);
 
@@ -209,6 +209,7 @@ function accept(doc, name) {
   if (doc.schema_version !== SCHEMA) return errors.push(name + ": schema version " + doc.schema_version + " is not one this viewer reads (" + SCHEMA + ")");
   if (doc.kind === "code-health") data.health = doc;
   else if (doc.kind === "change-check") data.change = doc;
+  else if (doc.kind === "lint-ratchet") data.lints = doc;
   else errors.push(name + ": unknown kind \"" + doc.kind + "\"");
 }
 async function loadFiles(files) {
@@ -515,6 +516,39 @@ function viewFindings(stage) {
   if (shown.length > 500) put(stage, h("p", { class: "note" }, "Showing the first 500."));
 }
 
+// ── Lint debt ───────────────────────────────────────────────
+function viewLints(stage) {
+  const l = data.lints, openLint = route().kind === "lint" ? route().id : null;
+  if (!l) return needs(stage, "a lint ratchet report (py -3 scripts/lint-ratchet.py writes target/code-health/lints.json)");
+  const base = (name) => Object.values(l.baseline[name] || {}).reduce((a, b) => a + b, 0);
+  const rose = (name) => l.rose.filter((r) => r.lint === name), fell = (name) => l.fell.filter((r) => r.lint === name);
+  const stale = data.health && l.head && data.health.head.sha !== l.head.sha;
+  put(stage, h("h2", {}, "Lint debt"), h("p", { class: "note" },
+    "Lints that are not switched on yet, counted per crate. The baseline (" + l.baseline_file + ") may only shrink: what is there is known debt, and a new hit is reported. "
+    + "Counted " + (l.generated_at || "at an unknown time") + (l.head ? " on " + l.head.branch + " @ " + l.head.sha.slice(0, 8) : "") + "."),
+    stale ? h("div", { class: "error" }, "These counts are from another commit than the health report. Run py -3 scripts/lint-ratchet.py again.") : null,
+    h("div", { class: "toolbar" }, h("span", { class: "chip " + (l.rose.length ? "bad" : "ok") }, l.rose.length ? l.rose.length + " rose" : "No count rose"),
+      l.fell.length ? h("span", { class: "chip ok" }, l.fell.length + " fell: lock in with --update") : null));
+  put(stage, table(["Lint", ["Now"], ["Baseline"], "State", "Most hits in", "Why it matters"], Object.keys(l.totals).sort((a, b) => rose(b).length - rose(a).length || l.totals[b] - l.totals[a]).map((name) => {
+    const crates = Object.entries(l.counts[name] || {}).sort((a, b) => b[1] - a[1]);
+    return { cells: [h("code", {}, name.replace("clippy::", "")), l.totals[name], base(name),
+      rose(name).length ? h("span", { class: "chip bad" }, "rose in " + rose(name).map((r) => r.crate).join(", "))
+        : fell(name).length ? h("span", { class: "chip ok" }, "fell") : l.totals[name] ? h("span", { class: "chip plain" }, "held") : h("span", { class: "chip ok" }, "zero"),
+      h("small", {}, crates.slice(0, 3).map(([c, n]) => c + " " + n).join(", ") || "none"), h("small", {}, l.why[name] || "")],
+      onclick: () => (openLint === name ? go("lints") : go("lints", "lint", name)) };
+  })));
+  if (!openLint || !l.totals[openLint]) return put(stage, h("p", { class: "note" }, "Select a lint to see where its hits are."));
+  put(stage, h("h3", {}, openLint.replace("clippy::", "")), Object.entries(l.places[openLint] || {}).sort((a, b) => b[1].length - a[1].length).map(([crate, places]) => {
+    const up = l.rose.find((r) => r.lint === openLint && r.crate === crate);
+    return h("details", { open: up ? "" : null }, h("summary", {}, crate + " · " + places.length, up ? h("span", { class: "chip bad", style: "margin-left:8px" }, up.baseline + " \u2192 " + up.now) : null),
+      h("div", {}, places.slice(0, 200).map((p) => { const i = p.lastIndexOf(":"); return h("div", {}, lintLink(p.slice(0, i), +p.slice(i + 1))); })));
+  }));
+}
+function lintLink(path, line) {
+  const root = data.lints.repo_root;
+  return h("a", { class: "path", href: "vscode://file/" + encodeURI(root + "/" + path) + ":" + line, title: "Open in the editor" }, path + ":" + line);
+}
+
 function table(headers, rows, empty) {
   if (!rows.length) return h("p", { class: "note" }, empty || "Nothing to show.");
   const isNum = headers.map((x) => Array.isArray(x));
@@ -623,21 +657,21 @@ function render() {
   stage.replaceChildren(); panel.replaceChildren(); tip();
   $("nav").replaceChildren(...VIEWS.map(([id, label]) => h("a", { href: "#" + id + (sel.kind && ["component", "functionality"].includes(sel.kind) ? "/" + sel.kind + ":" + encodeURIComponent(sel.id) : ""),
     class: id === sel.view ? "on" : null }, label + (id === "change" && data.change ? " · " + data.change.status.replace("_", " ").toLowerCase() : ""))));
-  const src = data.health || data.change;
+  const src = data.health || data.change || data.lints;
   $("source").textContent = !src ? "No data loaded"
     : [data.health ? "Health: " + data.health.head.branch + " @ " + data.health.head.sha.slice(0, 8) + ", " + data.health.generated_at : null,
        data.change ? "Change: " + data.change.mode + ", " + data.change.status : null].filter(Boolean).join("   |   ");
   for (const e of errors) put(stage, h("div", { class: "error" }, e));
   if (!src) return needs(stage, "a report");
   ({ architecture: viewArchitecture, change: viewChange, files: viewFiles, interactions: viewInteractions,
-    functionalities: viewFunctionalities, findings: viewFindings })[sel.view](stage);
-  if (sel.kind) detail(panel, sel);
+    functionalities: viewFunctionalities, findings: viewFindings, lints: viewLints })[sel.view](stage);
+  if (sel.kind && sel.kind !== "lint") detail(panel, sel);
 }
 addEventListener("resize", () => { if (["files", "architecture", "change"].includes(route().view)) render(); });
 
 const embedded = $("embedded-data");
 if (embedded) {
-  try { const d = JSON.parse(embedded.textContent); if (d.health) accept(d.health, "embedded health report"); if (d.change) accept(d.change, "embedded change report"); }
+  try { const d = JSON.parse(embedded.textContent); if (d.health) accept(d.health, "embedded health report"); if (d.change) accept(d.change, "embedded change report"); if (d.lints) accept(d.lints, "embedded lint ratchet report"); }
   catch (e) { errors.push("embedded data: " + e.message); }
 }
 render();

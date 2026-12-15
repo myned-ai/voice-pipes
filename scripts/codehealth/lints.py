@@ -16,10 +16,11 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from .repo import Config, ToolError, default_root, find_config, glob_regex, load_config, mode_of, repo_root
+from .repo import Config, ToolError, default_root, find_config, glob_regex, head_info, load_config, mode_of, repo_root
 
 TIMEOUT = 1800
 OUT_FILE = Path("target") / "code-health" / "lints.json"
@@ -212,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
             baseline = read_baseline(baseline_file)
         report = {
             "schema_version": 1, "kind": "lint-ratchet", "mode": mode,
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "head": head_info(root),
+            "repo_root": root.as_posix(),
             "baseline_file": baseline_file.relative_to(root).as_posix(),
             "totals": {r["name"]: sum(counts[r["name"]].values()) for r in rules},
             "why": {r["name"]: r["why"] for r in rules},
