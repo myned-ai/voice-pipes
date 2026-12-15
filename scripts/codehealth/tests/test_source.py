@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from codehealth.health import debt_findings  # noqa: E402
+from codehealth.health import debt_findings, inherit_parent_imports  # noqa: E402
 from codehealth.repo import (  # noqa: E402
     ROOT,
     Crate,
@@ -207,6 +207,17 @@ class RuleLists(unittest.TestCase):
         self.assertEqual((by_rule["DEAD"]["line"], by_rule["DEAD"]["detail"]), (2, "`dead_key` is unused."))
         self.assertEqual((by_rule["WEAK"]["path"], by_rule["WEAK"]["symbol"], by_rule["WEAK"]["component"]), ("core/src/a.rs", "slow", "core"))
         self.assertEqual(len(found), 3, "a list that only marks known debt adds no finding")
+
+    def test_a_module_that_globs_its_parent_depends_on_what_the_parent_imports(self):
+        mods = {("runner",): "runner/mod.rs", ("runner", "tts"): "runner/tts.rs",
+                ("runner", "tts", "deep"): "runner/tts/deep.rs", ("runner", "plain"): "runner/plain.rs", ("types",): "types.rs"}
+        masked = {"runner/mod.rs": "use super::types::*;", "runner/tts.rs": "use super::*;\nfn f() {}",
+                  "runner/tts/deep.rs": "use super::*;", "runner/plain.rs": "fn g() {}", "types.rs": ""}
+        edges = {"runner/mod.rs": {"types.rs"}}
+        inherit_parent_imports(mods, masked, edges)
+        self.assertEqual(edges.get("runner/tts.rs"), {"types.rs"})
+        self.assertEqual(edges.get("runner/tts/deep.rs"), {"types.rs"}, "a chain inherits all the way down")
+        self.assertNotIn("runner/plain.rs", edges)
 
     def test_with_no_configuration_the_defaults_measure_any_workspace(self):
         config = load_config()

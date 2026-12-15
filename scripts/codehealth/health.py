@@ -202,6 +202,22 @@ def imports_of(masked: str, module: tuple[str, ...], known: set[tuple[str, ...]]
     return found
 
 
+# An item the rest of the crate can name: `pub` or `pub(crate)`, not `pub(super)`.
+_PUB_ITEM = re.compile(r"\bpub(?:\(crate\))?\s+(?:async\s+)?(?:fn|struct|enum|trait|const|static|type)\s+(\w+)")
+_ANY_ITEM = re.compile(r"\b(?:fn|struct|enum|trait|const|static|type)\s+(\w+)")
+_GLOB_FROM_PARENT = re.compile(r"\buse\s+super::\*\s*;")
+
+
+def inherit_parent_imports(mods: dict[tuple[str, ...], str], masked: dict[str, str], edges: dict[str, set[str]]) -> None:
+    """A module that says `use super::*;` names everything its parent imports,
+    so it depends on what the parent depends on. Parents are done first, so a
+    chain of such modules inherits all the way down."""
+    for mod in sorted(mods, key=len):
+        parent = mods.get(mod[:-1]) if mod else None
+        if parent and _GLOB_FROM_PARENT.search(masked[mods[mod]]):
+            edges[mods[mod]] |= edges.get(parent, set()) - {mods[mod]}
+
+
 def _related(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
     """Whether one module is the other, or its ancestor."""
     n = min(len(a), len(b))
@@ -402,6 +418,29 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
 
     # Module graphs.
     by_crate = {c.name: c for c in crates}
+    items_of: dict[str, set[str]] = {}
+
+    def names_item_of(src: str, dst: str, src_mod: tuple[str, ...], dst_mod: tuple[str, ...]) -> str | None:
+        """Whether `src` uses `dst` without importing it by its own path: it
+        imports a module that contains `dst` (items are usually re-exported
+        upwards) and names a public item `dst` defines. Returns that name."""
+        file_module = {p: m for m, p in module_file[files[src]["component"]].items()}
+        contains = any(file_module.get(t) and file_module[t] == dst_mod[: len(file_module[t])]
+                       for t in file_edges.get(src, ()))
+        if not contains:
+            return None
+        if dst not in items_of:
+            items_of[dst] = {n for n in _PUB_ITEM.findall(masked_text[dst]) if len(n) >= 5}
+        # A name `src` defines itself is its own, and `.name(` is a method on some value.
+        own = set(_ANY_ITEM.findall(masked_text[src]))
+        return next((n for n in sorted(items_of[dst] - own)
+                     if re.search(rf"(?<![.\w]){n}\b", masked_text[src])), None)
+
+    def defined_by_both(a: str, b: str) -> list[str]:
+        """Item names both files define: the mark of two parallel implementations."""
+        both = set(_ANY_ITEM.findall(masked_text[a])) & set(_ANY_ITEM.findall(masked_text[b]))
+        return sorted(n for n in both if len(n) >= 8)
+
     module_file: dict[str, dict[tuple[str, ...], str]] = defaultdict(dict)
     for path, entry in files.items():
         mod = module_of(path, by_crate[entry["component"]])
@@ -417,6 +456,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
                 if not _related(mod, target):
                     crate_edges[path].add(mods[target])
                 file_edges[path].add(mods[target])
+        inherit_parent_imports(mods, masked_text, file_edges)
         fan_in: Counter[str] = Counter()
         for src, dsts in crate_edges.items():
             for d in dsts:
@@ -455,17 +495,31 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
         if degree < hist.get("min_coupling_percent", 30):
             continue
         ca, cb = files[a]["component"], files[b]["component"]
+        through = None
         if ca == cb:
             ma, mb = module_of(a, by_crate[ca]), module_of(b, by_crate[cb])
             if ma is None or mb is None:
                 has_dep = None
             else:
-                has_dep = _related(ma, mb) or b in file_edges.get(a, ()) or a in file_edges.get(b, ())
+                via = (_related(ma, mb) or b in file_edges.get(a, ()) or a in file_edges.get(b, ())
+                       or names_item_of(a, b, ma, mb) or names_item_of(b, a, mb, ma))
+                has_dep = bool(via)
+                if isinstance(via, str):
+                    through = via
         else:
             has_dep = cb in depends[ca] or ca in depends[cb]
-        if has_dep is False:
+        twins = defined_by_both(a, b) if ca == cb else []
+        if twins and (has_dep is False or through):
+            shown = ", ".join(f"`{t}`" for t in twins[:4]) + (f" and {len(twins) - 4} more" if len(twins) > 4 else "")
+            hint = (f"Changed together in {n} commits, and both define {shown}: "
+                    "two implementations of the same steps that have to be edited in pairs. "
+                    "Move what they share into one place both call.")
+        elif has_dep is False:
             hint = (f"Changed together in {n} commits with no import between them: look for a type, "
                     "constant or protocol detail that both repeat, and give it one home.")
+        elif through:
+            hint = (f"Changed together in {n} commits; one uses `{through}` from the other through a parent module. "
+                    "The interface between them may expose detail that should stay on one side.")
         else:
             hint = (f"Changed together in {n} commits: the interface between them may expose detail "
                     "that should stay on one side.")
@@ -473,7 +527,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
             {
                 "a": a, "b": b, "shared": n, "revs_a": ra, "revs_b": rb, "degree": degree,
                 "same_component": ca == cb, "components": sorted({ca, cb}),
-                "has_dependency": has_dep, "suggestion": hint,
+                "has_dependency": has_dep, "through": through, "defined_by_both": twins, "suggestion": hint,
             }
         )
     coupling.sort(key=lambda p: (p["has_dependency"] is not False, p["same_component"], -p["degree"], -p["shared"]))
