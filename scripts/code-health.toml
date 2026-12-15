@@ -189,6 +189,8 @@ rule_files = [
     "scripts/change-check.py",
     "scripts/agent-stop-check.py",
     "scripts/code-health.py",
+    "scripts/lint-ratchet.py",
+    "scripts/lint-baseline.json",
     "scripts/codehealth/**",
     "voice-pipes-cli/tests/workspace_rules.rs",
     ".githooks/**",
@@ -312,3 +314,60 @@ locate = "function"
 pattern = 'thread::sleep|\bfs::\w+\s*\('
 detail = "`{symbol}` blocks a runtime thread from async code."
 remediation = "Use `tokio::time::sleep` or `tokio::fs`, or move the work into `tokio::task::spawn_blocking`."
+
+# ── Lint ratchet ────────────────────────────────────────────
+# Lints worth having that fire too often to switch on. scripts/lint-ratchet.py
+# counts them per crate against the baseline, which may only shrink: what is
+# there today is known debt, and a new hit is reported. A lint moves from
+# here to the workspace lint table once its count reaches zero.
+# `only` and `exclude` are globs on a crate's directory.
+[lint_ratchet]
+baseline = "scripts/lint-baseline.json"
+cargo_args = ["--workspace", "--features", "voice-pipes/realtime,voice-pipes/text-grpc"]
+
+[[lint_ratchet.lint]]
+name = "clippy::cast_possible_truncation"
+why = "An `as` cast that can drop high bits. Use `try_from` and handle the failure, or say at the cast why the value fits."
+
+[[lint_ratchet.lint]]
+name = "clippy::cast_sign_loss"
+why = "An `as` cast that turns a negative number into a large positive one. Use `try_from`, or clamp first."
+
+[[lint_ratchet.lint]]
+name = "clippy::cast_possible_wrap"
+why = "An `as` cast that can wrap a large unsigned value to a negative one. Use `try_from`."
+
+[[lint_ratchet.lint]]
+name = "clippy::indexing_slicing"
+why = "`x[i]` panics when `i` is out of range. Use `.get(i)` and handle `None`."
+
+[[lint_ratchet.lint]]
+name = "clippy::string_slice"
+why = "Slicing a `str` by byte offsets panics inside a multi-byte character. Use `.get(a..b)` or work on chars."
+
+[[lint_ratchet.lint]]
+name = "clippy::let_underscore_must_use"
+why = "`let _ =` throws away a result that says whether the call worked. Handle it, log it, or say why it cannot matter."
+
+[[lint_ratchet.lint]]
+name = "clippy::significant_drop_tightening"
+why = "A lock guard lives longer than the code that needs it. Drop it, or end its scope, before the slow work. A nursery lint: check its advice before following it."
+
+[[lint_ratchet.lint]]
+name = "clippy::print_stdout"
+why = "Library code reports through `tracing`, not `println!`, which also bypasses the no-payload-in-logs rule."
+exclude = ["voice-pipes", "voice-pipes-cli", "voice-pipes-bench", "voice-pipes-gym"]
+
+[[lint_ratchet.lint]]
+name = "clippy::print_stderr"
+why = "Library code reports through `tracing`, not `eprintln!`."
+exclude = ["voice-pipes", "voice-pipes-cli", "voice-pipes-bench", "voice-pipes-gym"]
+
+[[lint_ratchet.lint]]
+name = "unreachable_pub"
+why = "`pub` on an item no other crate can reach. Write `pub(crate)`, so the crate's real public surface is what `pub` says."
+
+[[lint_ratchet.lint]]
+name = "clippy::missing_errors_doc"
+why = "A public function of the plugin contract returns `Result` and does not say when it fails. Add an `# Errors` section."
+only = ["voice-pipes-sdk"]

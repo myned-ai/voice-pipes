@@ -805,6 +805,11 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
             if old_lints != new_lints:
                 add("RULE-EDIT-001", ASK, f.path, None, "The workspace lint table was edited.",
                     "Ask before changing a lint level.")
+            # A profile decides whether overflow checks and debug assertions run
+            # and how the shipped binary is built: one line switches them off.
+            if _toml(change.old(f)).get("profile") != _toml(change.new(f)).get("profile"):
+                add("RULE-EDIT-001", ASK, f.path, None, "A build profile was edited.",
+                    "Ask before changing `[profile.*]`: it can switch off overflow checks or debug assertions.")
 
     # The architectural diff: what the change adds that a reviewer has to hold in mind.
     realtime = [glob_regex(g) for g in config.change.get("realtime_paths", [])]

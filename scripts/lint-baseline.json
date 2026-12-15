@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "what": "Lint counts per crate that may only shrink; see scripts/codehealth/README.md.",
+  "counts": {
+    "clippy::cast_possible_truncation": {
+      "voice-pipes": 121,
+      "voice-pipes-bench": 37,
+      "voice-pipes-onnx": 4,
+      "voice-pipes-sdk": 21
+    },
+    "clippy::cast_sign_loss": {
+      "plugins/filter/deepfilter": 2,
+      "plugins/stt/nemotron": 1,
+      "plugins/tts/pocket-candle": 2,
+      "voice-pipes": 23,
+      "voice-pipes-bench": 11,
+      "voice-pipes-sdk": 9
+    },
+    "clippy::cast_possible_wrap": {
+      "plugins/stt/google": 3,
+      "plugins/stt/nemotron": 4,
+      "plugins/stt/parakeet": 2,
+      "plugins/tts/piper": 1,
+      "voice-pipes": 21,
+      "voice-pipes-bench": 2,
+      "voice-pipes-sdk": 5
+    },
+    "clippy::indexing_slicing": {
+      "voice-pipes-bench": 20,
+      "voice-pipes-net": 3,
+      "voice-pipes-onnx": 5,
+      "voice-pipes-sdk": 23
+    },
+    "clippy::string_slice": {
+      "plugins/stt/nemotron35": 5,
+      "plugins/stt/parakeet": 2,
+      "plugins/tts/gemini": 1,
+      "voice-pipes": 9,
+      "voice-pipes-sdk": 12
+    },
+    "clippy::let_underscore_must_use": {
+      "plugins/codec/opus": 2,
+      "plugins/llm/gguf": 19,
+      "plugins/llm/openai-compat": 7,
+      "plugins/stt/assemblyai": 13,
+      "plugins/stt/google": 1,
+      "plugins/stt/moonshine": 1,
+      "plugins/stt/nemotron": 1,
+      "plugins/stt/parakeet": 1,
+      "plugins/stt/whisper": 1,
+      "plugins/transport/twilio": 2,
+      "plugins/tts/elevenlabs": 3,
+      "plugins/tts/gemini": 1,
+      "plugins/tts/kokoro": 2,
+      "plugins/tts/neutts": 2,
+      "plugins/tts/openai": 1,
+      "plugins/tts/piper": 2,
+      "plugins/tts/pocket": 2,
+      "plugins/tts/pocket-candle": 2,
+      "voice-pipes": 300,
+      "voice-pipes-bench": 10,
+      "voice-pipes-cli": 14,
+      "voice-pipes-net": 1,
+      "voice-pipes-sdk": 15,
+      "voice-pipes-webrtc-gateway": 14
+    },
+    "clippy::significant_drop_tightening": {
+      "plugins/llm/gguf": 9,
+      "plugins/llm/openai-compat": 3,
+      "plugins/stt/google": 1,
+      "plugins/stt/moonshine": 1,
+      "plugins/stt/whisper": 1,
+      "plugins/turn/smart": 1,
+      "plugins/turn/vap": 1,
+      "plugins/vad/silero": 1,
+      "voice-pipes": 32,
+      "voice-pipes-bench": 1,
+      "voice-pipes-onnx": 1,
+      "voice-pipes-sdk": 4
+    },
+    "clippy::print_stdout": {},
+    "clippy::print_stderr": {},
+    "unreachable_pub": {
+      "plugins/llm/gguf": 35,
+      "plugins/llm/openai-compat": 39,
+      "plugins/s2s/elevenlabs": 6,
+      "plugins/s2s/gemini": 5,
+      "plugins/s2s/openai": 7,
+      "plugins/stt/assemblyai": 20,
+      "plugins/stt/google": 74,
+      "plugins/stt/nemotron35": 4,
+      "plugins/stt/parakeet": 17,
+      "plugins/transport/twilio": 8,
+      "plugins/tts/kokoro": 14,
+      "plugins/tts/neutts": 16,
+      "plugins/tts/piper": 15,
+      "plugins/tts/pocket-candle": 66,
+      "plugins/turn/smart": 7,
+      "voice-pipes": 105,
+      "voice-pipes-bench": 19,
+      "voice-pipes-cli": 2
+    },
+    "clippy::missing_errors_doc": {
+      "voice-pipes-sdk": 37
+    }
+  }
+}

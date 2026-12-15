@@ -575,6 +575,11 @@ class Repo(unittest.TestCase):
         self.write("Cargo.toml", BASE["Cargo.toml"].replace('members = ["engine", "sdk"]', 'members = ["engine", "sdk", "x"]'))
         self.assertNotIn("RULE-EDIT-001", self.rules())
 
+    def test_an_edited_build_profile_asks(self):
+        self.write("Cargo.toml", BASE["Cargo.toml"] + "\n[profile.dev]\noverflow-checks = false\n")
+        self.assertEqual(self.rules(), ["RULE-EDIT-001"])
+        self.assertIn("build profile", self.report()["findings"][0]["message"])
+
     # ── Modes ───────────────────────────────────────────────
 
     def test_the_working_tree_includes_files_git_has_not_seen(self):

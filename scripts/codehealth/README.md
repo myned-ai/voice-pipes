@@ -1,13 +1,14 @@
 # Code health and change check
 
-Two commands for a Rust repository, in plain Python 3.11+ with no packages
-to install. They read the sources, `git` and `cargo metadata`; they build
-nothing and send nothing anywhere.
+Three commands for a Rust repository, in plain Python 3.11+ with no packages
+to install. The first two read the sources, `git` and `cargo metadata` and build
+nothing; the third runs `cargo clippy`. None sends anything anywhere.
 
 | Command | Answers |
 |---|---|
 | `code-health.py` | What state is the code in? Long functions, deep nesting, large files, files that change often or together, module cycles, and what the repository's own rule tests list as debt. Writes `target/code-health/report.md`, `report.json` and, with `--open`, an interactive page. |
 | `change-check.py` | What does this change do, and does it need a person? Size against the repository's own history, formatting-only edits, weakened tests, new suppressions and dependencies, edited rule files, what it adds to the architecture, protected components, and how much existing code it reworks. Exit code 0 pass, 1 fix, 2 ask a human, 3 the tool failed. |
+| `lint-ratchet.py` | Did a lint that is not switched on yet get a new hit? Counts the lints listed under `[lint_ratchet]` per crate and compares with a checked-in baseline. |
 
 ## Using it on another repository
 
@@ -39,8 +40,28 @@ project-specific goes there:
 | `[change]` | Size limits, protected lints, rule files, realtime paths, decision records, `report_only`. |
 | `[change.refactoring]` | How much existing code a change may rework before it must be justified. |
 | `[[change.protected]]` | Components that change only for a stated reason. |
+| `[lint_ratchet]` | `baseline` file, `cargo_args`, and a `[[lint_ratchet.lint]]` per lint: `name`, `why`, and `only` or `exclude` globs on crate directories. |
 
 `scripts/code-health.toml` in this repository is a worked example.
+
+## The lint ratchet
+
+A ratchet turns one way. Some lints are worth having and fire hundreds of
+times, so switching them on means one huge change. The ratchet records
+today's count per lint and crate in a baseline file; after that a count may
+fall and may not rise. What is there is known debt, and a new hit is
+reported with the crate and the lint's `why`.
+
+    py -3 scripts/lint-ratchet.py              # count and compare
+    py -3 scripts/lint-ratchet.py --update     # lock in the counts that fell
+
+`--update` never raises a count; `--update --accept-rise` does, and is a
+person's decision. The baseline is a rule file, so the change check asks
+before it is edited. The run compiles the workspace, which takes minutes, so
+it belongs in CI or before a push, not in the agent's stop hook. Counts
+depend on the features and platform compiled: build the baseline with the
+same `cargo_args`, on the same platform, as the job that checks it. Once a
+lint's count reaches zero, move it to the workspace lint table.
 
 ## Turning it off and on
 
