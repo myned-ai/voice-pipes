@@ -7,7 +7,6 @@ import re
 import subprocess
 import tomllib
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 # The repository that holds this script: the default one to measure.
@@ -258,7 +257,33 @@ def head_info(root: Path = ROOT) -> dict:
     }
 
 
-@lru_cache(maxsize=4)
+MODES = ("off", "report", "enforce")
+
+
+def mode_of(config: "Config", root: Path) -> tuple[str, str]:
+    """Whether the change check is off, only reports, or enforces, and where
+    that was decided. A checkout's own switch (`git config codehealth.mode`)
+    wins over the committed configuration, so one person can try the tool, or
+    silence it, without changing it for anyone else. Unset, it only reports."""
+    import os
+
+    for value, source in (
+        (os.environ.get("CODE_HEALTH_MODE"), "the CODE_HEALTH_MODE environment variable"),
+        (run(["git", "config", "--get", "codehealth.mode"], cwd=root, check=False).strip(), "git config codehealth.mode"),
+        (config.change.get("mode"), f"`mode` in {config.source}"),
+    ):
+        if value:
+            if value not in MODES:
+                raise ToolError(f"{source} is \"{value}\"; it must be one of {', '.join(MODES)}")
+            return value, source
+    return "report", "the default"
+
+
+def set_mode(root: Path, mode: str) -> None:
+    """Switch this checkout's mode. It is stored in `.git/config`: local, not committed."""
+    git("config", "codehealth.mode", mode, cwd=root)
+
+
 def default_root() -> Path:
     """The repository to measure when none is named: the one the command is
     run in, or failing that the one holding this script."""

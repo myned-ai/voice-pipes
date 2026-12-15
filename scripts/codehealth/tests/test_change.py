@@ -146,6 +146,41 @@ class Repo(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("`mute`", found[0]["message"])
 
+    # ── Off, report, enforce ────────────────────────────────
+
+    def run_check(self, *args: str) -> tuple[int, str]:
+        import contextlib
+        import io
+        import os
+        from unittest import mock
+
+        from codehealth.change import main
+
+        out = io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k != "CODE_HEALTH_MODE"}
+        with contextlib.redirect_stdout(out), mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("codehealth.change.load_crates", return_value=CRATES):
+            code = main(["--repo", str(self.root), *args])
+        return code, out.getvalue()
+
+    def test_the_mode_decides_whether_findings_change_the_exit_code(self):
+        tests = "engine/src/audio/tests/gain.rs"
+        self.write(tests, BASE[tests].replace("assert_eq!(mute(), 0);", "assert_eq!(mute(), 1);"))
+        code, text = self.run_check()
+        self.assertEqual(code, 0, "unset, the check only reports")
+        self.assertIn("TEST-EDIT-001", text)
+        self.assertIn("Report mode", text)
+        self.assertEqual(self.run_check("--mode", "enforce")[0], 2)
+        self.assertEqual(self.run_check("--set-mode", "enforce")[0], 0)
+        self.assertEqual(self.run_check()[0], 2, "the checkout's own setting is remembered")
+        self.assertEqual(self.run_check("--set-mode", "off")[0], 0)
+        code, text = self.run_check()
+        self.assertEqual(code, 0)
+        self.assertIn("nothing was checked", text)
+        self.assertNotIn("TEST-EDIT-001", text)
+        self.assertIn("is off", self.run_check("--show-mode")[1])
+        self.assertEqual(self.run_check("--mode", "enforce")[0], 2, "--mode overrides the setting for one run")
+
     # ── The author's reasons ────────────────────────────────
 
     def rename(self):

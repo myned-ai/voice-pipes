@@ -28,9 +28,12 @@ from .repo import (
     glob_regex,
     history,
     kind_of,
+    MODES,
     default_root,
     find_config,
     load_config,
+    mode_of,
+    set_mode,
     load_crates,
     matches,
     repo_root,
@@ -1075,6 +1078,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", type=Path, default=None,
                         help="the configuration to use (default: code-health.toml or scripts/code-health.toml "
                         "in the checked repository; built-in defaults when it has none)")
+    parser.add_argument("--mode", choices=MODES, default=None,
+                        help="for this run only: off (check nothing), report (print the findings, exit 0) or "
+                        "enforce (exit 1 or 2 on findings). Default: this checkout's setting, else report")
+    parser.add_argument("--set-mode", choices=MODES, default=None,
+                        help="switch this checkout's mode and stop; stored in .git/config, never committed")
+    parser.add_argument("--show-mode", action="store_true", help="print this checkout's mode and where it is set")
     parser.add_argument("--notes", type=Path, default=None,
                         help=f"the author's reasons for the change (default: {NOTES_FILE} for uncommitted work)")
     args = parser.parse_args(argv)
@@ -1085,6 +1094,16 @@ def main(argv: list[str] | None = None) -> int:
         for name in args.scope:
             if name not in known:
                 raise ToolError(f"no functionality named \"{name}\"; known: {', '.join(sorted(known))}")
+        if args.set_mode:
+            set_mode(root, args.set_mode)
+        mode, decided_by = (args.mode, "--mode") if args.mode else mode_of(config, root)
+        if args.set_mode or args.show_mode:
+            print(f"code health is {mode} (set by {decided_by})")
+            return 0
+        if mode == "off" and not args.replay:
+            print(f"code health is off (set by {decided_by}); nothing was checked. "
+                  "Turn it on with: change-check.py --set-mode report")
+            return 0
         crates = load_crates(config, root)
         if args.replay:
             print(replay(root, config, crates, args.replay))
@@ -1092,6 +1111,7 @@ def main(argv: list[str] | None = None) -> int:
         change = read_change(root, args.staged, args.base, args.commit)
         task, notes = read_notes(change, args.notes)
         report = check(change, config, crates, args.scope, task=task, notes=notes)
+        report["mode_of_enforcement"] = mode
     except ToolError as e:
         print(f"change-check: {e}", file=sys.stderr)
         return 3
@@ -1104,4 +1124,7 @@ def main(argv: list[str] | None = None) -> int:
         print(render_mermaid(report, crates))
     else:
         print(render_text(report))
-    return report["exit_code"]
+        if mode == "report" and report["exit_code"]:
+            print(f"\nReport mode (set by {decided_by}): nothing is enforced, so this run exits 0. "
+                  "Enforce with: change-check.py --set-mode enforce")
+    return report["exit_code"] if mode == "enforce" else 0

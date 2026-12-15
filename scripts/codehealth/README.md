@@ -42,6 +42,22 @@ project-specific goes there:
 
 `scripts/code-health.toml` in this repository is a worked example.
 
+## Turning it off and on
+
+Each checkout has its own switch, stored in `.git/config` and never committed:
+
+```bash
+py -3 scripts/change-check.py --show-mode
+py -3 scripts/change-check.py --set-mode off       # checks nothing, exits 0
+py -3 scripts/change-check.py --set-mode report    # prints the findings, exits 0 (the default)
+py -3 scripts/change-check.py --set-mode enforce   # exits 1 (fix) or 2 (ask a human) on findings
+```
+
+`--mode <m>` overrides it for one run, as CI would with `--mode enforce`.
+The `CODE_HEALTH_MODE` environment variable does the same for a shell, and
+`mode = "..."` under `[change]` in the configuration sets the default for
+everyone. The first of those that is set wins, in that order after `--mode`.
+
 ## Reasons
 
 The author of a change states the task and why each part was needed, in

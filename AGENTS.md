@@ -192,6 +192,8 @@ py -3 scripts/code-health.py --component voice-pipes-sdk # the state of the code
 | `2` | Ask a human | Stop. Put each question to the person with the file and your reason. Do not answer it yourself. |
 | `3` | The tool failed | Say so. Do not treat it as a pass. |
 
+The check has a switch per checkout: `py -3 scripts/change-check.py --show-mode`. In `report` mode (the default) it prints the findings and exits 0; act on them all the same. `enforce` uses the exit codes above; `off` checks nothing.
+
 A reason is shown to the reviewer beside its finding; it never clears a question. Never edit a rule, threshold or allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/code-health.toml`, this file) to make a finding go away.
 
 Claude Code runs the check by itself before it stops when `.claude/settings.json` (git-ignored, so each checkout opts in) holds:

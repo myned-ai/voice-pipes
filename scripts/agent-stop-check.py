@@ -13,6 +13,10 @@ answer into what the hook protocol understands:
   3  the tool failed       exit 0, with a line on stderr: a broken check
                            never holds a session open
 
+It holds a session back only when this checkout enforces
+(`change-check.py --set-mode enforce`). In report mode and when off it lets
+the agent stop: the check passes `--mode` nothing and exits 0 by itself.
+
 It holds a session back once. When the agent stops again the hook input
 carries `stop_hook_active`, and the script lets it go, so a finding the agent
 cannot clear ends with the person, not in a loop.
@@ -71,7 +75,8 @@ def main() -> int:
         return 0
     if check.returncode == 0:
         return 0
-    if check.returncode not in (1, 2):
+    # A crashed interpreter also exits 1; only a real report starts with its summary line.
+    if check.returncode not in (1, 2) or not check.stdout.startswith("Change ("):
         print(f"change check failed:\n{check.stderr or check.stdout}", file=sys.stderr)
         return 0
     sys.stderr.write(FIX if check.returncode == 1 else ASK)
