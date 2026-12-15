@@ -3771,3 +3771,297 @@ fn the_real_provider_rule_catches_a_closure_that_never_calls_the_provider() {
         &[],
     ));
 }
+
+// ── Realtime Rules: queues and blocking calls ────────────────
+
+/// The names that open a queue with no bound: tokio's and futures'
+/// `unbounded_channel` / `unbounded`, crossbeam's and flume's `unbounded`.
+const UNBOUNDED_QUEUES: &[&str] = &["unbounded_channel", "unbounded"];
+
+/// The unbounded queues `file` opens outside its tests, as the path written.
+fn unbounded_queues(file: &syn::File) -> Vec<String> {
+    struct Queues(Vec<String>);
+    impl Visit<'_> for Queues {
+        fn visit_item_mod(&mut self, i: &syn::ItemMod) {
+            if !is_test_only(&i.attrs) {
+                syn::visit::visit_item_mod(self, i);
+            }
+        }
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*i.func
+                && let Some(last) = p.path.segments.last()
+                && UNBOUNDED_QUEUES.iter().any(|q| last.ident == *q)
+            {
+                let written: Vec<String> = p
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                self.0.push(written.join("::"));
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+    }
+    let mut queues = Queues(Vec::new());
+    queues.visit_file(file);
+    queues.0
+}
+
+/// A member's sources that are not tests, with their paths from the root.
+fn production_sources(member: &str) -> Vec<(String, syn::File)> {
+    crate_sources(member)
+        .into_iter()
+        .filter_map(|file| {
+            let rel = file
+                .strip_prefix(root())
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_test_file(Path::new(&rel)) || rel.ends_with("test_support.rs") {
+                return None;
+            }
+            let parsed = syn::parse_file(&read(&file)).ok()?;
+            Some((rel, parsed))
+        })
+        .collect()
+}
+
+/// Every queue has a bound: a producer that outruns its consumer is slowed
+/// or told to drop, instead of growing the process until it is killed.
+#[test]
+fn no_production_code_opens_an_unbounded_queue() {
+    let mut problems = Vec::new();
+    for member in members() {
+        for (rel, file) in production_sources(&member) {
+            for queue in unbounded_queues(&file) {
+                problems.push(format!(
+                    "{rel}: `{queue}()` has no bound; use `mpsc::channel(n)` with a size chosen for \
+                     the consumer, and decide what the producer does when it is full"
+                ));
+            }
+        }
+    }
+    assert_holds(&problems);
+}
+
+#[test]
+fn the_unbounded_queue_rule_sees_each_spelling_and_not_the_tests() {
+    let file = syntax(
+        "fn a() { let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<u8>(); }\n\
+         fn b() { let (tx, rx) = mpsc::unbounded(); }\n\
+         fn c() { let (tx, rx) = mpsc::channel(128); let s = \"unbounded_channel()\"; }\n\
+         #[cfg(test)] mod tests { fn t() { let c = mpsc::unbounded_channel::<u8>(); } }",
+    );
+    assert_eq!(
+        unbounded_queues(&file),
+        ["tokio::sync::mpsc::unbounded_channel", "mpsc::unbounded"]
+    );
+}
+
+/// Calls that hand their closure to a thread where blocking is the point.
+const BLOCKING_THREADS: &[&str] = &["spawn_blocking", "block_in_place"];
+
+/// Functions that still block inside async code, as `(file, function)`.
+/// Remove an entry when the call is moved to `spawn_blocking` or replaced
+/// with its tokio equivalent; do not add to it.
+const BLOCKING_IN_ASYNC: &[(&str, &str)] = &[
+    // Command-line and start-up code: one file operation before or after
+    // the work, with no session on the runtime to delay.
+    (
+        "voice-pipes-bench/src/audio_verify/golden.rs",
+        "approve_golden",
+    ),
+    ("voice-pipes-cli/src/bench_ab.rs", "ensure_orchestrator"),
+    ("voice-pipes/src/bin/component_server.rs", "main"),
+    (
+        "voice-pipes/src/commands/config_wizard/registry.rs",
+        "download_file",
+    ),
+    ("voice-pipes/src/commands/live.rs", "run_listen"),
+    ("voice-pipes/src/commands/live.rs", "run_live"),
+];
+
+/// The functions in `file`, outside its tests, that call `std::thread::sleep`
+/// or `std::fs` from an `async fn` or an `async` block. A closure handed to
+/// `spawn_blocking`, `block_in_place` or `std::thread::spawn` runs on a
+/// thread that may block, and is not counted.
+fn blocking_calls_in_async(file: &syn::File, text: &str) -> Vec<(String, String)> {
+    struct Blocking {
+        std_fs_imported: bool,
+        asyncness: usize,
+        function: String,
+        found: Vec<(String, String)>,
+    }
+    impl Blocking {
+        fn blocking_call(&self, path: &syn::Path) -> Option<String> {
+            let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let joined = segs.join("::");
+            let sleeps = joined.ends_with("thread::sleep");
+            let reads_files = joined.starts_with("std::fs::")
+                || (self.std_fs_imported
+                    && segs.len() == 2
+                    && segs.first().is_some_and(|s| s == "fs"));
+            (sleeps || reads_files).then_some(joined)
+        }
+        fn function(&mut self, sig: &syn::Signature, block: &syn::Block) {
+            let outer = (std::mem::take(&mut self.asyncness), self.function.clone());
+            self.asyncness = usize::from(sig.asyncness.is_some());
+            self.function = sig.ident.to_string();
+            self.visit_block(block);
+            (self.asyncness, self.function) = outer;
+        }
+        fn off_the_runtime(
+            &mut self,
+            args: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        ) {
+            let outer = std::mem::take(&mut self.asyncness);
+            for arg in args {
+                self.visit_expr(arg);
+            }
+            self.asyncness = outer;
+        }
+    }
+    impl Visit<'_> for Blocking {
+        fn visit_item_mod(&mut self, i: &syn::ItemMod) {
+            if !is_test_only(&i.attrs) {
+                syn::visit::visit_item_mod(self, i);
+            }
+        }
+        fn visit_item_fn(&mut self, i: &syn::ItemFn) {
+            self.function(&i.sig, &i.block);
+        }
+        fn visit_impl_item_fn(&mut self, i: &syn::ImplItemFn) {
+            self.function(&i.sig, &i.block);
+        }
+        fn visit_expr_async(&mut self, i: &syn::ExprAsync) {
+            self.asyncness += 1;
+            syn::visit::visit_expr_async(self, i);
+            self.asyncness -= 1;
+        }
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*i.func {
+                let last = p.path.segments.last().map(|s| s.ident.to_string());
+                let thread_spawn = p.path.segments.len() >= 2
+                    && p.path
+                        .segments
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|s| s.ident == "thread")
+                    && last.as_deref() == Some("spawn");
+                if thread_spawn
+                    || last
+                        .as_deref()
+                        .is_some_and(|l| BLOCKING_THREADS.contains(&l))
+                {
+                    return self.off_the_runtime(&i.args);
+                }
+                if self.asyncness > 0
+                    && let Some(call) = self.blocking_call(&p.path)
+                {
+                    self.found.push((self.function.clone(), call));
+                }
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+        fn visit_expr_method_call(&mut self, i: &syn::ExprMethodCall) {
+            if BLOCKING_THREADS.iter().any(|b| i.method == *b) {
+                self.visit_expr(&i.receiver);
+                return self.off_the_runtime(&i.args);
+            }
+            syn::visit::visit_expr_method_call(self, i);
+        }
+    }
+    let mut blocking = Blocking {
+        std_fs_imported: text.contains("use std::fs;") || text.contains("use std::{fs"),
+        asyncness: 0,
+        function: String::new(),
+        found: Vec::new(),
+    };
+    blocking.visit_file(file);
+    blocking.found
+}
+
+fn blocking_in_async_problems(
+    found: &BTreeMap<(String, String), String>,
+    listed: &[(&str, &str)],
+) -> Vec<String> {
+    let listed: BTreeSet<(String, String)> = listed
+        .iter()
+        .map(|(f, n)| ((*f).to_string(), (*n).to_string()))
+        .collect();
+    let mut problems = Vec::new();
+    for ((file, name), call) in found {
+        if !listed.contains(&(file.clone(), name.clone())) {
+            problems.push(format!(
+                "{file}: `{name}` calls `{call}` in async code, which stops a runtime thread and \
+                 every task on it. Use `tokio::time::sleep` or `tokio::fs`, or move the work into \
+                 `tokio::task::spawn_blocking`"
+            ));
+        }
+    }
+    for key in &listed {
+        if !found.contains_key(key) {
+            problems.push(format!(
+                "BLOCKING_IN_ASYNC lists {} `{}`, which no longer blocks; remove it",
+                key.0, key.1
+            ));
+        }
+    }
+    problems
+}
+
+/// Async code does not block: a sleeping or file-reading runtime thread
+/// delays every session whose task is on it, which shows up as latency
+/// nobody can attribute.
+#[test]
+fn async_code_does_not_block_the_runtime() {
+    let mut found = BTreeMap::new();
+    for member in members() {
+        for file in crate_sources(&member) {
+            let rel = file
+                .strip_prefix(root())
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_test_file(Path::new(&rel)) || rel.ends_with("test_support.rs") {
+                continue;
+            }
+            let text = read(&file);
+            let Ok(parsed) = syn::parse_file(&text) else {
+                continue;
+            };
+            for (name, call) in blocking_calls_in_async(&parsed, &text) {
+                found.insert((rel.clone(), name), call);
+            }
+        }
+    }
+    assert_holds(&blocking_in_async_problems(&found, BLOCKING_IN_ASYNC));
+}
+
+#[test]
+fn the_blocking_rule_sees_async_code_and_not_blocking_threads() {
+    let text = "use std::fs;\n\
+         async fn sleeps() { std::thread::sleep(D); }\n\
+         async fn reads() { let b = fs::read(p)?; }\n\
+         fn in_block() { tokio::spawn(async move { let t = std::fs::read_to_string(p); }); }\n\
+         async fn offloaded() { tokio::task::spawn_blocking(move || std::fs::read(p)).await; }\n\
+         async fn own_thread() { std::thread::spawn(move || std::thread::sleep(D)); }\n\
+         async fn tokio_ones() { tokio::time::sleep(D).await; tokio::fs::read(p).await; }\n\
+         fn sync_code() { std::thread::sleep(D); let b = std::fs::read(p); }\n\
+         #[cfg(test)] mod tests { async fn t() { std::thread::sleep(D); } }";
+    let found = blocking_calls_in_async(&syntax(text), text);
+    let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["sleeps", "reads", "in_block"], "{found:?}");
+
+    let found: BTreeMap<(String, String), String> = [(
+        ("a.rs".to_string(), "sleeps".to_string()),
+        "std::thread::sleep".to_string(),
+    )]
+    .into();
+    let problems = blocking_in_async_problems(&found, &[("a.rs", "fixed")]);
+    assert_reports(&problems, "a.rs: `sleeps` calls `std::thread::sleep`");
+    assert_reports(&problems, "lists a.rs `fixed`");
+    assert_holds(&blocking_in_async_problems(&found, &[("a.rs", "sleeps")]));
+}
