@@ -534,7 +534,7 @@ function detail(panel, sel) {
     if (c) {
       put(panel, h("p", { class: "note" }, [c.layer, c.kind, c.dir].filter(Boolean).join("  ·  ")), c.suggestion ? h("p", {}, c.suggestion) : null,
         dl([["Code lines", num(c.prod_lines)], ["Test lines", num(c.test_lines)], ["Test / production", num(c.test_ratio)], ["Functions", num(c.functions)],
-          ["Findings", num(c.findings_total)], ["Lines changed", num(c.churn)], ["Commits", num(c.commits)], ["Big commits", num(c.big_commits)],
+          ["Findings", num(c.findings_total) + (c.findings_known ? " (" + (c.findings_known === c.findings_total ? "all" : c.findings_known) + " known debt)" : "")], ["Lines changed", num(c.churn)], ["Commits", num(c.commits)], ["Big commits", num(c.big_commits)],
           ["External crates", num(c.external_deps)]]));
       const links = (names) => names.length ? names.map((n) => h("span", {}, h("a", { href: "#" + route().view + "/component:" + encodeURIComponent(n) }, short(n)), " ")) : "none";
       put(panel, h("h3", {}, "Uses"), h("p", {}, links(c.depends_on)), h("h3", {}, "Used by"), h("p", {}, links(c.used_by)),

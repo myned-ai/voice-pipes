@@ -510,12 +510,21 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
         counts = Counter(f["rule_id"] for f in own_findings)
         long_fns = [f for f in own_findings if f["rule_id"] == "LEN-FN"]
         worst = max(long_fns, key=lambda f: f["measured"], default=None)
+        known_count = sum(1 for f in own_findings if f["known_debt"])
+        # Whether there is anything to act on: debt the repository already
+        # lists waits for the next change to that code, it is not a task.
+        if own_findings and known_count == len(own_findings):
+            status = " All are already listed as known debt: nothing to do now, fix one when you next change that code."
+        elif known_count:
+            status = f" {known_count} of the {len(own_findings)} findings are already listed as known debt."
+        else:
+            status = ""
         if worst:
-            hint = (f"{len(long_fns)} over the function length limit; start with "
-                    f"`{worst['symbol']}` in {worst['file']} ({worst['measured']} lines).")
+            hint = (f"{len(long_fns)} over the function length limit; the longest is "
+                    f"`{worst['symbol']}` in {worst['file']} ({worst['measured']} lines).{status}")
         elif own_findings:
             top = counts.most_common(1)[0]
-            hint = f"{names[top[0]]}: {top[1]}; see the findings under Files."
+            hint = f"{names[top[0]]}: {top[1]}; see the findings under Files.{status}"
         elif prod_lines and test_lines[c.name] == 0:
             hint = "No test code found for this crate."
         else:
@@ -527,7 +536,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
                 "test_lines": test_lines[c.name],
                 "test_ratio": round(test_lines[c.name] / prod_lines, 2) if prod_lines else None,
                 "functions": sum(f["functions"] for f in own_files),
-                "findings": dict(counts), "findings_total": len(own_findings),
+                "findings": dict(counts), "findings_total": len(own_findings), "findings_known": known_count,
                 "worst_function": (
                     {"file": worst["file"], "line": worst["line"], "name": worst["symbol"],
                      "code_lines": worst["measured"]} if worst else None
