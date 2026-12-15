@@ -6,7 +6,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from codehealth.repo import ROOT, _rule_list, glob_regex, kind_of, known_long_functions, known_metric_debt, percentile  # noqa: E402
+from codehealth.health import debt_findings  # noqa: E402
+from codehealth.repo import (  # noqa: E402
+    ROOT,
+    Crate,
+    _rule_list,
+    find_config,
+    glob_regex,
+    kind_of,
+    load_config,
+    percentile,
+    read_debt_lists,
+)
 from codehealth.source import count_params, mask, measure  # noqa: E402
 
 
@@ -135,7 +146,8 @@ class AgreesWithTheWorkspaceRule(unittest.TestCase):
     """The measure and `workspace_rules.rs` must name the same long functions."""
 
     def test_the_long_functions_are_the_listed_ones(self):
-        listed = known_long_functions()
+        config = load_config(path=find_config(ROOT))
+        listed = {tuple(e) for spec, entries in read_debt_lists(config) if spec.get("marks") == "LEN-FN" for _, e in entries}
         if not listed:
             self.skipTest("LONG_FUNCTIONS not found")
         found = set()
@@ -164,10 +176,42 @@ class RuleLists(unittest.TestCase):
         )
         self.assertEqual(_rule_list(text, "ABSENT"), [])
 
-    def test_the_metric_lists_in_this_repo_are_read(self):
-        debt = known_metric_debt()
-        self.assertTrue(all(len(e) == 2 for _, e in debt["ZERO_DEFAULTS_IN_METRIC_WRITERS"]))
-        self.assertTrue(all(e[0].startswith("voice-pipes-") for _, e in debt["STAND_IN_CONFORMANCE"]))
+    def test_this_repos_debt_lists_are_all_found_and_placed(self):
+        config = load_config(path=find_config(ROOT))
+        lists = read_debt_lists(config)
+        self.assertTrue(lists)
+        for spec, entries in lists:
+            self.assertTrue(entries, f"{spec['const']} was not found in {spec['file']}")
+
+    def test_a_debt_list_entry_becomes_a_finding_at_the_line_it_is_about(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "core/src").mkdir(parents=True)
+            (root / "core/src/a.rs").write_text("fn ok() {}\nfn slow() {\n    let x = 1;\n    wait();\n}\n", encoding="utf-8")
+            (root / "core/src/keys.rs").write_text('const A: &str = "x";\nconst B: &str = "dead_key";\n', encoding="utf-8")
+            (root / "rules.rs").write_text(
+                'const WAITS: &[(&str, &str)] = &[\n    // It polls.\n    ("core/src/a.rs", "slow"),\n];\n'
+                'const DEAD: &[&str] = &["dead_key"];\nconst WEAK: &[&str] = &["core"];\n', encoding="utf-8")
+            config = load_config(
+                '[[debt_list]]\nfile = "rules.rs"\nconst = "WAITS"\nid = "WAIT"\nname = "Waits"\npattern = "wait\\\\("\n'
+                '[[debt_list]]\nfile = "rules.rs"\nconst = "DEAD"\nid = "DEAD"\nlocate = "text"\nin = "core/src/keys.rs"\ndetail = "`{entry}` is unused."\n'
+                '[[debt_list]]\nfile = "rules.rs"\nconst = "WEAK"\nid = "WEAK"\nlocate = "crate"\npattern = "wait\\\\("\n'
+                '[[debt_list]]\nfile = "rules.rs"\nconst = "WAITS"\nmarks = "LEN-FN"\n'
+            )
+            found = debt_findings(read_debt_lists(config, root), root, [Crate(name="core", dir="core")], ["core/src/a.rs", "core/src/keys.rs"])
+        by_rule = {f["rule"]: f for f in found}
+        self.assertEqual((by_rule["WAIT"]["path"], by_rule["WAIT"]["line"], by_rule["WAIT"]["detail"]), ("core/src/a.rs", 4, "It polls."))
+        self.assertEqual((by_rule["DEAD"]["line"], by_rule["DEAD"]["detail"]), (2, "`dead_key` is unused."))
+        self.assertEqual((by_rule["WEAK"]["path"], by_rule["WEAK"]["symbol"], by_rule["WEAK"]["component"]), ("core/src/a.rs", "slow", "core"))
+        self.assertEqual(len(found), 3, "a list that only marks known debt adds no finding")
+
+    def test_with_no_configuration_the_defaults_measure_any_workspace(self):
+        config = load_config()
+        self.assertEqual((config.layers, config.functionalities, config.debt_lists, config.kind_dirs), ([], [], [], []))
+        self.assertEqual(config.source, "built-in defaults")
 
 
 if __name__ == "__main__":

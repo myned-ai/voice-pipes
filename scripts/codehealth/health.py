@@ -24,8 +24,9 @@ from .repo import (
     head_info,
     history,
     kind_of,
-    known_long_functions,
-    known_metric_debt,
+    default_root,
+    find_config,
+    read_debt_lists,
     load_config,
     load_crates,
     matches,
@@ -36,7 +37,7 @@ from .repo import (
 )
 from .source import mask, measure
 
-OUT_DIR = ROOT / "target" / "code-health"
+OUT_DIR = Path("target") / "code-health"  # inside the measured repository
 VIEWER = Path(__file__).resolve().parent / "viewer" / "index.html"
 
 # What each number is worth, carried into every output so that a heuristic
@@ -53,7 +54,7 @@ NOTES = {
     "coupling": "Shared commits divided by the two files' average commit count. "
     "The cut-offs are code-maat's conventions, not validated values.",
     "fan": "Fan-in and fan-out are descriptive; no defect evidence was found for them alone.",
-    "functionalities": "Grouping from scripts/code-health.toml, a hand-written draft.",
+    "functionalities": "Grouping from the `[[functionality]]` entries of the configuration, written by hand.",
     "clippy": "Clippy findings are not included in this version; all measures come from source text and git.",
 }
 
@@ -63,10 +64,6 @@ REMEDIATION = {
     "PARAMS": "Group the parameters that travel together into a struct.",
     "FILE-LEN": "Move a cohesive group of items, such as a type and its impls, into a submodule.",
     "PANIC": "Return the error to the caller; keep `expect` only where the message states why it cannot fail.",
-    "METRIC-KEY": "Write the key again, or delete its descriptor and every doc and reader that names it.",
-    "METRIC-ZERO": "Keep the `Option` and leave the key out when the value is missing.",
-    "METRIC-CONF": "Build the real provider over a mock server or stub model with an injected delay and call "
-    "its trait method inside the test (docs/extending/plugin-sdk.md section 9.1).",
 }
 
 RULE_NAMES = {
@@ -75,15 +72,7 @@ RULE_NAMES = {
     "PARAMS": "Many parameters",
     "FILE-LEN": "Large file",
     "PANIC": "unwrap/expect outside tests",
-    "METRIC-KEY": "Described metric that nothing writes",
-    "METRIC-ZERO": "Missing metric written as zero",
-    "METRIC-CONF": "Conformance test that does not drive the provider",
 }
-
-ZERO_DEFAULT = re.compile(r"unwrap_or\(\s*0(?:\.0)?\s*\)|unwrap_or_default\(\)|map_or\(\s*0(?:\.0)?\s*,")
-CLOSURE_HELPER = re.compile(r"assert_(?:stt_metrics|tts_first_frame|llm_metrics)_conformance\s*\(")
-DESCRIPTORS = "voice-pipes/src/pipeline/metrics.rs"
-
 
 def _lines_of(root: Path, path: str) -> list[str]:
     try:
@@ -92,52 +81,57 @@ def _lines_of(root: Path, path: str) -> list[str]:
         return []
 
 
-def metric_debt(root: Path, crates: list[Crate], rust_files: list[str]) -> list[dict]:
-    """The metric rules' known debt, read from the lists in `workspace_rules.rs`
-    and placed at the line each entry is about. The rules themselves run in
-    `cargo test -p voice-pipes-cli --test workspace_rules`; this only shows
-    what they still let through."""
-    debt = known_metric_debt(root)
+def debt_findings(lists: list, root: Path, crates: list[Crate], rust_files: list[str]) -> list[dict]:
+    """The entries of the configured debt lists that are findings of their own
+    (a `[[debt_list]]` with an `id`), each placed at the line it is about.
+
+    The rule itself runs in the repository's tests; this only shows what the
+    rule still lets through. `locate` says what an entry is:
+
+    - `function`: `(file, function)`; `pattern` picks the line inside it.
+    - `text`: a string to find, quoted, in the file named by `in`.
+    - `crate`: a crate's name; `pattern` picks the function in its sources.
+    """
     out: list[dict] = []
-    for _, (key, *_rest) in debt.get("UNWRITTEN_DESCRIPTORS", []):
-        lines = _lines_of(root, DESCRIPTORS)
-        line = next((i for i, text in enumerate(lines, 1) if f'"{key}"' in text), 1)
-        out.append({"rule": "METRIC-KEY", "path": DESCRIPTORS, "line": line, "symbol": key,
-                    "detail": f"`{key}` has a descriptor and a glossary entry, but the engine never writes it."})
-    for note, entry in debt.get("ZERO_DEFAULTS_IN_METRIC_WRITERS", []):
-        if len(entry) != 2:
-            continue
-        path, name = entry
-        lines = _lines_of(root, path)
-        fn = next((f for f in measure("\n".join(lines), False).functions if f.name == name and not f.is_test), None)
-        line = fn.line if fn else 1
-        if fn:
-            line = next((i for i in range(fn.line, fn.end_line + 1) if ZERO_DEFAULT.search(lines[i - 1])), fn.line)
-        out.append({"rule": "METRIC-ZERO", "path": path, "line": line, "symbol": name,
-                    "detail": note or f"`{name}` writes metrics and replaces a missing value with zero."})
     by_name = {c.name: c for c in crates}
-    for _, (name, *_rest) in debt.get("STAND_IN_CONFORMANCE", []):
-        crate = by_name.get(name)
-        if crate is None:
+    for spec, entries in lists:
+        if not spec.get("id"):
             continue
-        found = None
-        for path in rust_files:
-            if not path.startswith(crate.dir + "/"):
+        pattern = re.compile(spec["pattern"]) if spec.get("pattern") else None
+        locate = spec.get("locate", "function")
+        for note, entry in entries:
+            path, line, symbol, component = None, 1, entry[-1], None
+            if locate == "function" and len(entry) == 2:
+                path, symbol = entry
+                lines = _lines_of(root, path)
+                fn = next((f for f in measure("\n".join(lines), False).functions if f.name == symbol and not f.is_test), None)
+                if fn:
+                    line = next((i for i in range(fn.line, fn.end_line + 1)
+                                 if pattern and pattern.search(lines[i - 1])), fn.line)
+            elif locate == "text" and spec.get("in"):
+                path = spec["in"]
+                line = next((i for i, text in enumerate(_lines_of(root, path), 1) if f'"{entry[0]}"' in text), 1)
+            elif locate == "crate" and entry[0] in by_name:
+                crate = by_name[entry[0]]
+                component, symbol = crate.name, None
+                path = crate.dir + "/Cargo.toml"
+                for candidate in rust_files if pattern else []:
+                    if not candidate.startswith(crate.dir + "/"):
+                        continue
+                    lines = _lines_of(root, candidate)
+                    text = "\n".join(lines)
+                    if not pattern.search(text):
+                        continue
+                    fn = next((f for f in measure(text, True).functions
+                               if pattern.search("\n".join(lines[f.line - 1 : f.end_line]))), None)
+                    if fn:
+                        path, line, symbol = candidate, fn.line, fn.name
+                        break
+            if path is None:
                 continue
-            lines = _lines_of(root, path)
-            text = "\n".join(lines)
-            if not CLOSURE_HELPER.search(text):
-                continue
-            for f in measure(text, True).functions:
-                if CLOSURE_HELPER.search("\n".join(lines[f.line - 1 : f.end_line])):
-                    found = (path, f.line, f.name)
-                    break
-            if found:
-                break
-        path, line, symbol = found or (crate.dir + "/Cargo.toml", 1, None)
-        out.append({"rule": "METRIC-CONF", "path": path, "line": line, "symbol": symbol, "component": name,
-                    "detail": "The test hands the SDK's helper a closure that sleeps and sends frames itself, "
-                              "so it proves the helper, not this provider's measurement."})
+            detail = note or spec.get("detail", "").replace("{entry}", entry[0]).replace("{symbol}", symbol or "")
+            out.append({"rule": spec["id"], "path": path, "line": line, "symbol": symbol, "component": component,
+                        "detail": detail or f"Listed in `{spec.get('const')}` as not yet meeting the rule."})
     return out
 
 
@@ -277,7 +271,14 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
     hist = config.history
     churn_days = hist.get("churn_days", 90)
     coupling_days = hist.get("coupling_days", 180)
-    long_known = known_long_functions(root)
+    lists = read_debt_lists(config, root)
+    # What the repository's own rule tests already list, per built-in rule.
+    known: dict[str, set[tuple[str, ...]]] = defaultdict(set)
+    for spec, entries in lists:
+        if spec.get("marks"):
+            known[spec["marks"]].update(tuple(entry) for _, entry in entries)
+    names = {**RULE_NAMES, **{s["id"]: s.get("name", s["id"]) for s, _ in lists if s.get("id")}}
+    remediation = {**REMEDIATION, **{s["id"]: s.get("remediation", "") for s, _ in lists if s.get("id")}}
 
     # Files and functions.
     files: dict[str, dict] = {}
@@ -291,7 +292,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
         findings.append(
             {
                 "rule_id": rule,
-                "rule": RULE_NAMES[rule],
+                "rule": names[rule],
                 "file": path,
                 "line": line,
                 "symbol": symbol,
@@ -301,7 +302,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
                 "functionality": config.functionality_of(path),
                 "known_debt": known,
                 "detail": detail,  # what is wrong, for a rule that measures nothing
-                "remediation": REMEDIATION[rule],
+                "remediation": remediation[rule],
                 "example": None,  # docs/contributing/good-code.md does not exist yet
             }
         )
@@ -348,17 +349,19 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
             fn_params.append(f.params)
             if f.code_lines > th.get("function_lines", 100):
                 add_finding("LEN-FN", path, f.line, f.name, f.code_lines, th["function_lines"],
-                            crate.name, known=(path, f.name) in long_known)
+                            crate.name, known=(path, f.name) in known["LEN-FN"])
             if f.nesting > th.get("nesting", 6):
-                add_finding("NEST", path, f.line, f.name, f.nesting, th["nesting"], crate.name)
+                add_finding("NEST", path, f.line, f.name, f.nesting, th["nesting"], crate.name,
+                            known=(path, f.name) in known["NEST"])
             if f.params > th.get("params", 7):
-                add_finding("PARAMS", path, f.line, f.name, f.params, th["params"], crate.name)
+                add_finding("PARAMS", path, f.line, f.name, f.params, th["params"], crate.name,
+                            known=(path, f.name) in known["PARAMS"])
         if m.code_lines > th.get("file_lines", 800):
             add_finding("FILE-LEN", path, 1, None, m.code_lines, th["file_lines"], crate.name)
         if m.panicky:
             add_finding("PANIC", path, m.panicky[0], None, len(m.panicky), 0, crate.name)
 
-    for d in metric_debt(root, crates, rust_files):
+    for d in debt_findings(lists, root, crates, rust_files):
         owner = crate_of(d["path"], crates)
         add_finding(d["rule"], d["path"], d["line"], d["symbol"], 1, 0,
                     d.get("component") or (owner.name if owner else None), known=True, detail=d["detail"])
@@ -512,7 +515,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
                     f"`{worst['symbol']}` in {worst['file']} ({worst['measured']} lines).")
         elif own_findings:
             top = counts.most_common(1)[0]
-            hint = f"{RULE_NAMES[top[0]]}: {top[1]}; see the findings under Files."
+            hint = f"{names[top[0]]}: {top[1]}; see the findings under Files."
         elif prod_lines and test_lines[c.name] == 0:
             hint = "No test code found for this crate."
         else:
@@ -552,7 +555,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
         hot = sorted(own_files, key=lambda f: -f["relative_churn"])[:3]
         spread = sorted({f["component"] for f in own_files})
         if name == "unmapped":
-            hint = "Add these paths to scripts/code-health.toml so they are counted under a functionality."
+            hint = "Add these paths to a `[[functionality]]` in the configuration so they are counted under one."
         elif own_findings:
             per_k = round(1000 * len(own_findings) / max(prod_lines, 1), 1)
             hint = f"{per_k} findings per 1,000 code lines."
@@ -705,7 +708,7 @@ def render_markdown(report: dict, view: str = "all", top: int = 20, component: s
             for f in report["findings"] if keep(f)
         ]
         out += [f"### Findings ({len(rows)})", ""]
-        for rule in RULE_NAMES.values():
+        for rule in dict.fromkeys(f["rule"] for f in report["findings"]):
             own = sorted((r for r in rows if r[0] == rule), key=lambda r: -r[3])
             if own:
                 out += [f"**{rule}: {len(own)}**" + (f", top {top} shown" if len(own) > top else ""), "",
@@ -798,12 +801,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", type=Path, default=None,
                         help="the checkout to measure (default: the one holding this script), "
                         "such as a worktree of another branch")
-    parser.add_argument("--out", type=Path, default=OUT_DIR, help=f"where to write the report (default {OUT_DIR})")
+    parser.add_argument("--config", type=Path, default=None,
+                        help="the configuration to use (default: code-health.toml or scripts/code-health.toml "
+                        "in the measured repository; built-in defaults when it has none)")
+    parser.add_argument("--out", type=Path, default=None,
+                        help=f"where to write the report (default {OUT_DIR.as_posix()} in the measured repository)")
     args = parser.parse_args(argv)
-    out_dir = args.out.resolve()
     try:
-        config = load_config()
-        root = repo_root(args.repo) if args.repo else ROOT
+        root = repo_root(args.repo) if args.repo else default_root()
+        config = load_config(path=find_config(root, args.config))
+        out_dir = (args.out or root / OUT_DIR).resolve()
         crates = load_crates(config, root)
         if args.component and args.component not in {c.name for c in crates}:
             raise ToolError(f"no crate named {args.component}")
@@ -827,8 +834,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{t['components']} crates, {t['prod_files']} production files, {t['prod_lines']:,} code lines, "
               f"{t['functions']:,} functions")
         print(f"{t['findings']} findings ({t['known_debt']} known debt): "
-              + ", ".join(f"{RULE_NAMES[k]} {n}" for k, n in
-                          Counter(f["rule_id"] for f in report["findings"]).most_common()))
+              + ", ".join(f"{k} {n}" for k, n in Counter(f["rule"] for f in report["findings"]).most_common()))
         print(f"{len(report['interactions']['coupling'])} file pairs change together, {hidden} with no dependency; "
               f"{len(report['interactions']['cycles'])} module cycles")
         print(f"Report: {out_dir / 'report.md'}")

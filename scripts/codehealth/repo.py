@@ -10,8 +10,12 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+# The repository that holds this script: the default one to measure.
 ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "scripts" / "code-health.toml"
+# Where a repository keeps its configuration, first match wins. Everything
+# the tool knows about one project lives in that file; with none, the tool
+# measures any Rust workspace with its defaults.
+CONFIG_NAMES = ("code-health.toml", "scripts/code-health.toml", ".config/code-health.toml")
 
 # Seconds a `git` or `cargo` call may take before it is killed.
 TIMEOUT = 120
@@ -108,6 +112,9 @@ class Config:
     functionalities: list[tuple[str, list[re.Pattern[str]]]]
     rule_files: list[re.Pattern[str]]
     generated: list[re.Pattern[str]]
+    debt_lists: list[dict] = field(default_factory=list)
+    kind_dirs: list[str] = field(default_factory=list)
+    source: str = "built-in defaults"  # the file this was read from
 
     def functionality_of(self, path: str) -> str | None:
         for name, patterns in self.functionalities:
@@ -116,11 +123,24 @@ class Config:
         return None
 
 
-def load_config(text: str | None = None) -> Config:
+def find_config(root: Path, explicit: Path | None = None) -> Path | None:
+    """The configuration for the repository at `root`, or None to use defaults."""
+    if explicit is not None:
+        if not explicit.is_file():
+            raise ToolError(f"no configuration file at {explicit}")
+        return explicit
+    return next((root / name for name in CONFIG_NAMES if (root / name).is_file()), None)
+
+
+def load_config(text: str | None = None, path: Path | None = None) -> Config:
+    """Read a configuration from `text`, from `path`, or (with neither) the
+    defaults: no layers, no functionalities, no protected paths."""
     try:
-        raw = tomllib.loads(text if text is not None else CONFIG.read_text(encoding="utf-8"))
+        if text is None:
+            text = path.read_text(encoding="utf-8") if path else ""
+        raw = tomllib.loads(text)
     except (OSError, tomllib.TOMLDecodeError) as e:
-        raise ToolError(f"cannot read {CONFIG.name}: {e}") from e
+        raise ToolError(f"cannot read {path or 'the configuration'}: {e}") from e
     change = raw.get("change", {})
     return Config(
         raw=raw,
@@ -134,6 +154,9 @@ def load_config(text: str | None = None) -> Config:
         ],
         rule_files=[glob_regex(p) for p in change.get("rule_files", [])],
         generated=[glob_regex(p) for p in raw.get("generated", {}).get("paths", [])],
+        debt_lists=raw.get("debt_list", []),
+        kind_dirs=raw.get("workspace", {}).get("kind_dirs", []),
+        source=path.as_posix() if path else "built-in defaults",
     )
 
 
@@ -159,7 +182,8 @@ def load_crates(config: Config, root: Path = ROOT) -> list[Crate]:
                 external.add(d["name"])
         crate.external_deps = len(external)
         parts = crate.dir.split("/")
-        if parts[0] == "plugins" and len(parts) >= 3:
+        # A crate at `<kind_dir>/<kind>/<name>` is of that kind (`plugins/stt/whisper`).
+        if parts[0] in config.kind_dirs and len(parts) >= 3:
             crate.kind = parts[1]
         for layer in config.layers:
             dirs = [glob_regex(g) for g in layer.get("dirs", [])]
@@ -235,16 +259,13 @@ def head_info(root: Path = ROOT) -> dict:
 
 
 @lru_cache(maxsize=4)
-def known_long_functions(root: Path = ROOT) -> frozenset[tuple[str, str]]:
-    """The functions `workspace_rules.rs` already lists as too long."""
-    path = root / "voice-pipes-cli" / "tests" / "workspace_rules.rs"
+def default_root() -> Path:
+    """The repository to measure when none is named: the one the command is
+    run in, or failing that the one holding this script."""
     try:
-        text = path.read_text(encoding="utf-8")
-        block = text[text.index("const LONG_FUNCTIONS") :]
-        block = block[: block.index("];")]
-    except (OSError, ValueError):
-        return frozenset()
-    return frozenset(re.findall(r'\(\s*"([^"]+)",\s*"([^"]+)",?\s*\)', block))
+        return repo_root(Path.cwd())
+    except ToolError:
+        return ROOT
 
 
 def _rule_list(text: str, name: str) -> list[tuple[str, list[str]]]:
@@ -283,19 +304,21 @@ def _rule_list(text: str, name: str) -> list[tuple[str, list[str]]]:
     return entries
 
 
-def known_metric_debt(root: Path = ROOT) -> dict[str, list[tuple[str, list[str]]]]:
-    """What `workspace_rules.rs` lists as not yet meeting the metric rules:
-    descriptors nothing writes, functions that write a missing value as zero,
-    and providers whose conformance test hands the helper a stand-in closure."""
-    path = root / "voice-pipes-cli" / "tests" / "workspace_rules.rs"
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return {}
-    doc = {}
-    for name in ("UNWRITTEN_DESCRIPTORS", "ZERO_DEFAULTS_IN_METRIC_WRITERS", "STAND_IN_CONFORMANCE"):
-        doc[name] = _rule_list(text, name)
-    return doc
+def read_debt_lists(config: Config, root: Path = ROOT) -> list[tuple[dict, list[tuple[str, list[str]]]]]:
+    """Each `[[debt_list]]` of the configuration with its entries: a
+    shrink-only list a repository's own rule tests keep in a Rust file, of
+    what does not yet meet a rule. A list that cannot be read is empty."""
+    out = []
+    texts: dict[str, str] = {}
+    for spec in config.debt_lists:
+        file = spec.get("file", "")
+        if file not in texts:
+            try:
+                texts[file] = (root / file).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                texts[file] = ""
+        out.append((spec, _rule_list(texts[file], spec.get("const", ""))))
+    return out
 
 
 def change_size(files: dict[str, tuple[int, int]], crates: list[Crate], config: Config | None = None) -> dict:

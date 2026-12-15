@@ -1,0 +1,61 @@
+# Code health and change check
+
+Two commands for a Rust repository, in plain Python 3.11+ with no packages
+to install. They read the sources, `git` and `cargo metadata`; they build
+nothing and send nothing anywhere.
+
+| Command | Answers |
+|---|---|
+| `code-health.py` | What state is the code in? Long functions, deep nesting, large files, files that change often or together, module cycles, and what the repository's own rule tests list as debt. Writes `target/code-health/report.md`, `report.json` and, with `--open`, an interactive page. |
+| `change-check.py` | What does this change do, and does it need a person? Size against the repository's own history, formatting-only edits, weakened tests, new suppressions and dependencies, edited rule files, what it adds to the architecture, protected components, and how much existing code it reworks. Exit code 0 pass, 1 fix, 2 ask a human, 3 the tool failed. |
+
+## Using it on another repository
+
+The scripts hold no project names or paths. Run them inside any Rust
+workspace, or point them at one:
+
+```bash
+py -3 scripts/code-health.py --repo /path/to/checkout --open
+py -3 scripts/change-check.py --repo /path/to/checkout --base origin/main
+```
+
+With no configuration they use their defaults: every limit on change size
+is a percentile of that repository's own recent commits, and the rules
+that are new (`ARCH-*`, `ADR-001`) only report.
+
+To teach the tool about a project, add `code-health.toml` (at the root, in
+`scripts/` or in `.config/`), or pass `--config`. Everything
+project-specific goes there:
+
+| Section | Says |
+|---|---|
+| `[thresholds]` | Function length, file length, nesting and parameter limits. |
+| `[history]` | The windows for churn and coupling, and their cut-offs. |
+| `[generated]` | Paths nobody writes by hand, left out of every measure. |
+| `[workspace]` | `kind_dirs`: directories whose crates are grouped by kind. |
+| `[[layers]]` | The architecture's layers and the crates in each, for the map. |
+| `[[functionality]]` | What each part of the tree is for, by path. |
+| `[[debt_list]]` | Shrink-only lists your rule tests keep in a Rust file. An entry is shown as known debt, at the line it is about. |
+| `[change]` | Size limits, protected lints, rule files, realtime paths, decision records, `report_only`. |
+| `[change.refactoring]` | How much existing code a change may rework before it must be justified. |
+| `[[change.protected]]` | Components that change only for a stated reason. |
+
+`scripts/code-health.toml` in this repository is a worked example.
+
+## Reasons
+
+The author of a change states the task and why each part was needed, in
+`target/code-health/change-notes.toml` while the work is uncommitted and as
+`Why <path> [RULE-ID]: <reason>` lines in the commit message afterwards.
+The reason is printed beside the finding it answers. It never clears a
+question to a person; it does settle the two findings that only ask for a
+reason (a protected component, reworked code).
+
+## Adding a rule
+
+A new rule starts in `report_only`. Run `change-check.py --replay 100` to
+see how often it would have fired on the last hundred commits, and promote
+it once it fires rarely and is right when it does. A question that comes up
+on a third of changes gets approved unread.
+
+Tests: `py -3 -m unittest discover -s scripts/codehealth/tests -t scripts`.

@@ -208,6 +208,101 @@ class Repo(unittest.TestCase):
         with self.assertRaises(ToolError):
             self.with_notes('[[note]]\npath = "engine"\n')
 
+    # ── Architecture, protected components and reworked code ─
+
+    GOVERNED = CONFIG + (
+        'realtime_paths = ["engine/src/audio/**"]\n'
+        'decision_records = ["docs/decisions/**"]\n'
+        "[change.refactoring]\nsmall_lines = 2\nsmall_files = 3\nlarge_lines = 300\nlarge_files = 10\n"
+        '[[change.protected]]\nname = "Wire protocol"\npaths = ["engine/src/transport/**"]\n'
+    )
+
+    def governed(self, notes: str = "", extra: str = ""):
+        config = load_config(self.GOVERNED.replace("[change]\n", "[change]\n" + extra))
+        change = read_change(self.root, False, None, None)
+        task, stated = None, []
+        if notes:
+            notes_dir = tempfile.TemporaryDirectory()
+            self.addCleanup(notes_dir.cleanup)
+            file = Path(notes_dir.name) / "change-notes.toml"
+            file.write_text(notes, encoding="utf-8")
+            task, stated = read_notes(change, file)
+        return check(change, config, CRATES, [], ROOMY, task=task, notes=stated)
+
+    def actions(self, report) -> dict[str, str]:
+        return {f["rule_id"]: f["action"] for f in report["findings"]}
+
+    def test_what_a_change_adds_to_the_architecture_is_counted_and_flagged(self):
+        self.write("engine/src/audio/mixer.rs", (
+            "pub fn start() -> Result<(), String> {\n"
+            "    let state: Arc<Mutex<u8>> = Arc::new(Mutex::new(0));\n"
+            "    let (tx, rx) = mpsc::unbounded_channel::<u8>();\n"
+            "    tokio::spawn(async move { drop(rx) });\n"
+            "    let handle = tokio::spawn(async move { drop(tx) });\n"
+            "    // tokio::spawn(in_a_comment());\n"
+            "    Ok(())\n}\n"
+        ))
+        report = self.governed(extra="report_only = []\n")
+        self.assertEqual(report["architecture"],
+                         {"queues": 1, "tasks": 2, "locks": 1, "shared_state": 1, "root_tokens": 0})
+        actions = self.actions(report)
+        self.assertEqual(actions["ARCH-001"], "ask_human")
+        self.assertEqual(actions["ARCH-002"], "ask_human")
+        self.assertEqual(actions["ARCH-003"], "ask_human", "a lock in a realtime path")
+        on_trial = self.actions(check(read_change(self.root, False, None, None), self.config, CRATES, [], ROOMY))
+        self.assertEqual(on_trial["ARCH-001"], "note", "with no `report_only` configured the new rules only report")
+        self.assertEqual(actions["ARCH-004"], "fix")
+        self.assertEqual(actions["ARCH-005"], "fix")
+        self.assertEqual(sum(1 for f in report["findings"] if f["rule_id"] == "ARCH-002"), 1, "the kept handle is not dropped")
+        self.assertEqual(report["refactoring"]["score"], 0, "it only adds")
+
+    def test_a_rule_on_trial_reports_and_blocks_nothing(self):
+        self.write("engine/src/audio/mixer.rs", "pub fn start() {\n    let s: Arc<Mutex<u8>> = make();\n}\n")
+        self.write("engine/src/audio/tests/mixer.rs", "#[test]\nfn starts() {\n    assert_eq!(1, 1);\n}\n")
+        self.assertEqual(self.governed(extra="report_only = []\n")["exit_code"], 2)
+        report = self.governed(extra='report_only = ["ARCH-001"]\n')
+        found = next(f for f in report["findings"] if f["rule_id"] == "ARCH-001")
+        self.assertEqual(found["action"], "note")
+        self.assertIn("on trial", found["message"])
+        self.assertEqual(report["exit_code"], 0)
+
+    def test_moving_a_task_is_not_adding_one(self):
+        self.write("engine/src/audio/gain.rs", BASE["engine/src/audio/gain.rs"] + "pub fn run() {\n    tokio::spawn(work());\n}\n")
+        git(self.root, "commit", "-qam", "spawn")
+        self.write("engine/src/audio/gain.rs", BASE["engine/src/audio/gain.rs"] + "pub fn run() {\n    let x = 1;\n    tokio::spawn(work());\n}\n")
+        report = self.governed()
+        self.assertNotIn("ARCH-002", self.actions(report))
+
+    def test_a_protected_component_needs_a_stated_reason(self):
+        self.write("engine/src/transport/wire.rs", "pub fn encode(x: u8) -> u8 {\n    x + 1\n}\n")
+        self.assertEqual(self.actions(self.governed())["PROTECT-001"], "fix")
+        stated = self.governed('[[note]]\npath = "engine/src/transport"\nwhy = "Frames were off by one."\n')
+        found = next(f for f in stated["findings"] if f["rule_id"] == "PROTECT-001")
+        self.assertEqual(found["action"], "note")
+        self.assertEqual(found["reason"], "Frames were off by one.")
+        self.assertEqual(stated["protected"], {"Wire protocol": ["engine/src/transport/wire.rs"]})
+
+    def test_a_new_file_in_a_protected_component_is_not_a_change_to_it(self):
+        self.write("engine/src/transport/extra.rs", "pub fn more() -> u8 {\n    1\n}\n")
+        self.assertNotIn("PROTECT-001", self.actions(self.governed()))
+
+    def test_reworking_existing_code_needs_a_task_and_a_reason_per_file(self):
+        self.write("engine/src/audio/gain.rs", "pub fn gain(x: i16) -> i16 {\n    x * 2\n}\n\npub fn mute() -> i16 {\n    1\n}\n// end\n")
+        report = self.governed()
+        self.assertEqual(report["refactoring"]["score"], 1)
+        self.write("engine/src/audio/gain.rs", "pub fn gain(y: i16) -> i16 {\n    y * 2\n}\n\npub fn mute() -> i16 {\n    1\n}\n")
+        report = self.governed()
+        self.assertEqual(report["refactoring"]["score"], 2)
+        self.assertEqual(self.actions(report)["REFACTOR-001"], "fix")
+        stated = self.governed('task = "Double the gain"\n[[note]]\npath = "engine/src/audio/gain.rs"\nwhy = "Gain was a no-op."\n')
+        self.assertEqual(self.actions(stated)["REFACTOR-001"], "note")
+
+    def test_breaking_a_protected_components_public_item_asks_for_a_decision_record(self):
+        self.write("engine/src/transport/wire.rs", "pub fn encode_frame(x: u8) -> u8 {\n    x\n}\n")
+        self.assertEqual(self.actions(self.governed(extra="report_only = []\n"))["ADR-001"], "ask_human")
+        self.write("docs/decisions/wire-frames.md", "# Frames\n")
+        self.assertNotIn("ADR-001", self.actions(self.governed()))
+
     def test_a_changed_signature_under_the_same_name_does_not(self):
         self.write("engine/src/audio/gain.rs", BASE["engine/src/audio/gain.rs"].replace("pub fn mute() -> i16", "pub fn mute() -> i32"))
         self.assertNotIn("SCOPE-003", self.rules())

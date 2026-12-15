@@ -28,6 +28,8 @@ from .repo import (
     glob_regex,
     history,
     kind_of,
+    default_root,
+    find_config,
     load_config,
     load_crates,
     matches,
@@ -52,7 +54,68 @@ RULES = {
     "SUPPRESS-001": "New lint suppression or ignored test",
     "DEP-001": "New dependency",
     "RULE-EDIT-001": "Rule file edited",
+    "ARCH-001": "New shared mutable state",
+    "ARCH-002": "New task whose handle is dropped",
+    "ARCH-003": "New lock or root cancellation token",
+    "ARCH-004": "New unbounded queue",
+    "ARCH-005": "New error that is only a string",
+    "PROTECT-001": "Protected component changed",
+    "REFACTOR-001": "Existing code reworked",
+    "ADR-001": "Architectural change with no decision record",
 }
+
+# What a change adds to the architecture: one pattern per question a reviewer asks.
+ARCH_PATTERNS = {
+    "queues": re.compile(r"\b(?:mpsc|broadcast|watch|oneshot|flume|crossbeam_channel)::(?:sync_)?(?:channel|bounded|unbounded\w*)\b"
+                         r"|\bunbounded_channel\b"),
+    "tasks": re.compile(r"\b(?:tokio::|task::|thread::)?spawn(?:_blocking|_local)?\s*\("),
+    "dropped_tasks": re.compile(r"^\s*(?:let\s+_\s*=\s*)?(?:tokio::)?(?:task::)?spawn\s*\("),
+    "locks": re.compile(r"\b(?:Mutex|RwLock)::new\s*\("),
+    "shared_state": re.compile(r"\bArc<\s*(?:\w+::)*(?:Mutex|RwLock)<"),
+    "root_tokens": re.compile(r"\bCancellationToken::new\s*\("),
+    "unbounded_queues": re.compile(r"\bunbounded_channel\b|::unbounded\s*\("),
+    "string_errors": re.compile(r"\bErr\(\s*\"|\bResult<[^;{}]*,\s*(?:String|&(?:'static\s+)?str)\s*>"),
+}
+ARCH_LABELS = {
+    "queues": "queue", "tasks": "task", "locks": "lock", "shared_state": "shared mutable state",
+    "root_tokens": "root cancellation token",
+}
+# Rules that report without blocking unless the configuration's `report_only`
+# says otherwise: a rule earns the right to stop someone by being measured first.
+ON_TRIAL = ["ARCH-001", "ARCH-002", "ARCH-003", "ARCH-005", "ADR-001"]
+REFACTORING = {0: "new code only", 1: "small local modification", 2: "moderate redesign", 3: "architectural redesign"}
+
+
+def architecture_added(f: FileChange) -> dict[str, list[int]]:
+    """The lines where `f` adds each kind of concurrency structure, net of
+    what it removes: moving a queue is not adding one."""
+    out: dict[str, list[int]] = {}
+    for kind, pattern in ARCH_PATTERNS.items():
+        # A string literal is where `Err("..")` shows, so that one reads the raw line.
+        show = (lambda line: line) if kind == "string_errors" else mask
+        added = [n for n, line in f.added if not _is_comment(line) and pattern.search(show(line))]
+        removed = sum(1 for _, line in f.removed if not _is_comment(line) and pattern.search(show(line)))
+        if len(added) > removed:
+            out[kind] = added[: len(added) - removed]
+    return out
+
+
+def refactoring_score(prod: list[FileChange], breaks_public: bool, config: Config) -> tuple[int, dict]:
+    """How much existing production code a change reworks, from 0 (it only
+    adds) to 3 (it redesigns). Counted from removed lines: a line replaced or
+    deleted is existing code somebody already reviewed."""
+    limits = {"small_lines": 40, "small_files": 3, "large_lines": 300, "large_files": 10,
+              **config.change.get("refactoring", {})}
+    reworked = [f for f in prod if f.removed and f.status != "A"]
+    lines = sum(len(f.removed) for f in reworked)
+    measured = {"reworked_lines": lines, "reworked_files": len(reworked)}
+    if not reworked:
+        return 0, measured
+    if lines > limits["large_lines"] or len(reworked) > limits["large_files"] or (breaks_public and lines > limits["small_lines"]):
+        return 3, measured
+    if lines > limits["small_lines"] or len(reworked) > limits["small_files"]:
+        return 2, measured
+    return 1, measured
 
 _ASSERT = re.compile(
     r"\b(?:debug_)?assert(?:_\w+)?!|\bprop_assert\w*!|\bpanic!|\bunreachable!"
@@ -452,6 +515,12 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
 
     def add(rule: str, action: str, file: str | None, line: int | None, message: str,
             remediation: str, measured=None, limit=None) -> None:
+        # A rule on trial reports what it sees and blocks nothing, until its
+        # hit rate on real changes shows it is worth a person's attention.
+        on_trial = rule in config.change.get("report_only", ON_TRIAL) and action != NOTE
+        if on_trial:
+            message += f" (Report only: this rule is on trial and would otherwise {'ask a human' if action == ASK else 'ask for a fix'}.)"
+            action = NOTE
         findings.append({
             "rule_id": rule, "rule": RULES[rule], "action": action, "file": file, "line": line,
             "measured": measured, "limit": limit, "message": message, "remediation": remediation,
@@ -734,6 +803,76 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
                 add("RULE-EDIT-001", ASK, f.path, None, "The workspace lint table was edited.",
                     "Ask before changing a lint level.")
 
+    # The architectural diff: what the change adds that a reviewer has to hold in mind.
+    realtime = [glob_regex(g) for g in config.change.get("realtime_paths", [])]
+    architecture: Counter[str] = Counter()
+    for f in prod:
+        added = architecture_added(f)
+        for kind in ARCH_LABELS:
+            architecture[kind] += len(added.get(kind, []))
+        in_realtime = any(p.match(f.path) for p in realtime)
+        for n in added.get("shared_state", []):
+            add("ARCH-001", ASK, f.path, n, "A new `Arc<Mutex<..>>` or `Arc<RwLock<..>>`: state several tasks can change.",
+                "Say who owns the state and why a channel or handing the value over will not do; ask before keeping it.")
+        for n in added.get("dropped_tasks", []):
+            add("ARCH-002", ASK, f.path, n, "A task is spawned and its handle dropped, so nothing can stop it or see it fail.",
+                "Keep the `JoinHandle` (or use a `JoinSet`) with an owner that cancels and awaits it on shutdown.")
+        for n in added.get("locks", []):
+            add("ARCH-003", ASK if in_realtime else NOTE, f.path, n,
+                "A new lock" + (" in a realtime path." if in_realtime else "."),
+                "On a latency-critical path prefer a channel, ownership transfer or an atomic; "
+                "say why the lock cannot stall the path.")
+        for n in added.get("root_tokens", []):
+            add("ARCH-003", NOTE, f.path, n, "A new root `CancellationToken`, not a child of an existing one.",
+                "Derive it with `child_token()` from the session's or the caller's token unless this is the top of a tree.")
+        for n in added.get("unbounded_queues", []):
+            add("ARCH-004", FIX, f.path, n, "A new queue with no bound.",
+                "Use `mpsc::channel(n)` and decide what the producer does when it is full.")
+        for n in added.get("string_errors", []):
+            add("ARCH-005", FIX, f.path, n, "A new error that is only a string.",
+                "Return a variant of the crate's error type that carries what a reader needs to diagnose it.")
+
+    # Protected components: correct, load-bearing code that changes only for a stated reason.
+    protected_touched: dict[str, list[str]] = defaultdict(list)
+    for entry in config.change.get("protected", []):
+        patterns = [glob_regex(g) for g in entry.get("paths", [])]
+        for f in prod:
+            if f.status != "A" and any(p.match(f.path) for p in patterns):
+                protected_touched[entry["name"]].append(f.path)
+                stated = any(n.covers(f.path) for n in notes)
+                add("PROTECT-001", NOTE if stated else FIX, f.path, None,
+                    f"`{entry['name']}` is a protected component" + ("." if stated else ", and no reason is stated for changing it."),
+                    "State why the task needs this file changed and why a smaller change will not do.")
+
+    # How much existing code is reworked, and whether that was explained.
+    breaks_public = any(x["rule_id"] == "SCOPE-003" for x in findings)
+    score, reworked = refactoring_score(prod, breaks_public, config)
+    if score >= 2:
+        unexplained = [f.path for f in prod if f.removed and f.status != "A" and not any(n.covers(f.path) for n in notes)]
+        if unexplained or not task:
+            add("REFACTOR-001", FIX, None, None,
+                f"Refactoring score {score} ({REFACTORING[score]}): {reworked['reworked_lines']} existing lines reworked in "
+                f"{reworked['reworked_files']} files, {len(unexplained)} of them with no stated reason"
+                + ("" if task else ", and no task stated") + ".",
+                "State the task, and for each reworked file why the current code is insufficient and why a smaller change cannot solve it.",
+                measured=score, limit=1)
+        else:
+            add("REFACTOR-001", NOTE, None, None,
+                f"Refactoring score {score} ({REFACTORING[score]}): {reworked['reworked_lines']} existing lines reworked in "
+                f"{reworked['reworked_files']} files, each with a stated reason.",
+                "Read the reasons; feature work and refactoring belong in separate changes.", measured=score, limit=1)
+    # A public item of a protected component removed, renamed or moved is a
+    # decision about the architecture, and decisions are written down.
+    decisions = [glob_regex(g) for g in config.change.get("decision_records", [])]
+    protected_files = {p for paths in protected_touched.values() for p in paths}
+    broken = sorted({x["file"] for x in findings if x["rule_id"] == "SCOPE-003" and x["file"] in protected_files})
+    if decisions and broken and not any(p.match(f.path) for f in change.files for p in decisions):
+        add("ADR-001", ASK, broken[0], None,
+            f"A public item of a protected component was removed, renamed or moved in {len(broken)} file(s), "
+            "and the change adds or updates no decision record.",
+            f"Write the decision (context, choice, consequences) under {config.change['decision_records'][0].split('*')[0]} "
+            "in the same change, or ask whether one is needed.")
+
     for f in findings:
         f["reason"] = reason_for(notes, f["file"], f["rule_id"])
     changed_paths = [f.path for f in change.files]
@@ -781,6 +920,9 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
         "exit_code": exit_code,
         "summary": {**size, "ask_human": asks, "fixable": fixes, "notes": len(findings) - asks - fixes,
                     "unexplained": sum(1 for f in findings if f["action"] in (ASK, FIX) and not f["reason"])},
+        "refactoring": {"score": score, "label": REFACTORING[score], **reworked},
+        "architecture": {kind: architecture[kind] for kind in ARCH_LABELS},
+        "protected": {name: sorted(paths) for name, paths in protected_touched.items()},
         "task": task,
         "stated_reasons": [{"path": n.path, "rule": n.rule, "why": n.why, "source": n.source,
                             "matches_the_change": n not in unused} for n in notes],
@@ -816,6 +958,14 @@ def render_text(report: dict) -> str:
     ]
     if report.get("task"):
         out.append(f"  Task: {report['task']}")
+    if "refactoring" in report:
+        r = report["refactoring"]
+        added = [f"{n} {ARCH_LABELS[k]}{'s' if n != 1 and not ARCH_LABELS[k].endswith('state') else ''}"
+                 for k, n in report["architecture"].items() if n]
+        out.append(f"  Refactoring score {r['score']} ({r['label']}): {r['reworked_lines']} existing lines reworked in "
+                   f"{r['reworked_files']} files. Adds: " + (", ".join(added) or "no queue, task, lock or shared state") + ".")
+        for name, paths in report["protected"].items():
+            out.append(f"  Protected component touched: {name} ({len(paths)} file(s))")
     for c in report["components"]:
         why = {True: "", False: "  [outside the declared scope]", None: "  [no reason stated yet]"}[c["explained"]]
         out.append(f"  {c['name']}: {len(c['files'])} file(s), {c['prod_lines']} production line(s){why}")
@@ -849,7 +999,7 @@ def render_text(report: dict) -> str:
                 + ", ".join(n["path"] for n in stale)]
     if s.get("unexplained"):
         out += ["", f"{s['unexplained']} finding(s) have no stated reason. Write why each change was needed in "
-                f"{NOTES_FILE} (AGENTS.md section 6), or as `Why <path>: <reason>` lines in the commit message, "
+                f"{NOTES_FILE}, or as `Why <path>: <reason>` lines in the commit message, "
                 "so the reviewer reads your reason next to the finding."]
     out += ["", {"PASS": "PASS", "FIX": "FIX: fix the findings above and run again.",
                  "ASK_HUMAN": "ASK_HUMAN: stop and ask before going further."}[report["status"]]]
@@ -922,12 +1072,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--format", choices=["text", "json", "mermaid"], default="text",
                         help="mermaid draws the touched crates, for a pull request description")
     parser.add_argument("--out", type=Path, help="also write the JSON report to this file")
+    parser.add_argument("--config", type=Path, default=None,
+                        help="the configuration to use (default: code-health.toml or scripts/code-health.toml "
+                        "in the checked repository; built-in defaults when it has none)")
     parser.add_argument("--notes", type=Path, default=None,
                         help=f"the author's reasons for the change (default: {NOTES_FILE} for uncommitted work)")
     args = parser.parse_args(argv)
     try:
-        config = load_config()
-        root = repo_root(args.repo) if args.repo else ROOT
+        root = repo_root(args.repo) if args.repo else default_root()
+        config = load_config(path=find_config(root, args.config))
         known = {name for name, _ in config.functionalities} | {"unmapped"}
         for name in args.scope:
             if name not in known:

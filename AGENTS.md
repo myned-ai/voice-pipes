@@ -162,46 +162,39 @@ When implementing a new AI model provider (e.g. STT, TTS, or LLM):
 
 ## 6. Before You Say You Are Done
 
-Two scripts measure the code and your change. Both are plain Python 3 and read only the sources and `git`.
+Existing correct code stays as it is. Prefer, in this order: extend it, change it locally, refactor, rewrite. Feature work and refactoring are separate changes. The rules and their reasons are in [docs/contributing/engineering-rules.md](docs/contributing/engineering-rules.md); read the section for what you touch.
 
-```bash
-# What you changed, against the size of a normal change here and the rules below
-py -3 scripts/change-check.py                  # uncommitted work (add --staged, --base main or --commit <sha>)
-py -3 scripts/change-check.py --scope "Speech to text"   # name the area the task is about; anything outside it is flagged
-
-# The state of the code you are about to touch: long functions, deep nesting, files that change together
-py -3 scripts/code-health.py --component voice-pipes-sdk
-```
-
-Run the change check before you report a task as finished, and act on its exit code:
-
-| Exit | Meaning | What you do |
-|---|---|---|
-| `0` | Pass | Carry on. |
-| `1` | Fix | Fix what it lists (formatting-only edits, renames nobody asked for, a new test that asserts nothing). |
-| `2` | Ask a human | Stop. Put each question to the person with the file and your reason. Do not answer it yourself. |
-| `3` | The tool failed | Say so. Do not treat it as a pass. |
-
-It asks a human when a change: is larger than nine in ten past changes (files, crates or lines); touches an area outside the stated scope; removes or weakens an existing test assertion; adds `#[allow]` for a protected lint or without a reason; adds a dependency; or edits a rule, a threshold or an allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/code-health.toml`, this file). Never edit those to make a finding go away. The smallest change that does the task is the right one: no drive-by refactors, renames or reformatting.
-
-**Say why.** Before you run the check, write down what you were asked and why each part of the change was needed, in `target/code-health/change-notes.toml` (git-ignored; start it afresh for each task):
+**1. Say why.** Write the task and the reason for each part of the change in `target/code-health/change-notes.toml` (git-ignored; start it afresh for each task). Give the cause, not the edit:
 
 ```toml
 task = "Reject a Twilio webhook whose signature covers a different URL"
 
 [[note]]
-path = "plugins/transport/twilio/src/lib.rs"   # a file, a directory, a glob, or "*" for the whole change
-why = "The signature check compared the configured URL, not the one the request arrived on."
-
-[[note]]
-path = "plugins/transport/twilio/src/crypto.rs"
+path = "plugins/transport/twilio/src/lib.rs"   # a file, a directory, a glob, or "*"
 rule = "TEST-EDIT-001"                          # optional: answers one finding
-why = "The three HMAC vector tests moved to tests/crypto.rs unchanged; none was dropped."
+why = "The signature check compared the configured URL, not the one the request arrived on."
 ```
 
-The check prints your reason beside the finding it answers, and the reviewer reads it there. A reason explains a finding; it never clears one, so `2` still means ask. Write the cause, not the edit ("the old name collided with the SDK's", not "renamed the function"). When you commit, carry the reasons into the message body as `Why <path> [RULE-ID]: <reason>` lines, one per line, so they stay with the change.
+When you commit, carry the reasons into the message body as `Why <path> [RULE-ID]: <reason>` lines.
 
-To have Claude Code run it by itself when it is about to stop, add this to `.claude/settings.json` (the folder is git-ignored, so each checkout opts in):
+**2. Run the check** and act on its exit code. Each finding says what to do.
+
+```bash
+py -3 scripts/change-check.py                   # uncommitted work; or --staged, --base main, --commit <sha>
+py -3 scripts/change-check.py --scope "Speech to text"   # the area the task is about
+py -3 scripts/code-health.py --component voice-pipes-sdk # the state of the code you are about to touch
+```
+
+| Exit | Meaning | What you do |
+|---|---|---|
+| `0` | Pass | Carry on. |
+| `1` | Fix | Fix what it lists, or state the missing reason (a protected component or reworked code with none). |
+| `2` | Ask a human | Stop. Put each question to the person with the file and your reason. Do not answer it yourself. |
+| `3` | The tool failed | Say so. Do not treat it as a pass. |
+
+A reason is shown to the reviewer beside its finding; it never clears a question. Never edit a rule, threshold or allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/code-health.toml`, this file) to make a finding go away.
+
+Claude Code runs the check by itself before it stops when `.claude/settings.json` (git-ignored, so each checkout opts in) holds:
 
 ```json
 { "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "py -3 scripts/agent-stop-check.py", "timeout": 150 } ] } ] } }
