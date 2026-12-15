@@ -11,6 +11,11 @@
 //! (2.6 GB, gitignored) and are skipped when they are absent, so the rest
 //! of the suite runs anywhere.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test helper that cannot set up its fixture fails the test by panicking"
+)]
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

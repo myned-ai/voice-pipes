@@ -221,6 +221,10 @@ pub fn log_mel_spectrogram_opts(
 /// there. Frame for frame, the result equals the whole-utterance
 /// spectrogram at the same centres, which is what lets a stream feed the
 /// encoder exactly what an offline pass would.
+///
+/// # Panics
+///
+/// Panics when `left` is neither 0 nor more than `n_fft / 2`.
 pub fn utterance_log_mel(
     raw: &[f32],
     left: usize,

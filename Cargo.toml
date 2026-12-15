@@ -192,11 +192,26 @@ unnecessary_safety_comment = "warn"
 unnecessary_safety_doc = "warn"
 unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
+# Held at zero: none of these fires anywhere today, and each stops the first
+# one from arriving. `unwrap` on a value that can be absent is the largest
+# single cause of panics in safe Rust; outside tests, say why with
+# `expect("reason")` or return the error. The rest are debug leftovers
+# (`dbg!`, `todo!`, `unimplemented!`), ways out of the process or of `Drop`
+# (`exit`, `mem::forget`), and a function that returns `Result` yet panics.
+dbg_macro = "warn"
+exit = "warn"
+get_unwrap = "warn"
+mem_forget = "warn"
+panic_in_result_fn = "warn"
+rc_mutex = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_in_result = "warn"
+unwrap_used = "warn"
 # structured logging — permit format-like args in tracing macros
 literal_string_with_formatting_args = "allow"
 # opt-outs for this codebase
 missing_errors_doc = "allow"
-missing_panics_doc = "allow"
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
 multiple_crate_versions = "allow"

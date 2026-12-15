@@ -4,6 +4,11 @@
 //! `OpenAI` `/v1/chat/completions` endpoint, testing both
 //! streaming (SSE) and non-streaming paths.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test helper that cannot set up its fixture fails the test by panicking"
+)]
+
 use std::fmt::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

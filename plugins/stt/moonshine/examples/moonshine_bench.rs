@@ -12,6 +12,11 @@
 //!
 //! Run from the `voice-pipes/` dir so `models/moonshine` resolves.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "a developer tool run by hand: a bad argument or file stops it with the panic message"
+)]
+
 use std::time::Instant;
 
 use voice_pipes_sdk::{AudioFrame, BuildContext, SttConfig};

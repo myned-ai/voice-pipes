@@ -20,6 +20,11 @@ const FINAL_TIMEOUT: Duration = Duration::from_secs(5);
 ///
 /// `utterance` builds the audio of one utterance; the last chunk it returns
 /// is sent with `is_last = true`.
+///
+/// # Panics
+///
+/// Panics when the provider does not meet the contract: that is how the
+/// calling test fails.
 pub async fn two_utterances_on_one_stream<F, Fut>(run: F, utterance: fn() -> Vec<Vec<i16>>)
 where
     F: FnOnce(
@@ -81,6 +86,11 @@ where
 /// that drains its queue must stop at `is_last`, or the second utterance's
 /// audio is decoded as part of the first. `finals` is how long to wait for
 /// both, which a local model on a debug build needs to be generous.
+///
+/// # Panics
+///
+/// Panics when the provider does not meet the contract: that is how the
+/// calling test fails.
 pub async fn back_to_back_utterances_stay_apart<F, Fut>(
     run: F,
     utterance: fn() -> Vec<Vec<i16>>,

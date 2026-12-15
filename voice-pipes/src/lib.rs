@@ -13,6 +13,15 @@
         reason = "a panic in the engine takes a caller's session with it"
     )
 )]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unimplemented,
+        clippy::panic_in_result_fn,
+        clippy::get_unwrap,
+        reason = "test fakes leave unused trait methods unimplemented, and a test fails by panicking"
+    )
+)]
 
 pub mod agent;
 pub mod api;

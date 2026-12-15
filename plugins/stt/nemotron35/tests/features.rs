@@ -7,6 +7,11 @@
 //! matters): a `u32` frame count, a `u32` mel count, then little-endian f32
 //! row-major. Regenerate with the reference engine if the fixtures change.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test helper that cannot set up its fixture fails the test by panicking"
+)]
+
 use voice_pipes_stt_nemotron35::features::{LogMelExtractor, N_MELS};
 
 fn fixture_pcm(name: &str) -> Vec<f32> {

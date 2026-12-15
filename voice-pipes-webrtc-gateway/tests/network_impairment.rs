@@ -8,6 +8,10 @@
 //! 4. Bidirectional uplink Opus RTP → `/ws` PCM survival under loss & jitter.
 
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test helper that cannot set up its fixture fails the test by panicking"
+)]
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;

@@ -6,6 +6,11 @@
 //! The model-backed tests are skipped without the export under
 //! `voice-pipes/models/nemotron-3.5`.
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test helper that cannot set up its fixture fails the test by panicking"
+)]
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
