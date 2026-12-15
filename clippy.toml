@@ -1,3 +1,9 @@
+# Tests may unwrap and panic: a failed test is the report. The workspace
+# lint table holds production code to `unwrap_used` and its neighbours.
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
 # Network clients are built in one place, `voice-pipes-net`, so every provider
 # gets the same TLS stack, timeouts and redirect policy, and none can loosen
 # them. A caller with a real reason to differ (a public model download that

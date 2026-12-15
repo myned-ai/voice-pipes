@@ -37,6 +37,10 @@ impl SttProviderRegistry {
     }
 
     /// Get the currently active provider.
+    ///
+    /// # Panics
+    ///
+    /// Only on a bug in the registry: `active` always names a registered provider.
     #[expect(
         clippy::expect_used,
         reason = "`active` is only ever set to a name that was just registered"

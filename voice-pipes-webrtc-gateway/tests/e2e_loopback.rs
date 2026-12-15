@@ -1,6 +1,10 @@
 //! End-to-end WebRTC (DTLS-SRTP + `DataChannel`) <-> mock `/ws` loopback test.
 
 #![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    reason = "a test helper that cannot set up its fixture fails the test by panicking"
+)]
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};

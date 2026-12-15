@@ -17,6 +17,11 @@
 //! $env:NEMOTRON_NORMALIZED_MEL = "1" # legacy normalized+padded path (uses mel.onnx if present)
 //! ```
 
+#![allow(
+    clippy::unwrap_used,
+    reason = "a developer tool run by hand: a bad argument or file stops it with the panic message"
+)]
+
 use std::env;
 use std::path::Path;
 

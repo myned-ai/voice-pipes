@@ -16,6 +16,13 @@
     clippy::wildcard_imports,
     reason = "the runner is split into files that share one import list through `use super::*` by design"
 )]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unimplemented,
+        reason = "test fakes leave unused trait methods unimplemented"
+    )
+)]
 
 pub mod audio_perturb;
 pub mod audio_verify;

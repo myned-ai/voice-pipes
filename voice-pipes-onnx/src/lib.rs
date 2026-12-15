@@ -153,6 +153,11 @@ impl<T> SessionPool<T> {
     }
 
     /// Wait up to `wait` for a free item and take it behind a guard.
+    ///
+    /// # Panics
+    ///
+    /// Only on a bug in the pool: its semaphore is never closed, and a permit
+    /// is handed out for each free item.
     pub async fn checkout_within(
         self: &Arc<Self>,
         wait: Duration,
@@ -196,6 +201,11 @@ impl<T> SessionPool<T> {
     ///
     /// Intended for synchronous trait boundaries (such as per-chunk VAD steps
     /// running for ~150 µs) where an async checkout is not available.
+    ///
+    /// # Panics
+    ///
+    /// Only on a bug in the pool: a permit is handed out for each free item,
+    /// so one is always there to take.
     pub fn checkout_blocking_within(
         self: &Arc<Self>,
         wait: Duration,
@@ -292,6 +302,10 @@ impl<T> std::fmt::Debug for PooledSlot<T> {
 
 impl<T> PooledSlot<T> {
     /// Borrow the item mutably for in-place work.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: the guard holds its item until it is dropped.
     pub fn get_mut(&mut self) -> &mut T {
         self.item.as_mut().expect("item present in guard")
     }
