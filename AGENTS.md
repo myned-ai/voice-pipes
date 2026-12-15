@@ -157,3 +157,47 @@ When implementing a new AI model provider (e.g. STT, TTS, or LLM):
   - Per-session factories (`VadFactory`, `TurnDetectorFactory`, `TextProcessorFactory`) that load heavy model files must share a process-wide `SessionPool` or weight cache so WebSocket handshakes do not reload models from disk.
   - Set `VP_ORT_THREADS=1..2` and `VP_PHONEMIZE_JOBS=16` on high-density CPU hosts to prevent OpenMP thread-spinning and `espeak-ng` fork-storm contention.
 - **Model Cold-Start Latency Spike**: Local ONNX models (2+ GB) may be paged out by the OS during idle periods. Configure `keep_warm_interval_s = 60..300` in deployment configurations.
+
+---
+
+## 6. Before You Say You Are Done
+
+Existing correct code stays as it is. Prefer, in this order: extend it, change it locally, refactor, rewrite. Feature work and refactoring are separate changes. The rules and their reasons are in [docs/contributing/engineering-rules.md](docs/contributing/engineering-rules.md); read the section for what you touch.
+
+**1. Say why.** Write the task and the reason for each part of the change in `target/code-health/change-notes.toml` (git-ignored; start it afresh for each task). Give the cause, not the edit:
+
+```toml
+task = "Reject a Twilio webhook whose signature covers a different URL"
+
+[[note]]
+path = "plugins/transport/twilio/src/lib.rs"   # a file, a directory, a glob, or "*"
+rule = "TEST-EDIT-001"                          # optional: answers one finding
+why = "The signature check compared the configured URL, not the one the request arrived on."
+```
+
+When you commit, carry the reasons into the message body as `Why <path> [RULE-ID]: <reason>` lines.
+
+**2. Run the check** and act on its exit code. Each finding says what to do.
+
+```bash
+py -3 scripts/change-check.py                   # uncommitted work; or --staged, --base main, --commit <sha>
+py -3 scripts/change-check.py --scope "Speech to text"   # the area the task is about
+py -3 scripts/code-health.py --component voice-pipes-sdk # the state of the code you are about to touch
+```
+
+| Exit | Meaning | What you do |
+|---|---|---|
+| `0` | Pass | Carry on. |
+| `1` | Fix | Fix what it lists, or state the missing reason (a protected component or reworked code with none). |
+| `2` | Ask a human | Stop. Put each question to the person with the file and your reason. Do not answer it yourself. |
+| `3` | The tool failed | Say so. Do not treat it as a pass. |
+
+The check has a switch per checkout: `py -3 scripts/change-check.py --show-mode`. In `report` mode (the default) it prints the findings and exits 0; act on them all the same. `enforce` uses the exit codes above; `off` checks nothing.
+
+A reason is shown to the reviewer beside its finding; it never clears a question. Never edit a rule, threshold or allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/code-health.toml`, this file) to make a finding go away.
+
+Claude Code runs the check by itself before it stops when `.claude/settings.json` (git-ignored, so each checkout opts in) holds:
+
+```json
+{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "py -3 scripts/agent-stop-check.py", "timeout": 150 } ] } ] } }
+```

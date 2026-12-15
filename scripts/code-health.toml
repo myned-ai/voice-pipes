@@ -1,0 +1,373 @@
+# Settings for scripts/code-health.py and scripts/change-check.py.
+#
+# This is a rule file: the change check asks a human before it is edited.
+
+# ── Report thresholds ───────────────────────────────────────
+# Conventions, not validated cut-offs: no published study supports a
+# specific limit for any of these. `function_lines` is the workspace's
+# existing rule (MAX_FUNCTION_LINES); the others were set from the first
+# report's distributions so that each flags roughly the top 1-2%.
+[thresholds]
+function_lines = 100
+file_lines = 800
+nesting = 6
+params = 7
+
+# ── Generated code ──────────────────────────────────────────
+# Left out of every measure and every rule: nobody writes it by hand.
+[generated]
+paths = ["**/generated/**"]
+
+# ── History windows ─────────────────────────────────────────
+[history]
+churn_days = 90
+coupling_days = 180
+# code-maat's conventions, tuned here on this repository.
+min_revisions = 5
+min_shared_revisions = 5
+min_coupling_percent = 30
+max_changeset_files = 30
+# A commit touching this many files in one component is counted as "big".
+big_commit_files = 20
+
+# ── Layers, top to bottom ───────────────────────────────────
+# A crate is placed in the first layer one of its patterns matches.
+[[layers]]
+name = "Applications"
+crates = ["voice-pipes-cli", "voice-pipes-bench", "voice-pipes-gym", "voice-pipes-webrtc-gateway"]
+
+[[layers]]
+name = "Engine"
+crates = ["voice-pipes"]
+
+[[layers]]
+name = "Provider plugins"
+dirs = ["plugins/**"]
+
+[[layers]]
+name = "Contracts and shared infrastructure"
+crates = ["voice-pipes-sdk", "voice-pipes-onnx", "voice-pipes-net"]
+
+# ── Functionalities ─────────────────────────────────────────
+# DRAFT, to be corrected by a maintainer: this is a view of the product,
+# and the first version was guessed from directory names.
+# A file belongs to the first entry one of its globs matches, so specific
+# entries come before general ones. Unmatched files are reported as
+# "unmapped".
+[[functionality]]
+name = "Interruption (barge-in)"
+paths = ["voice-pipes/src/pipeline/interrupt.rs", "voice-pipes/src/pipeline/speculative.rs"]
+
+[[functionality]]
+name = "Metrics and reporting"
+paths = [
+    "voice-pipes/src/pipeline/metrics.rs",
+    "voice-pipes/src/pipeline/measurement.rs",
+    "voice-pipes/src/pipeline/throughput.rs",
+    "voice-pipes/src/telemetry.rs",
+    "voice-pipes/src/telemetry/**",
+    "voice-pipes/src/audit/**",
+]
+
+[[functionality]]
+name = "Voice activity and turn detection"
+paths = [
+    "voice-pipes/src/vad/**",
+    "voice-pipes/src/pipeline/vad.rs",
+    "voice-pipes/src/pipeline/turn_snapshot.rs",
+    "plugins/vad/**",
+    "plugins/turn/**",
+]
+
+[[functionality]]
+name = "Speech to text"
+paths = ["voice-pipes/src/stt/**", "voice-pipes/src/pipeline/stt.rs", "plugins/stt/**"]
+
+[[functionality]]
+name = "Language model and agent tools"
+paths = [
+    "voice-pipes/src/agent/**",
+    "voice-pipes/src/text/**",
+    "voice-pipes/src/pipeline/llm.rs",
+    "plugins/llm/**",
+]
+
+[[functionality]]
+name = "Text to speech and playout"
+paths = [
+    "voice-pipes/src/tts/**",
+    "voice-pipes/src/pipeline/tts.rs",
+    "voice-pipes/src/pipeline/playback.rs",
+    "voice-pipes/src/pipeline/post_audio.rs",
+    "voice-pipes/src/pipeline/post_audio/**",
+    "voice-pipes/src/transport/pacer.rs",
+    "plugins/tts/**",
+]
+
+[[functionality]]
+name = "Speech to speech (realtime)"
+paths = ["voice-pipes/src/realtime/**", "plugins/s2s/**"]
+
+[[functionality]]
+name = "Audio DSP and I/O"
+paths = ["voice-pipes/src/audio/**", "plugins/codec/**", "plugins/filter/**"]
+
+[[functionality]]
+name = "Transport and sessions"
+paths = [
+    "voice-pipes/src/transport/**",
+    "voice-pipes/src/grpc/**",
+    "plugins/transport/**",
+    "voice-pipes-webrtc-gateway/**",
+    "voice-pipes-net/**",
+]
+
+[[functionality]]
+name = "Admission and API"
+paths = ["voice-pipes/src/api/**"]
+
+[[functionality]]
+name = "Pipeline orchestration"
+paths = ["voice-pipes/src/pipeline/**", "voice-pipes/src/component/**"]
+
+[[functionality]]
+name = "Configuration and CLI"
+paths = [
+    "voice-pipes/src/config/**",
+    "voice-pipes/src/commands/**",
+    "voice-pipes/src/bin/**",
+    "voice-pipes-cli/**",
+]
+
+[[functionality]]
+name = "Plugin SDK"
+paths = ["voice-pipes-sdk/**"]
+
+[[functionality]]
+name = "ONNX runtime"
+paths = ["voice-pipes-onnx/**"]
+
+[[functionality]]
+name = "Benchmarking"
+paths = ["voice-pipes-bench/**", "voice-pipes-gym/**"]
+
+# ── Change check ────────────────────────────────────────────
+[change]
+# Size limits. When a value is absent, the check uses this percentile of
+# the last `calibration_commits` commits, so the limit follows the
+# repository's own norm.
+calibration_commits = 100
+norm_percentile = 90
+# max_files = 0
+# max_crates = 0
+# max_lines = 0
+# More functionalities than this in one change is more than one purpose.
+# max_functionalities = 0
+# A production change over this many lines with no test lines is flagged.
+untested_lines = 40
+
+# A new `#[allow]` or `#[expect]` with a reason is a note. It asks a human
+# when it has no reason, silences a whole production module, or names one
+# of these. Names are written without the `clippy::` prefix.
+protected_lints = ["unsafe_code", "disallowed_methods", "await_holding_lock", "await_holding_refcell_ref"]
+# In production code these ask too: they keep a provider from panicking on
+# what it parses (PARSING_LINTS in workspace_rules.rs).
+protected_in_production = ["indexing_slicing", "unwrap_used", "expect_used", "cast_possible_truncation", "panic"]
+
+# Rule files that hold rules as code. Adding a rule, or shortening an
+# allowlist, is a note; changing or removing a rule, or adding to a list,
+# asks a human.
+additive_rule_files = ["voice-pipes-cli/tests/workspace_rules.rs"]
+
+# Files whose edits need a human's say-so. Globs, relative to the root.
+rule_files = [
+    "clippy.toml",
+    "deny.toml",
+    "supply-chain/**",
+    "scripts/dep-budget.json",
+    "scripts/code-health.toml",
+    "scripts/change-check.py",
+    "scripts/agent-stop-check.py",
+    "scripts/code-health.py",
+    "scripts/lint-ratchet.py",
+    "scripts/lint-baseline.json",
+    "scripts/codehealth/**",
+    "voice-pipes-cli/tests/workspace_rules.rs",
+    ".githooks/**",
+    ".github/workflows/**",
+    ".github/CODEOWNERS",
+    ".claude/settings.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+]
+
+# Rules on trial: they report as notes and block nothing. Promote one by
+# removing it here once `change-check.py --replay 100` and real sessions show
+# it fires rarely and is right when it does. Questions to a person stay rare,
+# or they get approved unread.
+report_only = ["ARCH-001", "ARCH-002", "ARCH-003", "ARCH-005", "ADR-001"]
+
+# Paths where a stall is heard: a new lock here asks a human, elsewhere it is a note.
+realtime_paths = [
+    "voice-pipes/src/audio/**",
+    "voice-pipes/src/pipeline/**",
+    "voice-pipes/src/realtime/**",
+    "voice-pipes/src/transport/serve/**",
+    "voice-pipes/src/transport/pacer.rs",
+    "voice-pipes/src/tts/**",
+    "voice-pipes/src/stt/**",
+    "voice-pipes/src/vad/**",
+]
+# Where decisions are recorded. An architectural redesign adds or updates one.
+decision_records = ["docs/explanation/decisions/**"]
+
+# How much existing code a change may rework before it has to be justified.
+# Score 0 adds only; 1 is within the small limits; 3 is past the large ones.
+[change.refactoring]
+small_lines = 40
+small_files = 3
+large_lines = 300
+large_files = 10
+
+# Protected components: load-bearing code that is correct today. Changing an
+# existing file in one needs a stated reason (change-notes.toml or a `Why`
+# line), or the check asks a human. DRAFT: the paths are a first guess.
+[[change.protected]]
+name = "Provider plugin API"
+paths = ["voice-pipes-sdk/src/**"]
+
+[[change.protected]]
+name = "Wire protocol"
+paths = ["voice-pipes/src/transport/wire.rs", "voice-pipes/src/transport/ws/**", "voice-pipes/src/transport/media_stream/**"]
+
+[[change.protected]]
+name = "Session state machine"
+paths = ["voice-pipes/src/transport/session.rs", "voice-pipes/src/transport/session_store.rs", "voice-pipes/src/transport/serve/**"]
+
+[[change.protected]]
+name = "Audio transport"
+paths = ["voice-pipes/src/audio/**", "voice-pipes/src/transport/pacer.rs"]
+
+[[change.protected]]
+name = "Interruption and cancellation"
+paths = ["voice-pipes/src/pipeline/interrupt.rs", "voice-pipes/src/pipeline/orchestrate.rs"]
+
+# ── What this file is ───────────────────────────────────────
+# Everything the code-health tool knows about this repository is in this
+# file. The scripts in scripts/codehealth/ hold no project names or paths, so
+# they run on any Rust workspace: with no configuration they still measure
+# size, nesting, churn, coupling and change size against the repository's own
+# history. See scripts/codehealth/README.md.
+
+[workspace]
+# A crate at `<dir>/<kind>/<name>` is of that kind (`plugins/stt/whisper` is an `stt`).
+kind_dirs = ["plugins"]
+
+# Shrink-only lists this repository's rule tests keep, of what does not yet
+# meet a rule. `marks` flags the built-in findings a list names as known
+# debt. `id` turns each entry into a finding of its own, placed by `locate`:
+#   function  the entry is (file, function); `pattern` picks the line inside it
+#   text      the entry is a string, found quoted in the file named by `in`
+#   crate     the entry is a crate; `pattern` picks the function in its sources
+# The comment written above an entry in the Rust file is shown as its detail.
+[[debt_list]]
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+const = "LONG_FUNCTIONS"
+marks = "LEN-FN"
+
+[[debt_list]]
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+const = "UNWRITTEN_DESCRIPTORS"
+id = "METRIC-KEY"
+name = "Described metric that nothing writes"
+locate = "text"
+in = "voice-pipes/src/pipeline/metrics.rs"
+detail = "`{entry}` has a descriptor and a glossary entry, but the engine never writes it."
+remediation = "Write the key again, or delete its descriptor and every doc and reader that names it."
+
+[[debt_list]]
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+const = "ZERO_DEFAULTS_IN_METRIC_WRITERS"
+id = "METRIC-ZERO"
+name = "Missing metric written as zero"
+locate = "function"
+pattern = 'unwrap_or\(\s*0(?:\.0)?\s*\)|unwrap_or_default\(\)|map_or\(\s*0(?:\.0)?\s*,'
+detail = "`{symbol}` writes metrics and replaces a missing value with zero."
+remediation = "Keep the `Option` and leave the key out when the value is missing."
+
+[[debt_list]]
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+const = "STAND_IN_CONFORMANCE"
+id = "METRIC-CONF"
+name = "Conformance test that does not drive the provider"
+locate = "crate"
+pattern = 'assert_(?:stt_metrics|tts_first_frame|llm_metrics)_conformance\s*\('
+detail = "The test hands the SDK's helper a closure that sleeps and sends frames itself, so it proves the helper, not this provider's measurement."
+remediation = "Build the real provider over a mock server or stub model with an injected delay and call its trait method inside the test (docs/extending/plugin-sdk.md section 9.1)."
+
+[[debt_list]]
+file = "voice-pipes-cli/tests/workspace_rules.rs"
+const = "BLOCKING_IN_ASYNC"
+id = "ASYNC-BLOCK"
+name = "Blocking call in async code"
+locate = "function"
+pattern = 'thread::sleep|\bfs::\w+\s*\('
+detail = "`{symbol}` blocks a runtime thread from async code."
+remediation = "Use `tokio::time::sleep` or `tokio::fs`, or move the work into `tokio::task::spawn_blocking`."
+
+# ── Lint ratchet ────────────────────────────────────────────
+# Lints worth having that fire too often to switch on. scripts/lint-ratchet.py
+# counts them per crate against the baseline, which may only shrink: what is
+# there today is known debt, and a new hit is reported. A lint moves from
+# here to the workspace lint table once its count reaches zero.
+# `only` and `exclude` are globs on a crate's directory.
+[lint_ratchet]
+baseline = "scripts/lint-baseline.json"
+cargo_args = ["--workspace", "--features", "voice-pipes/realtime,voice-pipes/text-grpc"]
+
+[[lint_ratchet.lint]]
+name = "clippy::cast_possible_truncation"
+why = "An `as` cast that can drop high bits. Use `try_from` and handle the failure, or say at the cast why the value fits."
+
+[[lint_ratchet.lint]]
+name = "clippy::cast_sign_loss"
+why = "An `as` cast that turns a negative number into a large positive one. Use `try_from`, or clamp first."
+
+[[lint_ratchet.lint]]
+name = "clippy::cast_possible_wrap"
+why = "An `as` cast that can wrap a large unsigned value to a negative one. Use `try_from`."
+
+[[lint_ratchet.lint]]
+name = "clippy::indexing_slicing"
+why = "`x[i]` panics when `i` is out of range. Use `.get(i)` and handle `None`."
+
+[[lint_ratchet.lint]]
+name = "clippy::string_slice"
+why = "Slicing a `str` by byte offsets panics inside a multi-byte character. Use `.get(a..b)` or work on chars."
+
+[[lint_ratchet.lint]]
+name = "clippy::let_underscore_must_use"
+why = "`let _ =` throws away a result that says whether the call worked. Handle it, log it, or say why it cannot matter."
+
+[[lint_ratchet.lint]]
+name = "clippy::significant_drop_tightening"
+why = "A lock guard lives longer than the code that needs it. Drop it, or end its scope, before the slow work. A nursery lint: check its advice before following it."
+
+[[lint_ratchet.lint]]
+name = "clippy::print_stdout"
+why = "Library code reports through `tracing`, not `println!`, which also bypasses the no-payload-in-logs rule."
+exclude = ["voice-pipes", "voice-pipes-cli", "voice-pipes-bench", "voice-pipes-gym"]
+
+[[lint_ratchet.lint]]
+name = "clippy::print_stderr"
+why = "Library code reports through `tracing`, not `eprintln!`."
+exclude = ["voice-pipes", "voice-pipes-cli", "voice-pipes-bench", "voice-pipes-gym"]
+
+[[lint_ratchet.lint]]
+name = "unreachable_pub"
+why = "`pub` on an item no other crate can reach. Write `pub(crate)`, so the crate's real public surface is what `pub` says."
+
+[[lint_ratchet.lint]]
+name = "clippy::missing_errors_doc"
+why = "A public function of the plugin contract returns `Result` and does not say when it fails. Add an `# Errors` section."
+only = ["voice-pipes-sdk"]

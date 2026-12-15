@@ -3210,3 +3210,858 @@ fn the_vpo_semconv_rule_catches_a_missing_attribute() {
     assert_reports(&problems, "vpo.tts.leading_silence_ms");
     assert_reports(&problems, "vpo.llm.text_aggregation_ms");
 }
+
+// ── Metric Vocabulary Rule (CLAUDE.md invariant 6) ───────────
+
+/// Keys the engine writes into a component's extras that are not metrics
+/// and so have no descriptor: wall-clock stamps a reader uses to place a
+/// turn among other events.
+const UNDESCRIBED_EXTRAS: &[&str] = &["user_speech_end_epoch_ms", "vp_speech_end_epoch_ms"];
+
+/// Descriptor keys nothing in the engine writes, so the glossary describes
+/// a number no report contains. Remove an entry when the key is written
+/// again or its descriptor is deleted; do not add to it.
+///
+/// `tts_internal_ttfb_ms`: the engine stopped writing it (a test in
+/// `transport/serve/tests/turn.rs` holds that it stays out), while the
+/// glossary, the diagnostic guide and the admin reader still name it.
+const UNWRITTEN_DESCRIPTORS: &[&str] = &["tts_internal_ttfb_ms"];
+
+/// Whether `expr` is a component's extras map: a binding or a field named
+/// `extras`, or a call to `extras_mut()`.
+fn is_extras_map(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Path(p) => p.path.is_ident("extras"),
+        syn::Expr::Field(f) => matches!(&f.member, syn::Member::Named(n) if *n == "extras"),
+        syn::Expr::MethodCall(m) => m.method == "extras_mut",
+        syn::Expr::Reference(r) => is_extras_map(&r.expr),
+        syn::Expr::Paren(p) => is_extras_map(&p.expr),
+        _ => false,
+    }
+}
+
+/// Whether `i` puts a key into a component's extras map.
+fn is_extras_insert(i: &syn::ExprMethodCall) -> bool {
+    i.method == "insert" && is_extras_map(&i.receiver)
+}
+
+/// The first string literal in `expr`: the key in `"k".into()`.
+fn first_string_literal(expr: &syn::Expr) -> Option<String> {
+    struct First(Option<String>);
+    impl Visit<'_> for First {
+        fn visit_lit_str(&mut self, i: &syn::LitStr) {
+            self.0.get_or_insert_with(|| i.value());
+        }
+    }
+    let mut first = First(None);
+    first.visit_expr(expr);
+    first.0
+}
+
+/// Whether `path` names one of the typed extras structs (`SttExtras`, ...),
+/// which are serialised field by field into a component's extras.
+fn is_extras_struct(ident: &syn::Ident) -> bool {
+    ident.to_string().ends_with("Extras")
+}
+
+/// The extras keys `file` writes outside its tests: the fields of a typed
+/// `*Extras` struct, and the literal keys of `extras.insert("key", ..)`.
+fn written_extras_keys(file: &syn::File) -> BTreeSet<String> {
+    struct Written(BTreeSet<String>);
+    impl Visit<'_> for Written {
+        fn visit_item_mod(&mut self, i: &syn::ItemMod) {
+            if !is_test_only(&i.attrs) {
+                syn::visit::visit_item_mod(self, i);
+            }
+        }
+        fn visit_item_struct(&mut self, i: &syn::ItemStruct) {
+            if is_extras_struct(&i.ident) {
+                self.0.extend(
+                    i.fields
+                        .iter()
+                        .filter_map(|f| Some(f.ident.as_ref()?.to_string())),
+                );
+            }
+        }
+        fn visit_expr_method_call(&mut self, i: &syn::ExprMethodCall) {
+            if is_extras_insert(i)
+                && let Some(key) = i.args.first().and_then(first_string_literal)
+            {
+                self.0.insert(key);
+            }
+            syn::visit::visit_expr_method_call(self, i);
+        }
+    }
+    let mut written = Written(BTreeSet::new());
+    written.visit_file(file);
+    written.0
+}
+
+fn metric_vocabulary_problems(
+    written: &BTreeSet<String>,
+    described: &BTreeSet<String>,
+    undescribed: &[&str],
+    unwritten: &[&str],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for key in written.difference(described) {
+        if !undescribed.contains(&key.as_str()) {
+            problems.push(format!(
+                "the engine writes the extras key `{key}` but no metric descriptor names it; \
+                 give it a `MetricFieldDescriptor` with its anchors in pipeline/metrics.rs \
+                 and regenerate docs/reference/metrics-glossary.md"
+            ));
+        }
+    }
+    for key in described.difference(written) {
+        if !unwritten.contains(&key.as_str()) {
+            problems.push(format!(
+                "the metric descriptor `{key}` is described but nothing in the engine writes \
+                 that key; write it, or delete the descriptor and regenerate the glossary"
+            ));
+        }
+    }
+    for key in undescribed {
+        if described.contains(*key) || !written.contains(*key) {
+            problems.push(format!(
+                "UNDESCRIBED_EXTRAS lists `{key}`, which is now described or no longer written; remove it"
+            ));
+        }
+    }
+    for key in unwritten {
+        if written.contains(*key) || !described.contains(*key) {
+            problems.push(format!(
+                "UNWRITTEN_DESCRIPTORS lists `{key}`, which is now written or no longer described; remove it"
+            ));
+        }
+    }
+    problems
+}
+
+/// The engine's sources that are not tests, with their paths from the
+/// workspace root.
+fn engine_sources() -> Vec<(String, syn::File)> {
+    let mut files = Vec::new();
+    rust_files(&root().join("voice-pipes/src"), &mut files);
+    files
+        .into_iter()
+        .filter_map(|file| {
+            let rel = file
+                .strip_prefix(root())
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_test_file(Path::new(&rel)) || rel.ends_with("test_support.rs") {
+                return None;
+            }
+            let parsed = parse(&read(&file), &file);
+            Some((rel, parsed))
+        })
+        .collect()
+}
+
+/// A metric name has one definition (CLAUDE.md invariant 6): every key the
+/// engine writes into a component's extras has a descriptor, which is what
+/// the glossary is generated from, and every descriptor names a key the
+/// engine writes. A key with no descriptor is a number nobody defined; a
+/// descriptor with no writer is a definition of a number nobody reports.
+#[test]
+fn every_metric_the_engine_writes_is_described_and_every_described_metric_is_written() {
+    let mut written = BTreeSet::new();
+    for (_, file) in engine_sources() {
+        written.extend(written_extras_keys(&file));
+    }
+    let described: BTreeSet<String> = voice_pipes::pipeline::metrics::all_canonical_descriptors()
+        .into_iter()
+        .flat_map(|d| d.fields.into_iter().map(|f| f.key))
+        .collect();
+    assert!(
+        written.len() > 40,
+        "found too few written keys: {written:?}"
+    );
+    assert_holds(&metric_vocabulary_problems(
+        &written,
+        &described,
+        UNDESCRIBED_EXTRAS,
+        UNWRITTEN_DESCRIPTORS,
+    ));
+}
+
+#[test]
+fn the_metric_vocabulary_rule_catches_an_undescribed_key_a_dead_descriptor_and_a_stale_entry() {
+    let file = syntax(
+        "struct SttExtras { pub processing_ms: Option<u64>, pub made_up_ms: Option<u64> }\n\
+         struct Unrelated { pub ignored: u8 }\n\
+         fn f(c: &mut C) {\n\
+             let mut extras = Map::new();\n\
+             extras.insert(\"emit_rtf\".into(), json!(1));\n\
+             c.extras.insert(\"epoch\".to_string(), json!(2));\n\
+             span.extras_mut().insert(String::from(\"free_form\"), json!(3));\n\
+             other.insert(\"not_extras\".into(), json!(4));\n\
+             extras.insert(key, json!(5));\n\
+         }\n\
+         #[cfg(test)] mod tests { fn t() { extras.insert(\"test_only\".into(), json!(6)); } }",
+    );
+    let written = written_extras_keys(&file);
+    let keys: Vec<&str> = written.iter().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "emit_rtf",
+            "epoch",
+            "free_form",
+            "made_up_ms",
+            "processing_ms"
+        ]
+    );
+
+    let described: BTreeSet<String> = ["processing_ms", "emit_rtf", "never_written", "dead"]
+        .iter()
+        .map(|k| (*k).to_string())
+        .collect();
+    let problems = metric_vocabulary_problems(&written, &described, &["epoch"], &["dead"]);
+    assert_reports(&problems, "writes the extras key `made_up_ms`");
+    assert_reports(&problems, "writes the extras key `free_form`");
+    assert_reports(
+        &problems,
+        "descriptor `never_written` is described but nothing",
+    );
+    assert_eq!(problems.len(), 3, "{problems:#?}");
+
+    let stale = metric_vocabulary_problems(&written, &described, &["emit_rtf"], &["processing_ms"]);
+    assert_reports(&stale, "UNDESCRIBED_EXTRAS lists `emit_rtf`");
+    assert_reports(&stale, "UNWRITTEN_DESCRIPTORS lists `processing_ms`");
+}
+
+// ── Missing Is Not Zero Rule (CLAUDE.md invariant 6) ─────────
+
+/// Functions that write metrics and still turn a missing value into zero,
+/// as `(file, function)`. Each is a number a report can show that was never
+/// measured. Remove an entry when the function leaves the value out
+/// instead; do not add to it.
+const ZERO_DEFAULTS_IN_METRIC_WRITERS: &[(&str, &str)] = &[
+    // `source_rtf` falls back to 0.0; unreachable today, since `emit_rtf`
+    // returns first on the same condition.
+    ("voice-pipes/src/pipeline/throughput.rs", "finish_at"),
+    // An unknown output sample rate becomes 0, and `audio_output_ms` with it.
+    (
+        "voice-pipes/src/transport/serve/realtime_runner/turn.rs",
+        "finish",
+    ),
+    // A missing `llm_wait_ms` or `tts_wait_ms` counts as 0 ms, so
+    // `output_wait_ms` takes the blame for the whole span.
+    (
+        "voice-pipes/src/transport/serve/turn.rs",
+        "emit_turn_metrics",
+    ),
+];
+
+/// Whether `expr` is the literal `0` or `0.0`.
+fn is_zero_literal(expr: &syn::Expr) -> bool {
+    let syn::Expr::Lit(lit) = expr else {
+        return false;
+    };
+    let digits = match &lit.lit {
+        syn::Lit::Int(i) => i.base10_digits().to_string(),
+        syn::Lit::Float(f) => f.base10_digits().to_string(),
+        _ => return false,
+    };
+    digits.chars().all(|c| c == '0' || c == '.')
+}
+
+/// Whether `i` replaces a missing value with zero: `unwrap_or(0)`,
+/// `unwrap_or_default()` or `map_or(0, ..)`.
+fn is_zero_default(i: &syn::ExprMethodCall) -> bool {
+    let first_is_zero = i.args.first().is_some_and(is_zero_literal);
+    ((i.method == "unwrap_or" || i.method == "map_or") && first_is_zero)
+        || (i.method == "unwrap_or_default" && i.args.is_empty())
+}
+
+/// The functions in `file`, outside its tests, that both write metrics (put
+/// a key into an extras map, or build a typed `*Extras` struct) and replace
+/// a missing value with zero.
+fn zero_defaults_in_metric_writers(file: &syn::File) -> Vec<String> {
+    #[derive(Default)]
+    struct Body {
+        writes: bool,
+        zero_default: bool,
+    }
+    impl Visit<'_> for Body {
+        fn visit_expr_method_call(&mut self, i: &syn::ExprMethodCall) {
+            self.writes |= is_extras_insert(i);
+            self.zero_default |= is_zero_default(i);
+            syn::visit::visit_expr_method_call(self, i);
+        }
+        // The value is usually wrapped: `json!(x.unwrap_or(0))`. A macro's
+        // arguments are tokens until they are parsed as expressions.
+        fn visit_macro(&mut self, i: &syn::Macro) {
+            let args = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
+            if let Ok(args) = i.parse_body_with(args) {
+                for arg in &args {
+                    self.visit_expr(arg);
+                }
+            }
+        }
+        fn visit_expr_struct(&mut self, i: &syn::ExprStruct) {
+            self.writes |= i
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| is_extras_struct(&s.ident));
+            syn::visit::visit_expr_struct(self, i);
+        }
+    }
+    #[derive(Default)]
+    struct Functions(Vec<String>);
+    impl Functions {
+        fn check(&mut self, name: &syn::Ident, block: &syn::Block) {
+            let mut body = Body::default();
+            body.visit_block(block);
+            if body.writes && body.zero_default {
+                self.0.push(name.to_string());
+            }
+        }
+    }
+    impl Visit<'_> for Functions {
+        fn visit_item_mod(&mut self, i: &syn::ItemMod) {
+            if !is_test_only(&i.attrs) {
+                syn::visit::visit_item_mod(self, i);
+            }
+        }
+        fn visit_item_fn(&mut self, i: &syn::ItemFn) {
+            self.check(&i.sig.ident, &i.block);
+        }
+        fn visit_impl_item_fn(&mut self, i: &syn::ImplItemFn) {
+            self.check(&i.sig.ident, &i.block);
+        }
+    }
+    let mut functions = Functions::default();
+    functions.visit_file(file);
+    functions.0
+}
+
+fn zero_default_problems(
+    found: &BTreeSet<(String, String)>,
+    listed: &[(&str, &str)],
+) -> Vec<String> {
+    let listed: BTreeSet<(String, String)> = listed
+        .iter()
+        .map(|(f, n)| ((*f).to_string(), (*n).to_string()))
+        .collect();
+    let mut problems = Vec::new();
+    for (file, name) in found.difference(&listed) {
+        problems.push(format!(
+            "{file}: `{name}` writes metrics and replaces a missing value with zero \
+             (`unwrap_or(0)`, `unwrap_or_default()` or `map_or(0, ..)`). Missing is null, \
+             never 0: keep the `Option` and leave the key out; a default that is not a \
+             metric belongs in a function that writes none"
+        ));
+    }
+    for (file, name) in listed.difference(found) {
+        problems.push(format!(
+            "ZERO_DEFAULTS_IN_METRIC_WRITERS lists {file} `{name}`, which no longer does it; remove it"
+        ));
+    }
+    problems
+}
+
+/// Missing is `null`, never `0` (CLAUDE.md invariant 6): a function that
+/// writes a turn's metrics does not fill an absent measurement with zero,
+/// because the report then shows a component that took no time and blames
+/// the next one for the rest.
+#[test]
+fn a_function_that_writes_metrics_does_not_turn_a_missing_value_into_zero() {
+    let mut found = BTreeSet::new();
+    for (rel, file) in engine_sources() {
+        for name in zero_defaults_in_metric_writers(&file) {
+            found.insert((rel.clone(), name));
+        }
+    }
+    assert_holds(&zero_default_problems(
+        &found,
+        ZERO_DEFAULTS_IN_METRIC_WRITERS,
+    ));
+}
+
+#[test]
+fn the_missing_is_not_zero_rule_catches_a_zero_default_and_a_stale_entry() {
+    let file = syntax(
+        "fn fills(c: &C) { let v = c.wait.unwrap_or(0.0); extras.insert(\"wait_ms\".into(), json!(v)); }\n\
+         fn typed(m: &M) -> TtsExtras { TtsExtras { chars: m.chars.unwrap_or_default(), ..Default::default() } }\n\
+         impl S { fn method(&self) { c.extras.insert(\"n\".into(), json!(self.n.map_or(0, |n| n + 1))); } }\n\
+         fn keeps(c: &C) { if let Some(v) = c.wait { extras.insert(\"wait_ms\".into(), json!(v)); } }\n\
+         fn other_default(c: &C) { extras.insert(\"n\".into(), json!(c.n.unwrap_or(16_000))); }\n\
+         fn writes_nothing(c: &C) -> u64 { c.wait.unwrap_or(0) }\n\
+         #[cfg(test)] mod tests { fn t() { extras.insert(\"k\".into(), json!(x.unwrap_or(0))); } }",
+    );
+    assert_eq!(
+        zero_defaults_in_metric_writers(&file),
+        ["fills", "typed", "method"]
+    );
+
+    let found: BTreeSet<(String, String)> = [("a.rs".to_string(), "fills".to_string())].into();
+    let problems = zero_default_problems(&found, &[("a.rs", "fixed")]);
+    assert_reports(&problems, "a.rs: `fills` writes metrics");
+    assert_reports(&problems, "lists a.rs `fixed`");
+    assert_holds(&zero_default_problems(&found, &[("a.rs", "fills")]));
+}
+
+// ── Real Provider Conformance Rule (CLAUDE.md invariant 6) ───
+
+/// The conformance helpers that drive whatever closure they are handed,
+/// with the trait method that closure has to call for the helper to be
+/// measuring the provider and not the closure. The other helpers take the
+/// provider itself, or only check values (`assert_s2s_metrics_conformance`:
+/// a protocol adapter has no socket in a unit test, and the engine's own
+/// tests prove the bridge).
+const CLOSURE_DRIVEN_HELPERS: &[(&str, &str)] = &[
+    ("assert_stt_metrics_conformance", "transcribe_stream"),
+    ("assert_tts_first_frame_conformance", "synthesize_stream"),
+    ("assert_llm_metrics_conformance", "process_stream"),
+];
+
+/// Providers whose conformance test still hands the helper a closure that
+/// sleeps and sends frames itself, which proves the helper's arithmetic and
+/// not the provider's measurement (`docs/extending/plugin-sdk.md` §9.1).
+/// Remove an entry when its test drives the real provider against a slow
+/// fake, as `stt-whisper` does; do not add to it.
+const STAND_IN_CONFORMANCE: &[&str] = &[
+    "voice-pipes-llm-gguf",
+    "voice-pipes-stt-moonshine",
+    "voice-pipes-stt-nemotron35",
+    "voice-pipes-stt-parakeet",
+    "voice-pipes-tts-elevenlabs",
+    "voice-pipes-tts-kokoro",
+    "voice-pipes-tts-neutts",
+    "voice-pipes-tts-piper",
+    "voice-pipes-tts-pocket-candle",
+];
+
+/// The functions in `file` that call a closure-driven conformance helper
+/// without calling the provider's trait method themselves.
+fn stand_in_conformance_tests(file: &syn::File) -> Vec<String> {
+    #[derive(Default)]
+    struct Body {
+        calls: BTreeSet<String>,
+        methods: BTreeSet<String>,
+    }
+    impl Visit<'_> for Body {
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*i.func
+                && let Some(seg) = p.path.segments.last()
+            {
+                self.calls.insert(seg.ident.to_string());
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+        fn visit_expr_method_call(&mut self, i: &syn::ExprMethodCall) {
+            self.methods.insert(i.method.to_string());
+            syn::visit::visit_expr_method_call(self, i);
+        }
+    }
+    #[derive(Default)]
+    struct Functions(Vec<String>);
+    impl Functions {
+        fn check(&mut self, name: &syn::Ident, block: &syn::Block) {
+            let mut body = Body::default();
+            body.visit_block(block);
+            let stands_in = CLOSURE_DRIVEN_HELPERS.iter().any(|(helper, method)| {
+                body.calls.contains(*helper) && !body.methods.contains(*method)
+            });
+            if stands_in {
+                self.0.push(name.to_string());
+            }
+        }
+    }
+    impl Visit<'_> for Functions {
+        fn visit_item_fn(&mut self, i: &syn::ItemFn) {
+            self.check(&i.sig.ident, &i.block);
+        }
+        fn visit_impl_item_fn(&mut self, i: &syn::ImplItemFn) {
+            self.check(&i.sig.ident, &i.block);
+        }
+    }
+    let mut functions = Functions::default();
+    functions.visit_file(file);
+    functions.0
+}
+
+fn stand_in_conformance_problems(p: &str, stand_ins: &[String], listed: &[&str]) -> Vec<String> {
+    let is_listed = listed.contains(&p);
+    if !stand_ins.is_empty() && !is_listed {
+        return vec![format!(
+            "{p}: {stand_ins:?} hands the conformance helper a closure that never calls the \
+             provider, so it proves the closure. Build the real provider over a mock server or \
+             stub model with an injected delay and call its trait method inside the test \
+             (docs/extending/plugin-sdk.md §9.1; `stt-whisper` and `tts-openai` show how)"
+        )];
+    }
+    if stand_ins.is_empty() && is_listed {
+        return vec![format!(
+            "STAND_IN_CONFORMANCE lists {p}, whose conformance test now drives the provider; \
+             remove it, and move it to the other list in docs/extending/plugin-sdk.md §9.1"
+        )];
+    }
+    Vec::new()
+}
+
+/// A conformance test hands the SDK's helper the real provider (CLAUDE.md
+/// invariant 6): the closure it passes calls the provider's own trait
+/// method, so an injected delay travels through the provider's measurement.
+/// The providers that do not yet are listed, and the list only shrinks.
+#[test]
+fn a_conformance_test_drives_the_real_provider() {
+    for p in providers() {
+        let mut stand_ins = Vec::new();
+        for file in crate_sources(&p) {
+            if let Ok(parsed) = syn::parse_file(&read(&file)) {
+                stand_ins.extend(stand_in_conformance_tests(&parsed));
+            }
+        }
+        assert_holds(&stand_in_conformance_problems(
+            &p,
+            &stand_ins,
+            STAND_IN_CONFORMANCE,
+        ));
+    }
+    for listed in STAND_IN_CONFORMANCE {
+        assert!(
+            providers().iter().any(|p| p == listed),
+            "STAND_IN_CONFORMANCE lists {listed}, which is not a provider crate"
+        );
+    }
+}
+
+#[test]
+fn the_real_provider_rule_catches_a_closure_that_never_calls_the_provider() {
+    let file = syntax(
+        "async fn stand_in() {\n\
+             let run = |tx: Sender<AudioFrame>, _c: Token| async move { tx.send(frame()).await.unwrap(); Ok(()) };\n\
+             voice_pipes_sdk::testing::assert_tts_first_frame_conformance(run, D, D).await.unwrap();\n\
+         }\n\
+         async fn real() {\n\
+             let tts = provider_at(&base);\n\
+             let run = move |tx, cancel| async move { tts.synthesize_stream(req(), tx, cancel).await };\n\
+             voice_pipes_sdk::testing::assert_tts_first_frame_conformance(run, D, D).await.unwrap();\n\
+         }\n\
+         async fn wrong_method() {\n\
+             let run = move |tx, cancel| async move { stt.synthesize_stream(req(), tx, cancel).await };\n\
+             assert_stt_metrics_conformance(run, audio(), 16_000, D).await.unwrap();\n\
+         }\n\
+         fn takes_the_provider() { assert_vad_backend_conformance(&mut backend, &samples, 16_000, D).unwrap(); }\n\
+         fn no_helper() { assert!(true); }",
+    );
+    let stand_ins = stand_in_conformance_tests(&file);
+    assert_eq!(stand_ins, ["stand_in", "wrong_method"]);
+
+    let unlisted = stand_in_conformance_problems("voice-pipes-tts-new", &stand_ins, &[]);
+    assert_reports(&unlisted, "voice-pipes-tts-new");
+    assert_reports(&unlisted, "proves the closure");
+    let stale =
+        stand_in_conformance_problems("voice-pipes-tts-done", &[], &["voice-pipes-tts-done"]);
+    assert_reports(&stale, "STAND_IN_CONFORMANCE lists voice-pipes-tts-done");
+    assert_holds(&stand_in_conformance_problems(
+        "voice-pipes-tts-old",
+        &stand_ins,
+        &["voice-pipes-tts-old"],
+    ));
+    assert_holds(&stand_in_conformance_problems(
+        "voice-pipes-tts-fine",
+        &[],
+        &[],
+    ));
+}
+
+// ── Realtime Rules: queues and blocking calls ────────────────
+
+/// The names that open a queue with no bound: tokio's and futures'
+/// `unbounded_channel` / `unbounded`, crossbeam's and flume's `unbounded`.
+const UNBOUNDED_QUEUES: &[&str] = &["unbounded_channel", "unbounded"];
+
+/// The unbounded queues `file` opens outside its tests, as the path written.
+fn unbounded_queues(file: &syn::File) -> Vec<String> {
+    struct Queues(Vec<String>);
+    impl Visit<'_> for Queues {
+        fn visit_item_mod(&mut self, i: &syn::ItemMod) {
+            if !is_test_only(&i.attrs) {
+                syn::visit::visit_item_mod(self, i);
+            }
+        }
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*i.func
+                && let Some(last) = p.path.segments.last()
+                && UNBOUNDED_QUEUES.iter().any(|q| last.ident == *q)
+            {
+                let written: Vec<String> = p
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                self.0.push(written.join("::"));
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+    }
+    let mut queues = Queues(Vec::new());
+    queues.visit_file(file);
+    queues.0
+}
+
+/// A member's sources that are not tests, with their paths from the root.
+fn production_sources(member: &str) -> Vec<(String, syn::File)> {
+    crate_sources(member)
+        .into_iter()
+        .filter_map(|file| {
+            let rel = file
+                .strip_prefix(root())
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_test_file(Path::new(&rel)) || rel.ends_with("test_support.rs") {
+                return None;
+            }
+            let parsed = syn::parse_file(&read(&file)).ok()?;
+            Some((rel, parsed))
+        })
+        .collect()
+}
+
+/// Every queue has a bound: a producer that outruns its consumer is slowed
+/// or told to drop, instead of growing the process until it is killed.
+#[test]
+fn no_production_code_opens_an_unbounded_queue() {
+    let mut problems = Vec::new();
+    for member in members() {
+        for (rel, file) in production_sources(&member) {
+            for queue in unbounded_queues(&file) {
+                problems.push(format!(
+                    "{rel}: `{queue}()` has no bound; use `mpsc::channel(n)` with a size chosen for \
+                     the consumer, and decide what the producer does when it is full"
+                ));
+            }
+        }
+    }
+    assert_holds(&problems);
+}
+
+#[test]
+fn the_unbounded_queue_rule_sees_each_spelling_and_not_the_tests() {
+    let file = syntax(
+        "fn a() { let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<u8>(); }\n\
+         fn b() { let (tx, rx) = mpsc::unbounded(); }\n\
+         fn c() { let (tx, rx) = mpsc::channel(128); let s = \"unbounded_channel()\"; }\n\
+         #[cfg(test)] mod tests { fn t() { let c = mpsc::unbounded_channel::<u8>(); } }",
+    );
+    assert_eq!(
+        unbounded_queues(&file),
+        ["tokio::sync::mpsc::unbounded_channel", "mpsc::unbounded"]
+    );
+}
+
+/// Calls that hand their closure to a thread where blocking is the point.
+const BLOCKING_THREADS: &[&str] = &["spawn_blocking", "block_in_place"];
+
+/// Functions that still block inside async code, as `(file, function)`.
+/// Remove an entry when the call is moved to `spawn_blocking` or replaced
+/// with its tokio equivalent; do not add to it.
+const BLOCKING_IN_ASYNC: &[(&str, &str)] = &[
+    // Command-line and start-up code: one file operation before or after
+    // the work, with no session on the runtime to delay.
+    (
+        "voice-pipes-bench/src/audio_verify/golden.rs",
+        "approve_golden",
+    ),
+    ("voice-pipes-cli/src/bench_ab.rs", "ensure_orchestrator"),
+    ("voice-pipes/src/bin/component_server.rs", "main"),
+    (
+        "voice-pipes/src/commands/config_wizard/registry.rs",
+        "download_file",
+    ),
+    ("voice-pipes/src/commands/live.rs", "run_listen"),
+    ("voice-pipes/src/commands/live.rs", "run_live"),
+];
+
+/// The functions in `file`, outside its tests, that call `std::thread::sleep`
+/// or `std::fs` from an `async fn` or an `async` block. A closure handed to
+/// `spawn_blocking`, `block_in_place` or `std::thread::spawn` runs on a
+/// thread that may block, and is not counted.
+fn blocking_calls_in_async(file: &syn::File, text: &str) -> Vec<(String, String)> {
+    struct Blocking {
+        std_fs_imported: bool,
+        asyncness: usize,
+        function: String,
+        found: Vec<(String, String)>,
+    }
+    impl Blocking {
+        fn blocking_call(&self, path: &syn::Path) -> Option<String> {
+            let segs: Vec<String> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+            let joined = segs.join("::");
+            let sleeps = joined.ends_with("thread::sleep");
+            let reads_files = joined.starts_with("std::fs::")
+                || (self.std_fs_imported
+                    && segs.len() == 2
+                    && segs.first().is_some_and(|s| s == "fs"));
+            (sleeps || reads_files).then_some(joined)
+        }
+        fn function(&mut self, sig: &syn::Signature, block: &syn::Block) {
+            let outer = (std::mem::take(&mut self.asyncness), self.function.clone());
+            self.asyncness = usize::from(sig.asyncness.is_some());
+            self.function = sig.ident.to_string();
+            self.visit_block(block);
+            (self.asyncness, self.function) = outer;
+        }
+        fn off_the_runtime(
+            &mut self,
+            args: &syn::punctuated::Punctuated<syn::Expr, syn::Token![,]>,
+        ) {
+            let outer = std::mem::take(&mut self.asyncness);
+            for arg in args {
+                self.visit_expr(arg);
+            }
+            self.asyncness = outer;
+        }
+    }
+    impl Visit<'_> for Blocking {
+        fn visit_item_mod(&mut self, i: &syn::ItemMod) {
+            if !is_test_only(&i.attrs) {
+                syn::visit::visit_item_mod(self, i);
+            }
+        }
+        fn visit_item_fn(&mut self, i: &syn::ItemFn) {
+            self.function(&i.sig, &i.block);
+        }
+        fn visit_impl_item_fn(&mut self, i: &syn::ImplItemFn) {
+            self.function(&i.sig, &i.block);
+        }
+        fn visit_expr_async(&mut self, i: &syn::ExprAsync) {
+            self.asyncness += 1;
+            syn::visit::visit_expr_async(self, i);
+            self.asyncness -= 1;
+        }
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            if let syn::Expr::Path(p) = &*i.func {
+                let last = p.path.segments.last().map(|s| s.ident.to_string());
+                let thread_spawn = p.path.segments.len() >= 2
+                    && p.path
+                        .segments
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|s| s.ident == "thread")
+                    && last.as_deref() == Some("spawn");
+                if thread_spawn
+                    || last
+                        .as_deref()
+                        .is_some_and(|l| BLOCKING_THREADS.contains(&l))
+                {
+                    return self.off_the_runtime(&i.args);
+                }
+                if self.asyncness > 0
+                    && let Some(call) = self.blocking_call(&p.path)
+                {
+                    self.found.push((self.function.clone(), call));
+                }
+            }
+            syn::visit::visit_expr_call(self, i);
+        }
+        fn visit_expr_method_call(&mut self, i: &syn::ExprMethodCall) {
+            if BLOCKING_THREADS.iter().any(|b| i.method == *b) {
+                self.visit_expr(&i.receiver);
+                return self.off_the_runtime(&i.args);
+            }
+            syn::visit::visit_expr_method_call(self, i);
+        }
+    }
+    let mut blocking = Blocking {
+        std_fs_imported: text.contains("use std::fs;") || text.contains("use std::{fs"),
+        asyncness: 0,
+        function: String::new(),
+        found: Vec::new(),
+    };
+    blocking.visit_file(file);
+    blocking.found
+}
+
+fn blocking_in_async_problems(
+    found: &BTreeMap<(String, String), String>,
+    listed: &[(&str, &str)],
+) -> Vec<String> {
+    let listed: BTreeSet<(String, String)> = listed
+        .iter()
+        .map(|(f, n)| ((*f).to_string(), (*n).to_string()))
+        .collect();
+    let mut problems = Vec::new();
+    for ((file, name), call) in found {
+        if !listed.contains(&(file.clone(), name.clone())) {
+            problems.push(format!(
+                "{file}: `{name}` calls `{call}` in async code, which stops a runtime thread and \
+                 every task on it. Use `tokio::time::sleep` or `tokio::fs`, or move the work into \
+                 `tokio::task::spawn_blocking`"
+            ));
+        }
+    }
+    for key in &listed {
+        if !found.contains_key(key) {
+            problems.push(format!(
+                "BLOCKING_IN_ASYNC lists {} `{}`, which no longer blocks; remove it",
+                key.0, key.1
+            ));
+        }
+    }
+    problems
+}
+
+/// Async code does not block: a sleeping or file-reading runtime thread
+/// delays every session whose task is on it, which shows up as latency
+/// nobody can attribute.
+#[test]
+fn async_code_does_not_block_the_runtime() {
+    let mut found = BTreeMap::new();
+    for member in members() {
+        for file in crate_sources(&member) {
+            let rel = file
+                .strip_prefix(root())
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_test_file(Path::new(&rel)) || rel.ends_with("test_support.rs") {
+                continue;
+            }
+            let text = read(&file);
+            let Ok(parsed) = syn::parse_file(&text) else {
+                continue;
+            };
+            for (name, call) in blocking_calls_in_async(&parsed, &text) {
+                found.insert((rel.clone(), name), call);
+            }
+        }
+    }
+    assert_holds(&blocking_in_async_problems(&found, BLOCKING_IN_ASYNC));
+}
+
+#[test]
+fn the_blocking_rule_sees_async_code_and_not_blocking_threads() {
+    let text = "use std::fs;\n\
+         async fn sleeps() { std::thread::sleep(D); }\n\
+         async fn reads() { let b = fs::read(p)?; }\n\
+         fn in_block() { tokio::spawn(async move { let t = std::fs::read_to_string(p); }); }\n\
+         async fn offloaded() { tokio::task::spawn_blocking(move || std::fs::read(p)).await; }\n\
+         async fn own_thread() { std::thread::spawn(move || std::thread::sleep(D)); }\n\
+         async fn tokio_ones() { tokio::time::sleep(D).await; tokio::fs::read(p).await; }\n\
+         fn sync_code() { std::thread::sleep(D); let b = std::fs::read(p); }\n\
+         #[cfg(test)] mod tests { async fn t() { std::thread::sleep(D); } }";
+    let found = blocking_calls_in_async(&syntax(text), text);
+    let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["sleeps", "reads", "in_block"], "{found:?}");
+
+    let found: BTreeMap<(String, String), String> = [(
+        ("a.rs".to_string(), "sleeps".to_string()),
+        "std::thread::sleep".to_string(),
+    )]
+    .into();
+    let problems = blocking_in_async_problems(&found, &[("a.rs", "fixed")]);
+    assert_reports(&problems, "a.rs: `sleeps` calls `std::thread::sleep`");
+    assert_reports(&problems, "lists a.rs `fixed`");
+    assert_holds(&blocking_in_async_problems(&found, &[("a.rs", "sleeps")]));
+}
