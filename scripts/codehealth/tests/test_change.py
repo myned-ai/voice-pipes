@@ -13,6 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from codehealth.change import (  # noqa: E402
     check,
+    lock_tests,
+    read_design,
+    read_lock,
+    unlock_tests,
     formatting_only,
     parse_diff,
     read_change,
@@ -630,6 +634,131 @@ class Repo(unittest.TestCase):
         report = self.report(commit=first)
         self.assertEqual(report["mode"], "commit")
         self.assertEqual(report["summary"]["files"], len(BASE))
+
+    # ── Design questions, locked tests and invariants ───────
+
+    def enforce_all(self):
+        """The three newest rules are on trial by default; switch them on to see what they would do."""
+        self.config.change["report_only"] = []
+
+    def new_crate(self):
+        self.write("codec/Cargo.toml", '[package]\nname = "codec"\n')
+        self.write("codec/src/lib.rs", "pub fn decode(x: u8) -> u8 {\n    x\n}\n")
+        self.write("codec/tests/decode.rs", "#[test]\nfn decodes() {\n    assert_eq!(codec::decode(1), 1);\n}\n")
+
+    def design_report(self):
+        change = read_change(self.root, False, None, None)
+        return check(change, self.config, CRATES, [], ROOMY, design=read_design(change))
+
+    def test_a_new_crate_with_no_stated_uncertainty_is_fixable(self):
+        self.enforce_all()
+        self.new_crate()
+        found = [f for f in self.design_report()["findings"] if f["rule_id"] == "DESIGN-001"]
+        self.assertEqual([f["action"] for f in found], ["fix"])
+        self.assertIn("adds a crate", found[0]["message"])
+
+    def test_stated_design_questions_are_shown_and_block_nothing(self):
+        self.enforce_all()
+        self.new_crate()
+        self.write("target/code-health/change-notes.toml",
+                   'task = "Add a codec"\n\n[design]\nunsure = ["Whether decode should own the buffer"]\n'
+                   'alternatives = ["Extend the audio module"]\n')
+        report = self.design_report()
+        found = [f for f in report["findings"] if f["rule_id"] == "DESIGN-001"]
+        self.assertEqual([f["action"] for f in found], ["note"])
+        self.assertIn("Whether decode should own the buffer", found[0]["message"])
+        self.assertEqual(report["design"]["alternatives"], ["Extend the audio module"])
+        self.assertIn("Open design question 1", render_text(report))
+
+    def test_a_small_change_is_not_a_design_change(self):
+        self.enforce_all()
+        self.write("engine/src/audio/gain.rs", BASE["engine/src/audio/gain.rs"].replace("    x\n", "    x.saturating_mul(2)\n"))
+        report = self.design_report()
+        self.assertNotIn("DESIGN-001", [f["rule_id"] for f in report["findings"]])
+        self.assertFalse(report["design"]["is_design"])
+
+    def test_design_questions_are_read_from_a_commit_message(self):
+        self.new_crate()
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "feat: codec\n\nUnsure: Whether decode should own the buffer\nAlternative: Extend the audio module")
+        design = read_design(read_change(self.root, False, None, "HEAD"))
+        self.assertEqual(design, {"unsure": ["Whether decode should own the buffer"], "alternatives": ["Extend the audio module"]})
+
+    def test_a_new_rule_only_reports_until_it_is_promoted(self):
+        self.new_crate()
+        report = self.design_report()
+        self.assertEqual([f["action"] for f in report["findings"] if f["rule_id"] == "DESIGN-001"], ["note"])
+        self.assertEqual(report["exit_code"], 0)
+
+    def locked_report(self):
+        change = read_change(self.root, False, None, None)
+        return check(change, self.config, CRATES, [], ROOMY, locked=read_lock(self.root))
+
+    def test_a_locked_test_that_is_edited_asks(self):
+        self.enforce_all()
+        test = "engine/src/audio/tests/gain.rs"
+        self.write(test, BASE[test] + "\n#[test]\nfn gain_doubles() {\n    assert_eq!(gain(2), 4);\n}\n")
+        self.assertEqual(lock_tests(read_change(self.root, False, None, None)), [test])
+        self.assertNotIn("TEST-LOCK-001", [f["rule_id"] for f in self.locked_report()["findings"]])
+        # The implementing pass makes the test agree with the code instead of the code with the test.
+        self.write(test, BASE[test] + "\n#[test]\nfn gain_doubles() {\n    assert_eq!(gain(2), 2);\n}\n")
+        found = [f for f in self.locked_report()["findings"] if f["rule_id"] == "TEST-LOCK-001"]
+        self.assertEqual([(f["action"], f["file"]) for f in found], [("ask_human", test)])
+        self.assertEqual(unlock_tests(self.root), 1)
+        self.assertNotIn("TEST-LOCK-001", [f["rule_id"] for f in self.locked_report()["findings"]])
+
+    def test_a_locked_test_edited_in_an_earlier_commit_or_removed_still_asks(self):
+        self.enforce_all()
+        test = "engine/src/audio/tests/gain.rs"
+        self.write(test, BASE[test] + "\n// locked\n")
+        lock_tests(read_change(self.root, False, None, None))
+        self.write(test, BASE[test] + "\n// weakened\n")
+        git(self.root, "commit", "-q", "-am", "weaken")
+        self.write("README.md", "one\ntwo\nthree\n")  # the change under check does not touch the test
+        self.assertIn("edited", next(f for f in self.locked_report()["findings"] if f["rule_id"] == "TEST-LOCK-001")["message"])
+        git(self.root, "rm", "-q", test)
+        git(self.root, "commit", "-q", "-m", "drop")
+        self.assertIn("deleted or moved", next(f for f in self.locked_report()["findings"] if f["rule_id"] == "TEST-LOCK-001")["message"])
+
+    def test_a_design_block_that_is_not_lists_is_an_error(self):
+        self.write("target/code-health/change-notes.toml", '[design]\nunsure = "one long sentence"\n')
+        with self.assertRaises(ToolError):
+            read_design(read_change(self.root, False, None, None))
+
+    def test_the_lock_is_kept_outside_the_working_tree(self):
+        test = "engine/src/audio/tests/gain.rs"
+        self.write(test, BASE[test] + "\n// more\n")
+        lock_tests(read_change(self.root, False, None, None))
+        untracked = subprocess.run(["git", "status", "--porcelain"], cwd=self.root, capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("lock", untracked)
+
+    def test_removing_what_enforces_an_invariant_asks(self):
+        self.enforce_all()
+        self.config.raw["invariant"] = [{"name": "Rules hold", "enforced_by": "test", "file": "rules.rs", "symbol": "a_rule"}]
+        self.write("rules.rs", BASE["rules.rs"].replace("fn a_rule()", "fn a_rule_renamed()"))
+        found = [f for f in self.report()["findings"] if f["rule_id"] == "INV-001"]
+        self.assertEqual([(f["action"], f["file"]) for f in found], [("ask_human", "rules.rs")])
+        self.assertIn("Rules hold", found[0]["message"])
+
+    def test_editing_around_what_enforces_an_invariant_is_quiet(self):
+        self.enforce_all()
+        self.config.raw["invariant"] = [{"name": "Rules hold", "enforced_by": "test", "file": "rules.rs", "symbol": "a_rule"}]
+        self.write("rules.rs", BASE["rules.rs"] + "\n#[test]\nfn another_rule() {\n    assert!(MAX < 1000);\n}\n")
+        self.assertNotIn("INV-001", [f["rule_id"] for f in self.report()["findings"]])
+
+    def test_a_finding_links_to_the_exemplar_for_its_kind_of_crate(self):
+        self.config.raw["exemplar"] = [{"kind": "*", "path": "engine/src/transport/wire.rs"},
+                                       {"kind": "*", "path": "gone.rs"}]
+        self.write("engine/src/audio/gain.rs", BASE["engine/src/audio/gain.rs"] + "\n".join(f"pub fn f{n}() {{}}" for n in range(8)) + "\n")
+        found = [f for f in self.report()["findings"] if f["rule_id"] == "SCOPE-004"]
+        self.assertEqual([f["example"] for f in found], ["engine/src/transport/wire.rs"])
+
+    def test_the_fingerprint_follows_the_content_of_the_change(self):
+        self.write("README.md", "one\ntwo\nthree\n")
+        first = self.report()["fingerprint"]
+        self.assertEqual(first, self.report()["fingerprint"])
+        self.write("README.md", "one\ntwo\nfour\n")
+        self.assertNotEqual(first, self.report()["fingerprint"])
 
 
 class Diff(unittest.TestCase):

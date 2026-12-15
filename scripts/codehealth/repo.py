@@ -14,7 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 # Where a repository keeps its configuration, first match wins. Everything
 # the tool knows about one project lives in that file; with none, the tool
 # measures any Rust workspace with its defaults.
-CONFIG_NAMES = ("code-health.toml", "scripts/code-health.toml", ".config/code-health.toml")
+CONFIG_NAMES = ("code-health.toml", ".config/code-health.toml")
+# The folder that holds this tool. A repository that carries the tool keeps
+# its configuration there too, so the whole kit is one folder to copy.
+KIT = Path(__file__).resolve().parent
 
 # Seconds a `git` or `cargo` call may take before it is killed.
 TIMEOUT = 120
@@ -128,7 +131,10 @@ def find_config(root: Path, explicit: Path | None = None) -> Path | None:
         if not explicit.is_file():
             raise ToolError(f"no configuration file at {explicit}")
         return explicit
-    return next((root / name for name in CONFIG_NAMES if (root / name).is_file()), None)
+    places = [root / name for name in CONFIG_NAMES]
+    if KIT.is_relative_to(root.resolve()):  # not for another repository measured with --repo
+        places.append(KIT / "code-health.toml")
+    return next((p for p in places if p.is_file()), None)
 
 
 def load_config(text: str | None = None, path: Path | None = None) -> Config:

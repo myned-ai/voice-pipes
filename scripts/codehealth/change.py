@@ -2,11 +2,18 @@
 
 It reads a diff and the two versions of each changed file. It runs no code
 from the change. Exit codes: 0 pass, 1 fixable, 2 ask a human, 3 tool error.
+
+Three flags launch something, and only when a person passes them: `--review`
+(a second agent reads the change), `--followup` (an agent attempts a scripted
+next change in a throwaway checkout) and `--probe` (a configured command is
+run before and after the change). Each is recorded in
+`target/code-health/runs.json` and none changes the exit code.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -39,6 +46,7 @@ from .repo import (
     repo_root,
     size_norms,
 )
+from .ledger import example_for, exemplars, invariants
 from .source import Function, mask, measure
 
 FIX, ASK, NOTE = "fix", "ask_human", "note"  # a note is shown and blocks nothing
@@ -65,6 +73,9 @@ RULES = {
     "PROTECT-001": "Protected component changed",
     "REFACTOR-001": "Existing code reworked",
     "ADR-001": "Architectural change with no decision record",
+    "DESIGN-001": "Design change: the decisions the author is least sure of",
+    "TEST-LOCK-001": "Test edited after it was locked",
+    "INV-001": "What enforces an invariant was removed",
 }
 
 # What a change adds to the architecture: one pattern per question a reviewer asks.
@@ -85,7 +96,7 @@ ARCH_LABELS = {
 }
 # Rules that report without blocking unless the configuration's `report_only`
 # says otherwise: a rule earns the right to stop someone by being measured first.
-ON_TRIAL = ["ARCH-001", "ARCH-002", "ARCH-003", "ARCH-005", "ADR-001"]
+ON_TRIAL = ["ARCH-001", "ARCH-002", "ARCH-003", "ARCH-005", "ADR-001", "DESIGN-001", "TEST-LOCK-001", "INV-001"]
 REFACTORING = {0: "new code only", 1: "small local modification", 2: "moderate redesign", 3: "architectural redesign"}
 
 
@@ -386,6 +397,82 @@ def read_notes(change: Change, file: Path | None = None) -> tuple[str | None, li
     return task, notes
 
 
+UNSURE_LINE = re.compile(r"^Unsure: (.+)$", re.M)
+ALTERNATIVE_LINE = re.compile(r"^Alternative: (.+)$", re.M)
+
+
+def read_design(change: Change, file: Path | None = None) -> dict:
+    """What the author wrote about the design: the decisions they are least
+    sure of, and what else they considered. From `[design]` in the notes file
+    while the work is uncommitted, and from `Unsure: ...` and
+    `Alternative: ...` lines in the messages of the commits under review."""
+    unsure: list[str] = []
+    alternatives: list[str] = []
+    if file is None and change.mode in ("worktree", "staged"):
+        file = change.root / NOTES_FILE
+    if file is not None and file.is_file():
+        try:
+            design = tomllib.loads(file.read_text(encoding="utf-8")).get("design", {})
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+            raise ToolError(f"cannot read the change notes in {file}: {e}") from e
+        if not isinstance(design, dict):
+            raise ToolError(f"{file}: `design` must be a table with `unsure` and `alternatives` lists")
+        for key, into in (("unsure", unsure), ("alternatives", alternatives)):
+            if not isinstance(design.get(key, []), list):
+                raise ToolError(f"{file}: `design.{key}` must be a list of strings")
+            into += [str(x).strip() for x in design.get(key, []) if str(x).strip()]
+    shas = [c["sha"] for c in change.commits]
+    if shas:
+        body = git("log", "--no-walk", "--format=%b", *shas, cwd=change.root)
+        unsure += [x.strip() for x in UNSURE_LINE.findall(body)]
+        alternatives += [x.strip() for x in ALTERNATIVE_LINE.findall(body)]
+    return {"unsure": list(dict.fromkeys(unsure)), "alternatives": list(dict.fromkeys(alternatives))}
+
+
+# ── Locked tests ────────────────────────────────────────────
+# Tests written before the implementation are the specification. Locking
+# them records their content; the check then asks a human when the pass that
+# implements also edits them. The lock is kept beside the checkout's mode, in
+# the git directory: outside the tree an agent edits, and never committed.
+
+
+def _lock_file(root: Path) -> Path:
+    path = Path(git("rev-parse", "--git-path", "codehealth-test-lock.json", cwd=root).strip())
+    return path if path.is_absolute() else root / path
+
+
+def content_hash(text: str | None) -> str | None:
+    return None if text is None else hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def read_lock(root: Path) -> dict[str, str]:
+    try:
+        doc = json.loads(_lock_file(root).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return {k: v for k, v in doc.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(doc, dict) else {}
+
+
+def lock_tests(change: Change) -> list[str]:
+    """Lock every test file this change adds or edits, as it is now."""
+    locked = read_lock(change.root)
+    added = []
+    for f in change.files:
+        if kind_of(f.path) == "test" and f.status != "D" and (digest := content_hash(change.new(f))):
+            locked[f.path] = digest
+            added.append(f.path)
+    file = _lock_file(change.root)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps(locked, indent=1), encoding="utf-8")
+    return sorted(added)
+
+
+def unlock_tests(root: Path) -> int:
+    count = len(read_lock(root))
+    _lock_file(root).unlink(missing_ok=True)
+    return count
+
+
 def reason_for(notes: list[Note], file: str | None, rule: str) -> str | None:
     """What the notes say about one finding; a note that names the rule wins."""
     own = [n for n in notes if n.covers(file, rule)]
@@ -507,14 +594,23 @@ def _toml(text: str | None) -> dict:
 
 
 def check(change: Change, config: Config, crates: list[Crate], scope: list[str], norms: dict | None = None,
-          task: str | None = None, notes: list[Note] | None = None) -> dict:
+          task: str | None = None, notes: list[Note] | None = None, design: dict | None = None,
+          locked: dict[str, str] | None = None) -> dict:
     """Apply every rule to `change` and return the report as plain data.
 
     `notes` are the author's stated reasons. A reason is shown beside the
     finding it answers so the reviewer can judge it; it never clears one.
+    `design` is what the author wrote about the design (`read_design`), and
+    `locked` the tests locked before the implementation (`read_lock`).
     """
     findings: list[dict] = []
     notes = notes or []
+    design = design or {"unsure": [], "alternatives": []}
+    examples = exemplars(config, change.root)
+
+    def example(file: str | None, rule: str) -> str | None:
+        crate = crate_of(file, crates) if file else None
+        return example_for(examples, crate.kind if crate and crate.kind else None, rule)
 
     def add(rule: str, action: str, file: str | None, line: int | None, message: str,
             remediation: str, measured=None, limit=None) -> None:
@@ -527,7 +623,7 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
         findings.append({
             "rule_id": rule, "rule": RULES[rule], "action": action, "file": file, "line": line,
             "measured": measured, "limit": limit, "message": message, "remediation": remediation,
-            "example": None,  # docs/contributing/good-code.md does not exist yet
+            "example": example(file, rule),  # the configured exemplar for this kind of crate, if any
         })
 
     # Generated code is not written by hand, so no rule about style or tests reads it.
@@ -881,6 +977,65 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
             f"Write the decision (context, choice, consequences) under {config.change['decision_records'][0].split('*')[0]} "
             "in the same change, or ask whether one is needed.")
 
+    # A design change: say which decisions you are least sure of, so a person
+    # can answer them. Models rarely ask unprompted; this is where they must.
+    design_why = []
+    if score == 3:
+        design_why.append("it reworks existing code at the scale of a redesign")
+    new_crates = sorted(f.path for f in change.files if f.status == "A" and f.path.endswith("Cargo.toml")
+                        and "package" in _toml(change.new(f)))
+    if new_crates:
+        design_why.append(f"it adds a crate ({', '.join(new_crates)})")
+    if broken:
+        design_why.append("it removes, renames or moves a public item of a protected component")
+    if design_why:
+        because = "; ".join(design_why)
+        if design["unsure"]:
+            add("DESIGN-001", NOTE, None, None,
+                f"A design change ({because}). The author is least sure of: "
+                + " ".join(f"({n}) {q}" for n, q in enumerate(design["unsure"], 1)),
+                "Answer these before the design is built on.")
+        else:
+            add("DESIGN-001", FIX, None, None,
+                f"A design change ({because}), and no uncertain decision is written down.",
+                f"Add `[design]` to {NOTES_FILE} with `unsure = [..]` (the decisions you are least sure of, three at "
+                "most) and `alternatives = [..]` (what else you considered), then put the questions to the person.")
+
+    # A test locked before the implementation is the specification of the task.
+    # Every locked file is compared as it is now, in the diff or not: an edit
+    # that was already committed, or a rename, changes it just the same.
+    in_change = {f.path: f for f in change.files}
+    for path, digest in sorted((locked or {}).items()):
+        f = in_change.get(path)
+        if f is not None:
+            now = change.new(f)
+        elif change.head is not None:
+            now = show_many(change.root, [f"{change.head}:{path}"]).get(f"{change.head}:{path}")
+        else:
+            try:
+                now = (change.root / path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                now = None
+        if content_hash(now) != digest:
+            add("TEST-LOCK-001", ASK, path, f.added[0][0] if f is not None and f.added else None,
+                "This test was locked before the implementation and has been "
+                + ("deleted or moved." if now is None else "edited."),
+                "Restore it and change the implementation; if the test itself is wrong, ask before changing it.")
+
+    # What enforces an invariant: a type, a lint entry or a test that the change takes away.
+    for inv in config.raw.get("invariant", []):
+        if inv.get("enforced_by", "prose") == "prose" or not inv.get("file") or not inv.get("symbol"):
+            continue
+        for f in change.files:
+            if inv["file"] not in (f.path, f.old_path):
+                continue
+            word = re.compile(r"(?<![\w])" + re.escape(inv["symbol"]) + r"(?![\w])")
+            old, new = change.old(f) or "", change.new(f) or ""
+            if word.search(old) and not word.search(new):
+                add("INV-001", ASK, f.path, None,
+                    f"`{inv['symbol']}` enforces the invariant \"{inv.get('name')}\" and is no longer in this file.",
+                    "Put it back, or ask before weakening what holds the invariant; if it moved, update the `[[invariant]]` entry.")
+
     for f in findings:
         f["reason"] = reason_for(notes, f["file"], f["rule_id"])
     changed_paths = [f.path for f in change.files]
@@ -916,7 +1071,11 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
     asks = sum(1 for f in findings if f["action"] == ASK)
     fixes = sum(1 for f in findings if f["action"] == FIX)
     exit_code = 2 if asks else 1 if fixes else 0
+    # A name for this state of the change, so a review is shown only beside the change it read.
+    state = [change.base, change.head or ""] + sorted(
+        f"{f.path}:{f.status}:{content_hash(change.new(f))}" for f in change.files)
     return {
+        "fingerprint": hashlib.sha256("\n".join(state).encode("utf-8")).hexdigest()[:16],
         "schema_version": SCHEMA_VERSION,
         "kind": "change-check",
         "repo_root": change.root.as_posix(),
@@ -932,6 +1091,7 @@ def check(change: Change, config: Config, crates: list[Crate], scope: list[str],
         "architecture": {kind: architecture[kind] for kind in ARCH_LABELS},
         "protected": {name: sorted(paths) for name, paths in protected_touched.items()},
         "task": task,
+        "design": {"is_design": bool(design_why), "why": design_why, **design},
         "stated_reasons": [{"path": n.path, "rule": n.rule, "why": n.why, "source": n.source,
                             "matches_the_change": n not in unused} for n in notes],
         "limits": limits,
@@ -966,6 +1126,8 @@ def render_text(report: dict) -> str:
     ]
     if report.get("task"):
         out.append(f"  Task: {report['task']}")
+    for n, q in enumerate((report.get("design") or {}).get("unsure", []), 1):
+        out.append(f"  Open design question {n} (the author's words): {q}")
     if "refactoring" in report:
         r = report["refactoring"]
         added = [f"{n} {ARCH_LABELS[k]}{'s' if n != 1 and not ARCH_LABELS[k].endswith('state') else ''}"
@@ -1066,6 +1228,37 @@ def replay(root: Path, config: Config, crates: list[Crate], count: int) -> str:
     return "\n".join(out)
 
 
+def launched(args, root: Path, config: Config, crates: list[Crate], change: Change, report: dict) -> list[str]:
+    """Run what the person asked for with --review, --followup and --probe,
+    and return a few lines about each run. A run that fails is recorded and
+    reported; it does not fail the check."""
+    out: list[str] = []
+    from . import agents, probe  # only when something is launched
+
+    if args.review is not None:
+        if not change.files:
+            out.append("  review: nothing has changed, so no agent was called")
+        else:
+            out += [agents.render(e) for e in agents.review(root, config, change, report, args.review)]
+    if args.followup is not None:
+        known = agents.followups_of(config)
+        if args.followup and args.followup not in known:
+            raise ToolError(f"no followup named \"{args.followup}\"; configured: {', '.join(known) or 'none'}")
+        if not known:
+            raise ToolError("no [[followup]] is configured")
+        for name in [args.followup] if args.followup else list(known):
+            out.append(agents.render(agents.followup(root, config, crates, known[name], args.agent)))
+    if args.probe is not None:
+        known = probe.probes_of(config)
+        if args.probe and args.probe not in known:
+            raise ToolError(f"no probe named \"{args.probe}\"; configured: {', '.join(known) or 'none'}")
+        if not known:
+            raise ToolError("no [[probe]] is configured")
+        for name in [args.probe] if args.probe else list(known):
+            out.append(probe.render(probe.run_probe(root, known[name], change.base, change.head)))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check what a change touches, and whether it needs a human.")
     which = parser.add_mutually_exclusive_group()
@@ -1081,7 +1274,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="mermaid draws the touched crates, for a pull request description")
     parser.add_argument("--out", type=Path, help="also write the JSON report to this file")
     parser.add_argument("--config", type=Path, default=None,
-                        help="the configuration to use (default: code-health.toml or scripts/code-health.toml "
+                        help="the configuration to use (default: code-health.toml at the root, in .config/ or beside this tool, "
                         "in the checked repository; built-in defaults when it has none)")
     parser.add_argument("--mode", choices=MODES, default=None,
                         help="for this run only: off (check nothing), report (print the findings, exit 0) or "
@@ -1091,6 +1284,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--show-mode", action="store_true", help="print this checkout's mode and where it is set")
     parser.add_argument("--notes", type=Path, default=None,
                         help=f"the author's reasons for the change (default: {NOTES_FILE} for uncommitted work)")
+    parser.add_argument("--lock-tests", action="store_true",
+                        help="lock the test files of this change as they are now and stop; "
+                        "a later edit to one asks a human (write the tests, lock them, then implement)")
+    parser.add_argument("--unlock-tests", action="store_true", help="forget the locked tests and stop")
+    parser.add_argument("--review", nargs="?", const="", default=None, metavar="AGENTS",
+                        help="after the check, have an agent that did not write the change review it; "
+                        "name one or more configured agents, comma-separated (default: the first [[agent]])")
+    parser.add_argument("--followup", nargs="?", const="", default=None, metavar="NAME",
+                        help="have an agent attempt a configured [[followup]] change on a throwaway checkout of HEAD "
+                        "and measure what it touched (default: every one)")
+    parser.add_argument("--probe", nargs="?", const="", default=None, metavar="NAME",
+                        help="run a configured [[probe]] before and after the change and compare its numbers "
+                        "(default: every one)")
+    parser.add_argument("--agent", default=None, metavar="NAME", help="the agent for --followup (default: the first [[agent]])")
     args = parser.parse_args(argv)
     try:
         root = repo_root(args.repo) if args.repo else default_root()
@@ -1105,9 +1312,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.set_mode or args.show_mode:
             print(f"code health is {mode} (set by {decided_by})")
             return 0
+        # Locking is something a person asks for by name, whatever the mode.
+        if args.unlock_tests:
+            print(f"Unlocked {unlock_tests(root)} test file(s).")
+            return 0
+        if args.lock_tests:
+            locked_now = lock_tests(read_change(root, args.staged, args.base, args.commit))
+            print(f"Locked {len(locked_now)} test file(s): an edit to one now asks a human."
+                  + "".join(f"\n  {p}" for p in locked_now))
+            return 0
         if mode == "off" and not args.replay:
-            print(f"code health is off (set by {decided_by}); nothing was checked. "
-                  "Turn it on with: change-check.py --set-mode report")
+            print(f"code health is off (set by {decided_by}); nothing was checked"
+                  + (" and nothing was launched" if (args.review, args.followup, args.probe) != (None, None, None) else "")
+                  + ". Turn it on with: change-check.py --set-mode report")
             return 0
         crates = load_crates(config, root)
         if args.replay:
@@ -1115,7 +1332,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         change = read_change(root, args.staged, args.base, args.commit)
         task, notes = read_notes(change, args.notes)
-        report = check(change, config, crates, args.scope, task=task, notes=notes)
+        report = check(change, config, crates, args.scope, task=task, notes=notes,
+                       design=read_design(change, args.notes), locked=read_lock(root))
         report["mode_of_enforcement"] = mode
     except ToolError as e:
         print(f"change-check: {e}", file=sys.stderr)
@@ -1132,4 +1350,15 @@ def main(argv: list[str] | None = None) -> int:
         if mode == "report" and report["exit_code"]:
             print(f"\nReport mode (set by {decided_by}): nothing is enforced, so this run exits 0. "
                   "Enforce with: change-check.py --set-mode enforce")
+    # What the person asked to launch comes after the report is printed and
+    # written: an agent can take minutes, and a launch that cannot start must
+    # not cost the report. Its lines go to stderr when stdout is JSON or a diagram.
+    if args.review is not None or args.followup is not None or args.probe is not None:
+        say = sys.stdout if args.format == "text" else sys.stderr
+        print("\nLaunching (each run is recorded in target/code-health/runs.json; see the viewer's Runs tab):",
+              file=say, flush=True)
+        try:
+            print("\n".join(launched(args, root, config, crates, change, report)), file=say)
+        except ToolError as e:
+            print(f"change-check: could not launch: {e}", file=sys.stderr)
     return report["exit_code"] if mode == "enforce" else 0

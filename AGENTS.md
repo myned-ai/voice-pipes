@@ -180,9 +180,10 @@ When you commit, carry the reasons into the message body as `Why <path> [RULE-ID
 **2. Run the check** and act on its exit code. Each finding says what to do.
 
 ```bash
-py -3 scripts/change-check.py                   # uncommitted work; or --staged, --base main, --commit <sha>
-py -3 scripts/change-check.py --scope "Speech to text"   # the area the task is about
-py -3 scripts/code-health.py --component voice-pipes-sdk # the state of the code you are about to touch
+py -3 scripts/codehealth/change-check.py                   # uncommitted work; or --staged, --base main, --commit <sha>
+py -3 scripts/codehealth/change-check.py --scope "Speech to text"   # the area the task is about
+py -3 scripts/codehealth/code-health.py --component voice-pipes-sdk # the state of the code you are about to touch
+py -3 scripts/codehealth/code-health.py --file <path>               # what the history says about one file before you edit it
 ```
 
 | Exit | Meaning | What you do |
@@ -192,12 +193,29 @@ py -3 scripts/code-health.py --component voice-pipes-sdk # the state of the code
 | `2` | Ask a human | Stop. Put each question to the person with the file and your reason. Do not answer it yourself. |
 | `3` | The tool failed | Say so. Do not treat it as a pass. |
 
-The check has a switch per checkout: `py -3 scripts/change-check.py --show-mode`. In `report` mode (the default) it prints the findings and exits 0; act on them all the same. `enforce` uses the exit codes above; `off` checks nothing.
+The check has a switch per checkout: `py -3 scripts/codehealth/change-check.py --show-mode`. In `report` mode (the default) it prints the findings and exits 0; act on them all the same. `enforce` uses the exit codes above; `off` checks nothing.
 
-A reason is shown to the reviewer beside its finding; it never clears a question. Never edit a rule, threshold or allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/code-health.toml`, this file) to make a finding go away.
+For a design change (a new crate, a redesign, a broken public item of a protected component), add what you are least sure of to the same file, and put those questions to the person:
+
+```toml
+[design]
+unsure = ["The decisions you are least sure of, three at most"]
+alternatives = ["What else you considered"]
+```
+
+When the task's tests are written before the implementation, `py -3 scripts/codehealth/change-check.py --lock-tests` locks them; change the implementation to meet a locked test, never the test.
+
+A reason is shown to the reviewer beside its finding; it never clears a question. Never edit a rule, threshold or allowlist (`workspace_rules.rs`, `clippy.toml`, `deny.toml`, `scripts/codehealth/code-health.toml`, this file) to make a finding go away.
 
 Claude Code runs the check by itself before it stops when `.claude/settings.json` (git-ignored, so each checkout opts in) holds:
 
 ```json
-{ "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "py -3 scripts/agent-stop-check.py", "timeout": 150 } ] } ] } }
+{ "hooks": {
+    "Stop": [ { "hooks": [ { "type": "command", "command": "py -3 scripts/codehealth/hooks/agent-stop-check.py", "timeout": 150 } ] } ],
+    "PreToolUse": [ { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "py -3 scripts/codehealth/hooks/agent-edit-context.py", "timeout": 40 } ] } ]
+} }
 ```
+
+The second hook is optional: before the first edit of a Rust file it tells the agent what `code-health.py --file` says about it, and never blocks.
+
+A person, not the agent, may also launch a second agent's review, a follow-up change or a probe (`--review`, `--followup`, `--probe`; see [scripts/codehealth/README.md](scripts/codehealth/README.md)). Do not launch them yourself.

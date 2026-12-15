@@ -26,6 +26,7 @@ from .repo import (
     kind_of,
     default_root,
     find_config,
+    glob_regex,
     read_debt_lists,
     load_config,
     load_crates,
@@ -35,6 +36,8 @@ from .repo import (
     size_norms,
     tracked_rust_files,
 )
+from .ledger import BROKEN, ENFORCED, PROSE, example_for, exemplars, invariants
+from .runs import RUNS_FILE, read_log
 from .source import mask, measure
 
 OUT_DIR = Path("target") / "code-health"  # inside the measured repository
@@ -56,7 +59,13 @@ NOTES = {
     "fan": "Fan-in and fan-out are descriptive; no defect evidence was found for them alone.",
     "functionalities": "Grouping from the `[[functionality]]` entries of the configuration, written by hand.",
     "clippy": "Clippy findings are not included in this version; all measures come from source text and git.",
+    "fixes": "A fix commit is one whose subject matches `fix_pattern` (by default it starts with fix, hotfix or revert). "
+    "It counts what the authors called a fix, so it depends on how commits are named here.",
+    "invariants": "The `[[invariant]]` entries of the configuration, written by hand. The tool checks only that the type, "
+    "lint or test each one names still exists, not that it holds the invariant.",
 }
+
+FIX_PATTERN = r"^(?:fix|hotfix|revert)\b"
 
 REMEDIATION = {
     "LEN-FN": "Split it at its phases: a block with its own comment or its own local state is a candidate function.",
@@ -64,6 +73,9 @@ REMEDIATION = {
     "PARAMS": "Group the parameters that travel together into a struct.",
     "FILE-LEN": "Move a cohesive group of items, such as a type and its impls, into a submodule.",
     "PANIC": "Return the error to the caller; keep `expect` only where the message states why it cannot fail.",
+    "INV-PTR": "Point the `[[invariant]]` entry at what enforces the rule today, or restore what was removed. "
+    "If nothing enforces it, say so with `enforced_by = \"prose\"`.",
+    "EX-PTR": "Point the `[[exemplar]]` entry at code that exists, or remove it.",
 }
 
 RULE_NAMES = {
@@ -72,6 +84,8 @@ RULE_NAMES = {
     "PARAMS": "Many parameters",
     "FILE-LEN": "Large file",
     "PANIC": "unwrap/expect outside tests",
+    "INV-PTR": "Invariant whose enforcement cannot be found",
+    "EX-PTR": "Exemplar that no longer exists",
 }
 
 def _lines_of(root: Path, path: str) -> list[str]:
@@ -296,6 +310,9 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
     names = {**RULE_NAMES, **{s["id"]: s.get("name", s["id"]) for s, _ in lists if s.get("id")}}
     remediation = {**REMEDIATION, **{s["id"]: s.get("remediation", "") for s, _ in lists if s.get("id")}}
 
+    examples = exemplars(config, root)
+    kind_of_crate = {c.name: c.kind or None for c in crates}
+
     # Files and functions.
     files: dict[str, dict] = {}
     masked_text: dict[str, str] = {}
@@ -319,7 +336,7 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
                 "known_debt": known,
                 "detail": detail,  # what is wrong, for a rule that measures nothing
                 "remediation": remediation[rule],
-                "example": None,  # docs/contributing/good-code.md does not exist yet
+                "example": example_for(examples, kind_of_crate.get(component), rule),
             }
         )
 
@@ -351,6 +368,8 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
             "max_nesting": max((f.nesting for f in prod_fns), default=0),
             "churn": 0,
             "commits": 0,
+            "fix_commits": 0,
+            "fixes": [],  # the latest fix commits, newest first
             "relative_churn": 0.0,
             "hotspot": 0,
             "new_in_window": False,
@@ -382,6 +401,19 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
         add_finding(d["rule"], d["path"], d["line"], d["symbol"], 1, 0,
                     d.get("component") or (owner.name if owner else None), known=True, detail=d["detail"])
 
+    # What the repository says must hold, and the code it says to copy.
+    ledger = invariants(config, root)
+    for inv in ledger:
+        if inv["status"] == BROKEN:
+            path = inv["file"] or config.source
+            owner = crate_of(path, crates)
+            add_finding("INV-PTR", path, 1, inv["symbol"], 1, 0, owner.name if owner else None,
+                        detail=f"Invariant \"{inv['name']}\" says a {inv['enforced_by']} enforces it. {inv['problem']}")
+    for e in examples:
+        if not e["exists"]:
+            add_finding("EX-PTR", e["path"], 1, None, 1, 0, None,
+                        detail=f"The exemplar for {'any crate' if e['kind'] == '*' else e['kind'] + ' crates'} points at a path that does not exist.")
+
     per_file = Counter(f["file"] for f in findings)
     for path, n in per_file.items():
         if path in files:  # a conformance test is a test file, not listed among the production files
@@ -395,14 +427,20 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
     by_component_commits: dict[str, set[str]] = defaultdict(set)
     by_functionality_commits: dict[str, set[str]] = defaultdict(set)
     big_commits: Counter[str] = Counter()
+    fix_subject = re.compile(hist.get("fix_pattern", FIX_PATTERN), re.I)
     for c in churn_commits:
         touched: Counter[str] = Counter()
+        is_fix = bool(fix_subject.search(c.subject))
         for path, (added, deleted) in c.files.items():
             entry = files.get(path)
             if entry is None or first_seen.get(path) == c.time:
                 continue
             entry["churn"] += added + deleted
             entry["commits"] += 1
+            if is_fix:
+                entry["fix_commits"] += 1
+                if len(entry["fixes"]) < 3:
+                    entry["fixes"].append({"sha": c.sha[:8], "subject": c.subject})
             touched[entry["component"]] += 1
             by_component_commits[entry["component"]].add(c.sha)
             by_functionality_commits[entry["functionality"] or "unmapped"].add(c.sha)
@@ -673,6 +711,8 @@ def build(config: Config, crates: list[Crate], root: Path = ROOT) -> dict:
         "files": sorted(files.values(), key=lambda f: (-f["relative_churn"], -f["hotspot"], f["path"])),
         "findings": sorted(findings, key=lambda f: (f["rule_id"], -f["measured"], f["file"])),
         "functionalities": functionalities,
+        "invariants": ledger,
+        "exemplars": examples,
         "interactions": {
             "crate_edges": [{"from": c.name, "to": d} for c in crates for d in sorted(c.depends_on)],
             "modules": sorted(modules_out, key=lambda m: (-m["fan_out"], -m["fan_in"], m["file"])),
@@ -819,6 +859,14 @@ def render_markdown(report: dict, view: str = "all", top: int = 20, component: s
         out += ["### Functionalities spread across the most crates", "",
                 _table(["Functionality", "Crates"], [[f["name"], len(f["components"])] for f in spread]), ""]
 
+    if view == "all" and report.get("invariants"):
+        held = {ENFORCED: "yes", BROKEN: "**pointer broken**", PROSE: "no: prose only"}
+        rows = [[i["name"], i["enforced_by"], held[i["status"]],
+                 f"`{i['file']}`: `{i['symbol']}`" if i["file"] else "", i["problem"] or i["statement"]]
+                for i in sorted(report["invariants"], key=lambda i: (i["status"] == ENFORCED, i["name"]))]
+        out += ["## Invariants", "", report["notes"]["invariants"], "",
+                _table(["Invariant", "Enforced by", "Found", "Where", "Note"], rows), ""]
+
     if view == "all":
         d = report["distributions"]
         rows = []
@@ -840,10 +888,59 @@ def render_markdown(report: dict, view: str = "all", top: int = 20, component: s
     return "\n".join(out)
 
 
-def write_viewer(report: dict, change: dict | None, out: Path, lints: dict | None = None) -> None:
+def file_brief(config: Config, crates: list[Crate], root: Path, path: str) -> tuple[list[str], bool]:
+    """What the history says about one file, in a few lines, for whoever is
+    about to edit it: how often it changed and was then fixed, what changes
+    with it, and what it must keep. Returns the lines, and whether any of
+    them is worth interrupting an editor for."""
+    hist = config.history
+    days = hist.get("coupling_days", 180)
+    fix_subject = re.compile(hist.get("fix_pattern", FIX_PATTERN), re.I)
+    commits = [c for c in history(since_days=days, root=root) if path in c.files]
+    fixes = [c for c in commits if fix_subject.search(c.subject)]
+    partners: Counter[str] = Counter()
+    for c in commits:
+        if len(c.files) <= hist.get("max_changeset_files", 30):
+            partners.update(p for p in c.files if p != path and p.endswith(".rs"))
+    often = [(p, n) for p, n in partners.most_common(3)
+             if n >= 3 and 100 * n >= hist.get("min_coupling_percent", 30) * len(commits)]
+    protected = [e["name"] for e in config.change.get("protected", [])
+                 if any(glob_regex(g).match(path) for g in e.get("paths", []))]
+    debt = []
+    for spec, entries in read_debt_lists(config, root):
+        for _, entry in entries:
+            if entry and entry[0] == path:
+                debt.append(f"{spec.get('id') or spec.get('marks') or spec.get('const')}"
+                            + (f" `{entry[1]}`" if len(entry) > 1 else ""))
+    holds = [i for i in invariants(config, root) if i["file"] == path and i["status"] == ENFORCED]
+    crate = crate_of(path, crates)
+    example = example_for(exemplars(config, root), crate.kind if crate and crate.kind else None, None)
+
+    head = f"{path}: {config.functionality_of(path) or 'no functionality mapped'}"
+    if protected:
+        head += f"; protected component: {', '.join(protected)} (state why you change it)"
+    out = [head]
+    if commits:
+        out.append(f"  Changed in {len(commits)} commit(s) over the last {days} days; {len(fixes)} of them were fixes.")
+        out += [f"    {c.sha[:8]} {c.subject}" for c in fixes[:3]]
+    else:
+        out.append(f"  Not changed in the last {days} days.")
+    if often:
+        out.append("  Usually changes with: " + ", ".join(f"{p} ({n} of {len(commits)})" for p, n in often))
+    if debt:
+        out.append("  Known debt here: " + "; ".join(debt[:4]) + (f" and {len(debt) - 4} more" if len(debt) > 4 else ""))
+    for i in holds[:3]:
+        out.append(f"  `{i['symbol']}` here enforces \"{i['name']}\": keep it.")
+    if example and example != path:
+        out.append(f"  Code to follow for this kind of crate: {example}")
+    return out, bool(fixes or often or protected or debt or holds)
+
+
+def write_viewer(report: dict, change: dict | None, out: Path, lints: dict | None = None,
+                 runs: dict | None = None) -> None:
     """Write the viewer page with the data inside it, so it opens from disk."""
     page = VIEWER.read_text(encoding="utf-8")
-    payload = json.dumps({"health": report, "change": change, "lints": lints}).replace("</", "<\\/")
+    payload = json.dumps({"health": report, "change": change, "lints": lints, "runs": runs}).replace("</", "<\\/")
     marker = "<!--EMBEDDED-DATA-->"
     if marker not in page:
         raise ToolError(f"{VIEWER} has no {marker} marker")
@@ -860,12 +957,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=20, help="rows per table (default 20)")
     parser.add_argument("--format", choices=["markdown", "json"], default="markdown", help="what to print")
     parser.add_argument("--open", action="store_true", help="open the interactive viewer with this report loaded")
+    parser.add_argument("--file", metavar="PATH",
+                        help="print what the history says about one file, for whoever is about to edit it, and stop")
+    parser.add_argument("--if-notable", action="store_true",
+                        help="with --file: print nothing unless the file was fixed before, is protected, "
+                        "carries known debt or enforces an invariant")
     parser.add_argument("--change", type=Path, help="a change-check JSON file to load into the viewer as well")
     parser.add_argument("--repo", type=Path, default=None,
                         help="the checkout to measure (default: the one holding this script), "
                         "such as a worktree of another branch")
     parser.add_argument("--config", type=Path, default=None,
-                        help="the configuration to use (default: code-health.toml or scripts/code-health.toml "
+                        help="the configuration to use (default: code-health.toml at the root, in .config/ or beside this tool, "
                         "in the measured repository; built-in defaults when it has none)")
     parser.add_argument("--out", type=Path, default=None,
                         help=f"where to write the report (default {OUT_DIR.as_posix()} in the measured repository)")
@@ -877,6 +979,16 @@ def main(argv: list[str] | None = None) -> int:
         crates = load_crates(config, root)
         if args.component and args.component not in {c.name for c in crates}:
             raise ToolError(f"no crate named {args.component}")
+        if args.file:
+            asked = Path(args.file)
+            try:
+                rel = (asked if asked.is_absolute() else Path.cwd() / asked).resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                rel = args.file.replace("\\", "/")
+            lines, notable = file_brief(config, crates, root, rel)
+            if notable or not args.if_notable:
+                print("\n".join(lines))
+            return 0
         report = build(config, crates, root)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
@@ -887,7 +999,10 @@ def main(argv: list[str] | None = None) -> int:
             # The last lint ratchet run, if there was one: it compiles, so it is not run here.
             lints_file = out_dir / "lints.json"
             lints = json.loads(lints_file.read_text(encoding="utf-8")) if lints_file.is_file() else None
-            write_viewer(report, change, out_dir / "viewer.html", lints)
+            # What was launched from the change check (agents, probes), if anything was.
+            runs_file = root / RUNS_FILE
+            runs = read_log(root) if runs_file.is_file() else None  # an unreadable log shows as empty
+            write_viewer(report, change, out_dir / "viewer.html", lints, runs)
             webbrowser.open((out_dir / "viewer.html").as_uri())
     except ToolError as e:
         print(f"code-health: {e}", file=sys.stderr)
